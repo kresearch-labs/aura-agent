@@ -31,10 +31,10 @@ class Case(TypedDict):
     timestamp: float
     # working-state context at write time (lets us reconstruct judgments)
     task_summary: str
-    # --- Step 0.3: bi-temporal + provenance + contradicts (absent = legacy) ---
-    # transaction time: when the layer learned it (valid_from = timestamp;
-    # valid_to set when superseded) vs event time: when it was true in the
-    # world (occurred_at, defaults to timestamp)
+    # bi-temporal + provenance + contradicts (absent = legacy) --- transaction
+    # time: when the layer learned it (valid_from = timestamp; valid_to set
+    # when superseded) vs event time: when it was true in the world
+    # (occurred_at, defaults to timestamp)
     valid_from: float             # Transaction-time validity start
     valid_to: Optional[float]     # None = currently valid
     superseded_by: Optional[str]  # Id of the case that replaced this one
@@ -61,7 +61,7 @@ def new_case(persona: str, situation: str, framing: str, outcome: str,
         origin=origin,
         timestamp=now,
         task_summary=task_summary,
-        # bi-temporal + provenance defaults (Step 0.3)
+        # Bi-temporal + provenance defaults
         valid_from=now,
         valid_to=None,
         superseded_by=None,
@@ -92,9 +92,9 @@ class Judgment(TypedDict):
 
 
 # ---------------------------------------------------------------------------
-# CONTRACT — frozen before persona corpus work (build plan Step 1) The
-# consolidator's input contract: every persona judgment/enhancement crosses the
-# boundary in exactly these shapes. Do not extend casually.
+# CONTRACT — the consolidator's input
+# contract: every persona judgment/enhancement crosses the boundary in exactly
+# these shapes. Do not extend casually.
 # ---------------------------------------------------------------------------
 
 EnhancementType = Literal["constraint", "requirement", "watchout"]

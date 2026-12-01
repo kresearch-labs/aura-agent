@@ -298,8 +298,10 @@ def build_agent(eng: Path, profile_name: str | None):
     from .todo import register_todo
     register_todo(m, m._fs, eng)
     # Persistent memory (MEMORY.md + USER.md, mediator-gated writes)
-    from .memory_store import register_memory
-    register_memory(m, m._fs, eng)
+    from .options import get as _mget
+    if _mget("memory.files"):
+        from .memory_store import register_memory
+        register_memory(m, m._fs, eng)
     # Skills (procedural memory, agentskills.io SKILL.md format)
     from .skills import register_skills
     register_skills(m, m._fs, eng)
@@ -374,6 +376,9 @@ def build_agent(eng: Path, profile_name: str | None):
         schemas.append(schema_for("browser_run"))
     # The governor counts what is really sent.
     from .toolsets import ToolList, register_tools_find
+    if not _mget("memory.files"):            # MEMORY.md / USER.md off: no tools for them
+        schemas = [sc for sc in schemas if sc["function"]["name"]
+                   not in ("memory_write", "memory_forget")]
     tool_list = ToolList(schemas)
     _holder: dict = {}
     register_tools_find(m, m._fs, lambda: _holder.get("tl"))
@@ -581,6 +586,9 @@ def cmd_run(args) -> int:
     _ws = getattr(loop, "workspace", None) or eng
     rec = loop.run(session, args.task, kill_check=lambda: state.get("killed", False),
                    steer_queue=steer_queue, work_dir=_ws)
+    # an answer held back for the final check never streamed: print it now
+    if getattr(rec, "content", "") and not getattr(rec, "streamed", False):
+        print(rec.content)
     # (FP wiring): timeout/kill must not lose partial work — flush a
     # best-effort diff to a KNOWN path before exiting, honestly flagged.
     try:

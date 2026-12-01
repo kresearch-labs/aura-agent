@@ -69,9 +69,19 @@ def _site_ok_for(mediator: Mediator):
         # command DOES is checked before it runs — action_risk.py); private
         # and local addresses still need the project's list or a yes
         from ..mediator import is_public_host
+        # The registries floor — installs work in the box even on locked-down
+        # scopes (knob: net_registries, default on)
+        if getattr(mediator, "net_registries", True) and \
+                str(host or "").lower() in _registry_hosts():
+            return True
         return mediator.scope.contains(host) or (getattr(mediator.scope, "web_all", True)
                                                  and is_public_host(str(host or ""))) or \
             str(host or "").lower() in getattr(mediator, "scope_ok", set())
+
+    def _registry_hosts():
+        from ..netproxy import REGISTRY_HOSTS
+        return REGISTRY_HOSTS
+
     return ok
 
 
@@ -102,6 +112,9 @@ def _outside_ok(mediator, args: dict, cmd: str, proc) -> str:
 
     def _always() -> str:
         mediator.outside_box_ok = True
+        if hasattr(mediator, "_cs"):
+            mediator._cs["outside_box_ok"] = True
+            mediator.remember_chat_state({"outside_box_ok": True})
         return "commands run on your computer for the rest of this chat"
     ok, _note = ask_operator(
         mediator.root, approver, "run_command", dict(args or {}, outside_box=True), "G2",
@@ -125,8 +138,25 @@ def register(mediator: Mediator, dispatch: dict,
         low = cmd.lower()
         for tok in banned_tokens:
             if tok.lower() in low:
-                raise Violation(
-                    f"banned command token '{tok}' (allowlist override available)")
+                # (one way of asking): a banned token asks the operator instead
+                # of dying on the spot — same card as every other soft denial;
+                # the digest carries {banned: tok}, so a "no" is remembered for
+                # this token, not the whole tool.
+                if mediator.approver is None:
+                    raise Violation(
+                        f"banned command token '{tok}' — nobody is at the "
+                        "keyboard to allow it; continue another way")
+                _spec = mediator.tools.get("run_command") or ToolSpec(
+                    name="run_command", blast_radius=BlastRadius.EXECUTE,
+                    extract_target=lambda a: None)
+                mediator._ask(
+                    "run_command", _spec,
+                    dict(args or {}, banned=tok), "G2",
+                    f"the command uses '{tok}', which this project bans "
+                    "(destructive, system-wide); it cannot run unless "
+                    "someone allows it",
+                    heading=f"banned token: {tok}")
+                break                       # Approved: run it, this once
         timeout = float(args.get("timeout", mediator.budgets.per_call_timeout))
         _reg_bg = getattr(mediator, "_procs", None)
         if str(args.get("background", "")).lower() in ("1", "true", "yes") and _reg_bg is not None:
@@ -166,7 +196,16 @@ def register(mediator: Mediator, dispatch: dict,
                         allowed=mediator.credential_filter())
             except Exception:
                 _extra_env = None    # Broker must never kill the shell path
-            from ..sandbox import run_outside, run_sandboxed
+            # Shared build caches — the redirect rides into both the boxed and
+            # the outside run, so caches are one and the same
+            try:
+                from ..sandbox import _cache_env_for
+                _cache_env = _cache_env_for(mediator)
+                if _cache_env:
+                    _extra_env = dict(_extra_env or {}, **_cache_env)
+            except Exception:
+                pass
+            from ..sandbox import box_failure_cause, run_outside, run_sandboxed
             # past its time limit the command moves to the background list
             # instead of being killed (it keeps its output; the model is told
             # when it ends) — see sandbox_os.HANDOFF
@@ -180,18 +219,25 @@ def register(mediator: Mediator, dispatch: dict,
                 proc, sandbox_note = run_sandboxed(
                     cmd, Path(_ws or mediator.root), cwd=_cwd,
                     timeout=timeout, network=_network,
-                    extra_env=_extra_env, allowed=_site_ok)
+                    extra_env=_extra_env, allowed=_site_ok,
+                    cache_redirect=(getattr(mediator, "shared_cache", True)
+                                    is not False))
                 _boxed = str(sandbox_note or "").startswith("sandbox:") and \
                     "UNSANDBOXED" not in str(sandbox_note) and "none on" not in str(sandbox_note)
-                if proc.returncode != 0 and _boxed and \
-                        _BOX_FAIL.search((proc.stdout or "") + (proc.stderr or "")):
-                    _again = _outside_ok(mediator, args, cmd, proc)
-                    if _again:
-                        proc, sandbox_note = run_outside(cmd, _cwd, timeout, _extra_env)
-                        sandbox_note += f" ({_again})"
-                    else:
-                        sandbox_note = (str(sandbox_note) + " — the safe box blocked it and it "
-                                        "can't run outside: " + _outside_why(mediator))
+                if _boxed and _BOX_FAIL.search((proc.stdout or "") + (proc.stderr or "")):
+                    _cause = box_failure_cause(proc.stdout or "", proc.stderr or "",
+                                               sandbox_note or "")
+                    if proc.returncode != 0:
+                        _again = _outside_ok(mediator, args, cmd, proc)
+                        if _again:
+                            proc, sandbox_note = run_outside(cmd, _cwd, timeout, _extra_env)
+                            sandbox_note += f" ({_again})"
+                        else:
+                            sandbox_note = (str(sandbox_note) + " — the safe box blocked it and it "
+                                            "can't run outside: " + _outside_why(mediator))
+                    if _cause:               # The truth survives the escape
+                        sandbox_note += (f" — blocked by box ({_cause['kind']}): "
+                                         f"{_cause['hint']}")
             _refused = []
             if not _network:
                 try:

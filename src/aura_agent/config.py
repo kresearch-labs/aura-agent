@@ -123,7 +123,11 @@ def load_saved_settings() -> dict:
 def save_saved_settings(d: dict) -> Path:
     p = _settings_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(d, indent=1, ensure_ascii=False), encoding="utf-8")
+    # Atomic: a full disk or crash mid-write must never truncate the saved
+    # settings. Either the whole new file lands or the old one stays.
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(d, indent=1, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, p)
     return p
 
 

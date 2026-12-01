@@ -575,6 +575,9 @@ def write_file(root: Path, shadow: Path, args: dict, mediator=None,
     p = _resolve_in_root(root, args["path"])
     if mediator is not None:
         _check_locked(mediator, root, p)
+        if mediator.approver is not None:
+            from ..protected import _warn_execution_config
+            _warn_execution_config(mediator, p, root)
     before = _overwrite_guard(p, args["path"], seen)
     snap = _snapshot(root, p, shadow)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -808,6 +811,9 @@ def edit_file(root: Path, shadow: Path, args: dict, mediator=None,
     p = _resolve_in_root(root, args["path"])
     if mediator is not None:
         _check_locked(mediator, root, p)
+        if mediator.approver is not None:
+            from ..protected import _warn_execution_config
+            _warn_execution_config(mediator, p, root)
     if not p.exists():
         raise _missing(root, args["path"])
     # keep the file's own line endings: match on LF, write back as found

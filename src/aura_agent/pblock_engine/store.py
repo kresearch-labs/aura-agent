@@ -184,7 +184,7 @@ class PersonaStore:
         return c
 
 
-    # -- Step 0.4: two-stage writeback (candidate -> pending -> active) ------
+    # -- two-stage writeback (candidate -> pending -> active) ------
     # Design: lived lessons never overwrite authority on arrival. A new case
     # starts as "candidate"; promotion to "pending" needs corroboration or
     # explicit user confirmation; "pending" -> "active" on second independent
@@ -380,7 +380,7 @@ class PersonaStore:
         return False
 
 
-    # -- Step 0.5: event log + erasure-replay ( runbook requirement) -------
+    # -- event log + erasure-replay ( runbook requirement) -------
     # The event log is the persona's git history: every mutation is an event.
     # Erasure drill: wipe cases, replay events after a snapshot, state is
     # reconstructed exactly. Proves recoverability from partial loss.

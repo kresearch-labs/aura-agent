@@ -98,6 +98,47 @@ def command(*names):
 
 
 # ------------------------------------------------------------------ basics --
+@command("/sandbox")
+def _sandbox_cmd(ctx, parts, line):
+    """The box switch: /sandbox on|off — the boundary; /sandbox auto-allow
+    on|off — boxed commands run silent (the box IS the permission);
+    /sandbox probe — what the box can and cannot do here. User-keystroke
+    only: the agent never holds these keys."""
+    m = ctx.m
+    sub = ((parts[1] if len(parts) > 1 else "") or "status").lower()
+    if sub in ("on", "off"):
+        m.sandbox_on = sub == "on"
+        m.remember_chat_state({"sandbox_box": m.sandbox_on})
+        ui.success(f"sandbox {sub}" + ("" if m.sandbox_on else
+                    " — cards as usual"))
+        return
+    if sub in ("auto-allow", "auto"):
+        val = len(parts) > 2 and parts[2].lower() in ("on", "yes", "1", "true")
+        m.sandbox_auto = val
+        if val:
+            m.sandbox_on = True          # Silence without walls is a lie
+        m.remember_chat_state({"sandbox_box": m.sandbox_on,
+                               "sandbox_auto": m.sandbox_auto})
+        ui.success("sandbox auto-allow "
+                   + ("on — boxed commands run without asking"
+                      if val else "off — boxed commands still ask"))
+        return
+    if sub == "probe":
+        from .sandbox import bwrap_available, docker_available
+        engines = [n for n, ok in (("bwrap", bwrap_available()),
+                                   ("docker", docker_available())) if ok]
+        ui.info("engines: " + (", ".join(engines) or "none — commands run "
+                                                       "UNSANDBOXED"))
+        ui.info(f"switch: box {'on' if m.sandbox_on else 'off'} · "
+                f"auto-allow {'on' if m.sandbox_auto else 'off'}")
+        if m.sandbox_on and engines:
+            ui.info("caches: redirected to the engagement's aura-cache "
+                    "(shared boxed and out)")
+        return
+    ui.info("usage: /sandbox on|off · /sandbox auto-allow on|off · "
+            "/sandbox probe")
+
+
 @command("/exit")
 def _exit(ctx, parts, line):
     try:
@@ -627,6 +668,62 @@ def _kill(ctx, parts, line):
             "(Esc also stops it)")
 
 
+@command("/storage")
+def _storage(ctx, parts, line):
+    """What Aura's own footprint looks like. Deletes nothing."""
+    from . import storage as st
+    from .options import set_ as _oset
+    from .paths import aura_home, profile_dir
+
+    sub = ((parts[1] if len(parts) > 1 else "") or "").lower()
+    arg = (parts[2] if len(parts) > 2 else "").lower()
+    if sub == "sweep" and arg == "preview":
+        days_arg = (parts[3] if len(parts) > 3 else "").lower()
+        try:
+            days = float(days_arg) if days_arg else 0.0
+        except ValueError:
+            days = 0.0
+        for _n in st.preview(aura_home(), profile_dir(), days):
+            ui.info(_n)
+        return
+    if sub == "sweep":
+        if arg in ("on", "30"):
+            _oset("storage.sweep_days", 30, who="user")
+            ui.info("sweep armed: at startup, exhaust untouched for 30 days "
+                    "goes (cache, logs, temp). Chats and memories never.")
+        elif arg in ("off", ""):
+            _oset("storage.sweep_days", 0, who="user")
+            ui.info("sweep off — nothing is swept automatically.")
+        else:
+            try:
+                days = max(1, int(arg))
+            except ValueError:
+                ui.info("usage: /storage sweep on|off  (or a day count, e.g. 14)")
+                return
+            _oset("storage.sweep_days", days, who="user")
+            ui.info(f"sweep armed at {days} days untouched "
+                    "(exhaust only — chats and memories never).")
+        return
+
+    sizes = st.corners(aura_home(), profile_dir())
+    total = sum(sizes.values())
+    ui.info("Aura's own footprint, biggest first:")
+    for k, v in sorted(sizes.items(), key=lambda t: -t[1]):
+        if v:
+            ui.info(f"  {k:<10} {st.human(v)}")
+    big = st.biggest_chats(profile_dir(), n=5)
+    if big:
+        ui.info("  biggest chats:")
+        for name, v in big:
+            ui.info(f"    {st.human(v):>10}  {name}")
+    ui.info(f"  {'TOTAL':<10} {st.human(total)}")
+    from .options import get as _og
+    days = int(_og("storage.sweep_days") or 0)
+    ui.info("measures only, deletes nothing — to clear trash: /resume trash empty; "
+            f"to arm temp-sweeping: /storage sweep on "
+            f"(now: {'off' if days <= 0 else f'{days} days'})")
+
+
 @command("/steer")
 def _steer(ctx, parts, line):
     msg = " ".join(parts[1:]).strip()
@@ -826,6 +923,26 @@ def _prompt(ctx, parts, line):
 
 @command("/context")
 def _context(ctx, parts, line):
+    """The anatomy of the next model call: where the window's tokens go, the
+    summarize line drawn, then whatever the surface itself adds.
+    """
+    gov = getattr(getattr(ctx, "loop", None), "governor", None)
+    if gov is None or not getattr(gov, "ctx", 0):
+        ui.info("context: not measured yet — send a message first, or set "
+                "the window with /model ctx <tokens>")
+    else:
+        messages = getattr(getattr(ctx, "session", None), "messages", None) or []
+        sent = len(getattr(ctx.loop, "schemas", []) or [])
+        try:
+            from .tool_schemas import SCHEMAS
+            all_tools = len(SCHEMAS)
+        except Exception:                      # noqa: BLE001
+            all_tools = sent
+        from .console import (context_breakdown, render_context_breakdown)
+        b = context_breakdown(gov, messages, schema_tools_sent=sent,
+                              schema_tools_all=all_tools)
+        for _n in render_context_breakdown(b):
+            ui.info(_n)
     ctx.show_context()
 
 
@@ -983,6 +1100,7 @@ def _approvals(ctx, parts, line):
 def _assist(ctx, parts, line):
     if len(parts) > 1 and parts[1].upper() in ("L1", "L2", "L3"):
         ctx.m.assist = parts[1].upper()
+        ctx.m.remember_chat_state({"assist": ctx.m.assist})
     elif len(parts) > 1:
         ui.warn("asking level is L1, L2 or L3 — bare /assist shows a menu")
         return Result()
@@ -996,6 +1114,7 @@ def _assist(ctx, parts, line):
         if pick is None:
             return Result()
         ctx.m.assist = pick
+        ctx.m.remember_chat_state({"assist": ctx.m.assist})
     ui.success(f"asks {_assist_words(ctx.m.assist)} ({ctx.m.assist})")
 
 
@@ -1012,12 +1131,14 @@ def _discuss(ctx, parts, line):
         if cur != "discuss":
             ctx.m._mode_before_discuss = cur
         ctx.m.mode = "discuss"
+        ctx.m.remember_chat_state({"mode": "discuss"})
         ui.success("discuss mode on — Aura talks it through and may read or search to "
                    "understand, but changes nothing and doesn't start the work (/discuss off)")
     else:
         ctx.m.mode = getattr(ctx.m, "_mode_before_discuss", "act") if cur == "discuss" else cur
         if ctx.m.mode == "discuss":
             ctx.m.mode = "act"
+        ctx.m.remember_chat_state({"mode": ctx.m.mode})
         ui.success(f"discuss mode off — back to {ctx.m.mode}")
 
 
@@ -1048,6 +1169,7 @@ def _mode(ctx, parts, line):
         if new == "discuss":
             return _discuss(ctx, ["/discuss", "on"], line)
     ctx.m.mode = new
+    ctx.m.remember_chat_state({"mode": new})
     ui.success("mode → " + ("act (full tools)" if new == "act" else
                             "plan (read and research only)"))
 
@@ -1166,6 +1288,8 @@ def _add_dir(ctx, parts, line):
     folder = Path(words.strip('"').strip("'")).expanduser().resolve()
     if gone:
         ctx.m.outside_ok.discard(folder)
+        ctx.m.remember_chat_state(
+            {"dirs_ok": sorted(str(d) for d in ctx.m.outside_ok)})
         was = O.remove(ctx.eng, folder)
         ui.success(f"removed {folder}" + (" (was saved)" if was else ""))
         return Result()
@@ -1176,8 +1300,11 @@ def _add_dir(ctx, parts, line):
     ctx.m.outside_ok.add(folder)
     if keep:
         O.save(ctx.eng, folder)
+    else:
+        ctx.m.remember_chat_state(
+            {"dirs_ok": sorted(str(d) for d in ctx.m.outside_ok)})
     ui.success(f"Aura may use {folder} " + ("(saved for this project)" if keep else
-                                             "(this chat · add `permanent` to keep it)"))
+                                            "(this chat · add `permanent` to keep it)"))
 
 
 @command("/rules")
@@ -1328,25 +1455,45 @@ def _todos(ctx, parts, line):
 
 @command("/memory")
 def _memory(ctx, parts, line):
-    from .memory_store import read_memory
+    """What Aura knows about you (shared by your chats), what you asked it to
+    forget, and — only with the option memory.files on — the MEMORY.md /
+    USER.md notes."""
+    from . import cheatsheet as CS
+    from .options import get as _opt
+    files_on = bool(_opt("memory.files"))
     sub = parts[1].lower() if len(parts) > 1 else ""
     if sub in ("forget", "rm", "remove"):
         what = " ".join(parts[2:]).strip()
         if not what:
-            ui.info("usage: /memory forget <words of the fact to remove>")
+            ui.info("usage: /memory forget <words of the fact or topic>")
             return Result()
-        # The engine's forget: one entry; a vague match is refused with the
-        # candidates, so nothing extra is deleted by accident
-        from .memory_store import forget
-        out = forget(ctx.eng, what)
-        (ui.success if out.startswith("forgotten") else ui.info)(out)
+        sess = getattr(ctx, "session", None)
+        chat = Path(getattr(sess, "path", "") or "").stem
+        gone = CS.forget(what, ts=time.time(), chat=chat,
+                         seq=int(getattr(sess, "seq", 0) or 0), topic=what)
+        if files_on:
+            from .memory_store import forget as _files_forget
+            _files_forget(ctx.eng, what)
+        ui.success(f"forgotten: {what} — Aura won't see or use it again (your chat files "
+                   "still have it)" + ("" if gone else " · nothing in what Aura knows "
+                                       "matched; it is kept out from now on"))
         return Result()
-    text = read_memory(ctx.eng)
+    text = CS.everything(max_chars=6000)
+    gone_list = CS.forgotten_block()
     if text:
         print(ui.muted(text))
-        ui.info("/memory forget <words> removes a fact")
     else:
-        ui.info("nothing remembered yet — the agent saves facts as it learns")
+        ui.info("Aura knows nothing about you yet — it notes lasting facts from your own "
+                "words when a chat file fills up")
+    if gone_list:
+        print(ui.muted("forgotten at your request:\n"
+                       + "\n".join(gone_list.splitlines()[1:])))
+    if files_on:
+        from .memory_store import read_memory
+        notes = read_memory(ctx.eng)
+        if notes:
+            print(ui.muted(notes))
+    ui.info("/memory forget <words> — Aura stops seeing and using it; or just ask in the chat")
 
 
 @command("/skills")

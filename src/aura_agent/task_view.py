@@ -28,8 +28,15 @@ INSTRUCTIONS = (
     "2. Which earlier tasks does it refer to or need? One that it points back "
     "at (\"that file\", \"it\", \"do it again\", \"same for docx\", \"the zip "
     "from before\") or plainly continues. A new, separate request needs none.\n"
+    "3. What is it about? 4-10 plain search words: the topics, people, places "
+    "and things it is about, plus the plain words a note about them would use "
+    "instead (\"where am I based?\" -> home, city, location, address).\n"
+    "4. Does a good answer depend on what the user said before — facts about them "
+    "(home, work, people, health, what they own or use, plans, choices) or something "
+    "earlier in this chat? yes or no.\n"
     "Reply with exactly one line: <kind>task|question|chat</kind>"
-    "<related>NUMBERS or NONE</related>. Nothing else.")
+    "<related>NUMBERS or NONE</related><about>word, word, ...</about>"
+    "<memory>yes|no</memory>. Nothing else.")
 
 # A message typed while a task is running
 STEER_INSTRUCTIONS = (
@@ -137,9 +144,31 @@ def question(earlier: list[dict], new: str) -> str:
     lines += ["</earlier_tasks>",
               f"<new_message>{_data(new, 1500)}</new_message>",
               "What does <new_message> want, and which earlier tasks does it "
-              "refer to or need? Reply <kind>task|question|chat</kind>"
-              "<related>NUMBERS or NONE</related>."]
+              "refer to or need, what is it about, and does answering it depend on what "
+              "the user said before? Reply <kind>task|question|chat</kind>"
+              "<related>NUMBERS or NONE</related><about>word, word, ...</about>"
+              "<memory>yes|no</memory>."]
     return "\n".join(lines)
+
+
+def about_of(reply: str) -> list[str]:
+    """The search words in <about>: what the message is about, in plain words
+    and the words a note about it would use (so memory is found by meaning,
+    not only by the message's own words). [] when there are none."""
+    r = re.sub(r"<think>.*?</think>", "", reply or "", flags=re.S)
+    m = re.search(r"<about>(.*?)</about>", r, re.S | re.I)
+    if not m:
+        return []
+    words = [" ".join(w.split()) for w in re.split(r"[,;\n]", m.group(1))]
+    return [w for w in words if 1 < len(w) <= 40][:12]
+
+
+def memory_of(reply: str) -> bool | None:
+    """<memory>yes|no</memory>: does a good answer depend on what the user said
+    before? None when the reply doesn't say."""
+    r = re.sub(r"<think>.*?</think>", "", reply or "", flags=re.S)
+    m = re.search(r"<memory>\s*(yes|no)\s*</memory>", r, re.I)
+    return None if not m else m.group(1).lower() == "yes"
 
 
 def parse(reply: str, n: int) -> set[int] | None:

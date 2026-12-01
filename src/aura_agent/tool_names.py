@@ -50,7 +50,9 @@ def no_replay(name: str, args) -> bool:
 
 # Registered only when its optional extra is wired (roadmap), so the drift
 # guard accepts it without a live registration
-OPTIONAL_TOOLS = frozenset({BROWSER_RUN})
+# registered only when they can work: the browser (Playwright installed) and
+# the note-file tools (option memory.files on)
+OPTIONAL_TOOLS = frozenset({BROWSER_RUN, "memory_write", "memory_forget"})
 
 # Tools that only READ web pages: the "all websites" switch widens scope for
 # these and nothing else

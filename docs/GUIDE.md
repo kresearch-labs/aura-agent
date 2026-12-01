@@ -4,6 +4,8 @@ Everything in detail. The short version is in the [README](../README.md).
 
 - [Install in detail](#install-in-detail)
 - [How Aura keeps your work](#how-aura-keeps-your-work)
+- [How Aura remembers](#how-aura-remembers)
+- [What's on disk](#whats-on-disk)
 - [Services Aura can contact](#services-aura-can-contact)
 - [Trust architecture](#trust-architecture)
 - [Running on its own](#running-on-its-own)
@@ -82,7 +84,8 @@ The chat screen keeps your terminal's own scrollback (scroll, search,
 copy as usual), streams formatted answers, shows each tool call with its
 real result and a diff for every edit, lets you type while Aura works and
 stop it with Esc, and shows approvals as cards with the change previewed.
-`?` lists the keys.
+`?` lists the keys — the full table lives in
+[KEYBINDINGS.md](KEYBINDINGS.md).
 
 ## How Aura keeps your work
 
@@ -136,6 +139,52 @@ stop it with Esc, and shows approvals as cards with the change previewed.
   conversation to fit. Every model gets Aura's own prompt; a model maker's
   recommended settings (temperature and the like) can be used instead of
   Aura's with `aura model settings`.
+
+## How Aura remembers
+
+- **A chat keeps everything you said.** A long chat is stored as a chain
+  of chat files (`memory.part_tokens`, 100k tokens each); a full file is
+  put away unchanged and every exchange in it gets one index line. The
+  model keeps as much of the chat in view as its context allows.
+- **When an answer depends on what you said before**, Aura searches this
+  chat first and shows the model the earlier messages it found, with
+  their dates. Only when this chat has nothing on the topic does it use
+  what it knows from your other chats.
+- **What Aura knows** is one short list shared by your chats: lasting
+  facts in your own words, each as true now, no longer true, or unclear,
+  with the date you said it. It is written when a chat file is put away
+  (`memory.facts`), never from Aura's own guesses. `/memory` shows it.
+- **Answers that depend on memory are checked before you see them**:
+  one more short call reads the answer next to your own recent words —
+  newest wins, nothing you asked to forget — and a corrected answer
+  replaces the first one. While it runs you see "checking the answer
+  against what you said…".
+- **Forget**: say "forget …" in any chat, or `/memory forget <words>`.
+  Aura stops seeing and using it from then on, in every chat; only the
+  topic is kept, so it isn't learned again. Your chat files keep the
+  words — delete the chat to remove them.
+- **How you like to work** (short answers, your usual tools) is learned by
+  your personal Persona, one habit at a time; each new habit is shown
+  with an undo (`/persona forget <id>`).
+- Options: `memory.parts`, `memory.part_tokens`, `memory.facts`,
+  `memory.auto_recall`, `memory.label_found` (off by default; on: a small
+  extra call marks each found message as still true, changed, ended or
+  unclear) and `memory.files` (the older MEMORY.md / USER.md notes, off by
+  default).
+
+## What's on disk
+
+Everything lives under `~/.aura` (profiles, project notebooks, the model
+runtimes, caches). `/storage` shows what takes space, biggest first, and
+deletes nothing. Aura never cleans on its own: deleted chats go to a
+trash (`chats.trash_days`), and the only automatic sweeping — old files
+in Aura's own caches, logs and temp folders — is **off by default**;
+`/storage sweep on` arms it at 30 days untouched (`off` or a day count
+changes that). `/storage sweep preview` lists exactly what a sweep would
+remove today before anything happens. When the disk runs low, Aura
+mentions it once at startup, estimates what a sweep would free, and says
+plainly when sweeping wouldn't help. Your chats and memories are never
+swept.
 
 ## Services Aura can contact
 
@@ -192,11 +241,33 @@ Wikimedia asks of API clients.
   never be pre-approved by a saved permission. The agent can propose
   adding or removing one of your standing rules (`constraints.md`), but
   that **always** asks you — at every level, never pre-approvable — and a
-  "no" isn't asked again that session. **Memory** saves facts and your
-  preferences by itself (short, one line, capped, never auto-deleted);
-  anything phrased as an order to the agent asks you first. Saving a
+  "no" isn't asked again that session. **Memory** notes only lasting
+  facts from your own words (see "How Aura remembers"); anything phrased
+  as an order to the agent is never stored as a fact. Saving a
   **skill** always asks. Runs with nobody to ask (scheduled, piped)
-  refuse instead of waiting.
+  refuse instead of waiting. When the same kind of question has been
+  answered three times in one session, Aura nudges the model to propose
+  saving the permission instead of asking again next session — you still
+  say yes or no.
+- **First writes climb the folder ladder**: the first time Aura
+  writes outside the project it asks where — add that folder for this
+  chat, for the project, or refuse. The chat never moves; the folder is
+  remembered per chat (or per profile with `permanent`).
+- **Saved permissions expire** (`chat.allow_ttl_days`, default 7): when
+  you reopen an old chat, its earned allowances (folders, hosts, the
+  box) come back only after one confirm — or a quiet note when they are
+  stale. A "no" always stays remembered.
+- **The box (sandbox)** — `/sandbox`: two switches, **box on/off**
+  (commands run inside an OS sandbox that can only touch your project and
+  says what it can reach) and **auto-allow** (boxed commands run without
+  asking — the box IS the permission). Installs work inside the box: a
+  shared build cache keeps tools' drawers writable and package registries
+  stay reachable, so `pip install` and friends succeed on the first try.
+  When something is refused, the card tells the truth — what was blocked,
+  why, and the one-line fix (add the path, allow the host, or run it
+  outside once). A model server that isn't listening gets a card offering
+  to start it or switch models. Unattended runs (cron, pipes) flip to the
+  strictest box automatically and turn questions into honest failures.
 - **Agent self-defense** — tool outputs are secret-scrubbed before they
   enter context, and the scrub fails closed (if it crashes, the output is
   withheld rather than shown raw); output from web pages, files, commands

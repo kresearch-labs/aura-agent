@@ -22,7 +22,7 @@ NOTEBOOK_ITEMS = {
     "processes", "graph.json", "changes.json", "constraints.md", "resolution.jsonl",
     "scorecard.json", "trajectories.jsonl", "ui_fallback.log", "actions.log", "salvage",
     "state.md", "report.md", "events.jsonl", "history.jsonl", "swallowed.jsonl",
-    "cron.jsonl", "cron_folders.json", "hooks", "logs",
+    "cron.jsonl", "cron_folders.json", "hooks", "logs", "aura-cache",
 }
 _FILLER = {
     "a", "an", "the", "me", "my", "make", "build", "create", "write", "code", "please",
@@ -62,6 +62,27 @@ def suggest(task: str) -> Path:
         p = base.with_name(f"{base.name}-{n}")
         n += 1
     return p
+
+
+_PATHISH = re.compile(r"(?:~(?:/[\S]+)|(?:/[\S]+)|(?:[A-Za-z]:\\[\S]+))")
+
+
+def mentioned_folder(text: str, task: str) -> Path:
+    """The folder the USER named in their own words — the first path-looking thing
+    in the message, its parent when it names a file; else the ~/Aura/<task>
+    suggestion (: the card leads with what the user said, and only invents a
+    folder when they didn't).
+    """
+    for cand in _PATHISH.findall(str(text or "")):
+        p = Path(os.path.expanduser(cand.rstrip(".,:;)!?.\"'")))
+        target = p if not p.suffix or p.is_dir() else p.parent
+        try:
+            target = target.resolve()
+        except OSError:
+            pass
+        if target.is_dir():
+            return target
+    return suggest(task)
 
 
 def from_answer(answer: str) -> Path | None:

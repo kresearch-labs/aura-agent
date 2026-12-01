@@ -200,6 +200,17 @@ class Governor:
         """Context the prompt may use: the window minus room for the reply."""
         return max(1, self.ctx - getattr(self, "reply_reserve", 0))
 
+    def fire_pct(self) -> float | None:
+        """Where the roll/compact actually fires, as % of the whole window
+        — status colors key HERE, so the bar tells the truth about how
+        close the chat is to the trigger (None = unknown; hide, don't lie)."""
+        try:
+            if not self.ctx:
+                return None
+            return 100.0 * self.threshold * self._usable() / self.ctx
+        except Exception:
+            return None
+
     def record_usage(self, usage: dict) -> None:
         """Wire real SSE usage (prompt_tokens/completion_tokens) into ledger."""
         if not usage:
@@ -268,32 +279,60 @@ class Governor:
                                 verbatim_lines=verbatim)
 
     def prune_oldest(self, messages: list[dict], state: str = "",
-                     keep_frac: float = 0.25) -> CompactionResult:
-        """At the model's limit: the oldest part of the chat leaves the view
-        as it is — nothing summarized. The newest ~keep_frac of the usable
-        context stays word for word (whole exchanges, never an orphan tool
-        result); `state` (the code-made list of what left) takes the place of
-        any earlier one."""
+                     keep_floor: float = 0.20, needed: tuple[int, ...] = (),
+                     ) -> "CompactionResult":
+        """At the model's limit: the oldest part of the chat leaves the view as it
+        is — nothing summarized. The kept view is a COMPOSITION: a newest floor
+        of `keep_floor` (20%) PLUS every exchange the task needs (`needed`:
+        1-based exchange ordinals, oldest = 1), lifted by the chat's own index
+        regardless of age. The pinned seam is the exchange boundary itself;
+        `_safe_cut` keeps no tool result orphaned; `state` (the code-made list
+        of what left) replaces any earlier one.
+        """
         if not messages:
             return CompactionResult([], {"role": "system", "content": ""}, 0)
         system = [m for m in messages if m["role"] == "system" and not _is_summary(m)]
         rest = [m for m in messages if m["role"] != "system"]
-        budget = max(1, int(self._usable() * keep_frac))
+        # Exchange boundaries: each user-words message starts an exchange.
+        starts = [i for i, m in enumerate(rest) if is_users_words(m)]
+        if not starts:
+            # No exchange structure to honor: keep the newest quarter, safe.
+            cut = self._budget_cut(rest, 0.25)
+        else:
+            # Floor: walk from the newest exchange backwards until the floor
+            # budget is covered; the seam sits on an exchange boundary.
+            floor_budget = int(self._usable() * keep_floor)
+            cut = 0
+            used = 0
+            prev = len(rest)
+            for s in reversed(starts):
+                used += self.count(rest[s:prev])
+                prev = s
+                if used >= floor_budget:
+                    cut = s
+                    break
+            else:
+                cut = 0                  # Everything fits under the floor
+            # Task working set: lift the exchanges the task needs (the oldest
+            # needed exchange extends the kept span — the keep is contiguous).
+            n_exchanges = len(starts)
+            for ordinal in needed:
+                if 1 <= ordinal <= n_exchanges:
+                    cut = min(cut, starts[ordinal - 1])
+        cut = self._safe_cut(rest, cut)
+        summary = {"role": "system", "content": (state + "\n" if state else "") + COMPACT_TAG}
+        return CompactionResult(kept=system + rest[cut:], summary_msg=summary, dropped=cut)
+
+    def _budget_cut(self, rest: list[dict], frac: float) -> int:
+        """Newest tail worth ~frac of usable, landing on a safe boundary."""
+        budget = max(1, int(self._usable() * frac))
         used, cut = 0, len(rest)
         for i in range(len(rest) - 1, -1, -1):
             used += self.count([rest[i]])
             if used > budget and i < len(rest) - 1:
                 break
             cut = i
-        # the kept part starts on the user's own words when it can
-        j = cut
-        while j < len(rest) and not is_users_words(rest[j]):
-            j += 1
-        if j < len(rest):
-            cut = j
-        cut = self._safe_cut(rest, cut)
-        summary = {"role": "system", "content": (state + "\n" if state else "") + COMPACT_TAG}
-        return CompactionResult(kept=system + rest[cut:], summary_msg=summary, dropped=cut)
+        return self._safe_cut(rest, cut)
 
     # -------------------------------------------------------- LLM compact
     # Recall-first ordering: within the summary body, scope statement and

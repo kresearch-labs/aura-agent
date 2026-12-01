@@ -160,6 +160,8 @@ Measured on one consumer PC with a low-cost flash model (GLM-5.3 Flash), with ev
 | `/receipt` · `/audit` | what this run did, and the full action chain |
 | `/undo` · `/rewind` | take back an edit, or go back to an earlier point |
 | `/findings` | recorded results and their proof status |
+| `/sandbox` | the command box: on/off, auto-allow — what it may reach |
+| `/storage` | what Aura's own files take up; opt-in sweep, preview first |
 | `/persona` | the pblocks helping in this chat |
 | `/exit` | save a checkpoint and leave |
 

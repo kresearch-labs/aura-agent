@@ -114,6 +114,7 @@ aura chat                      # or: aura run "fix the failing test"
 | 🗃️ | **Profiles** | keep separate work apart, like separate desks: each has its own model setups and keys, MCP servers, settings, skills, slash commands and projects. `default` always exists — you never have to make one. `aura profile create work` (`--copy-models` brings your models), `aura profile use work`, `aura -p work chat` for one launch. What is about **you** (your preferences, `USER.md`) is shared. |
 | 🧠 | **Every chat remembers what it runs with** | model, budget, feature switches, Build/Plan mode, assist level, and its pblocks. `/resume` brings it back as it was. A change in chat is for that chat; add `permanent` to make it the profile's default. |
 | 🔑 | **Keys** | (model API keys, MCP logins, gateway tokens, credentials for commands) live in one store per profile: the OS keychain, or an AES-256 vault with your password (`aura keys lock`), or — only with neither — a plain owner-only file, with a warning. Config files keep `@keystore` where a key was. `aura keys` lists names, never values. |
+| 💾 | **`/storage`** | what Aura's own files take up, biggest first — it deletes nothing. Old cache/log/temp sweeping is off by default (`/storage sweep on` arms it, `preview` shows what would go); your chats and memories are never swept. |
 | ⚙️ | **Options** | `/settings` in chat or `aura settings`: every option with what it costs and what it needs, `find <words>` to look one up by describing it, `set` / `reset` / `undo`. You can also just ask Aura ("stop showing line hashes") — it shows old -> new and changes nothing until you confirm. |
 | 🌐 | **Network reach** | is per project: `aura scope add docs.python.org` (or `/scope add …` in chat) allows a website or host; everything else is refused. For research, `/web all on` lets Aura read any public website in that project (never local or private addresses, and never for commands). Files are always limited to the project. |
 | 🖥️ | **Servers and watchers** | run in the background (`process_start`): Aura waits until they are ready (output, port or URL), never starts a second copy on a taken port, is told when one stops, and stops them all when it exits — even after a crash on Windows; leftovers of a crash are cleaned up next time. |
@@ -195,9 +196,12 @@ The run waits, and what runs is checked to be exactly what you approved.
 
 - `/approvals` lists saved permissions, offers ones you keep saying yes to, and removes them. **Irreversible actions can never be pre-approved by a saved permission.**
 - The agent can propose adding or removing one of your standing rules (`constraints.md`), but that **always** asks you — at every level, never pre-approvable — and a "no" isn't asked again that session.
-- **Memory** saves facts and your preferences by itself (short, one line, capped, never auto-deleted); anything phrased as an order to the agent asks you first.
+- **Memory** keeps lasting facts from your own words in one list shared by your chats (`/memory` shows it); answers that depend on it are checked against what you said before you see them; say "forget …" or `/memory forget <words>` and Aura stops using it everywhere.
 - Saving a **skill** always asks.
 - Runs with nobody to ask (scheduled, piped) refuse instead of waiting.
+- When the same kind of question has been answered three times in one session, Aura nudges the model to propose saving the permission instead of asking again next session — you still say yes or no.
+- **First writes climb the folder ladder**: the first time Aura writes outside the project it asks where — for this chat, for the project, or refuse. Saved permissions expire (`chat.allow_ttl_days`): reopen an old chat and its earned allowances come back only after one confirm.
+- **🔘 The box (`/sandbox`)** — commands can run in an OS sandbox that only reaches your project; `auto-allow` lets boxed commands run without asking (the box IS the permission). Installs work inside; refusals name the fix; unattended runs pick the strictest box by themselves.
 </details>
 
 ### 🧱 Agent self-defense and proof

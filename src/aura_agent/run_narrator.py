@@ -82,12 +82,13 @@ class RunNarrator:
 
     # ------------------------------------------------------- bar
     def configure_bar(self, model: str = "", ctx_total: int = 0,
-                      proven_fn=None) -> None:
+                      proven_fn=None, fire_fn=None) -> None:
         """Called once by repl: what the status bar needs to know."""
         self.status_bar = True
         self.model = model
         self.ctx_total = ctx_total
         self.proven_fn = proven_fn or (lambda: 0)
+        self.fire_fn = fire_fn or (lambda: None)   # The real roll point, live
 
     def _bar(self) -> None:
         import sys as _sys
@@ -103,6 +104,7 @@ class RunNarrator:
         text = console.status_bar(
             model=self.model,
             ctx_pct=ctx_pct,
+            fire_pct=(self.fire_fn() if self.fire_fn else None),
             elapsed=self.hud._fmt_elapsed(),
             tokens=(f"↑{self.hud._k(self.hud._tok_in)} "
                     f"↓{self.hud._k(self.hud._tok_out)}"

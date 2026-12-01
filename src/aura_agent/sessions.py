@@ -31,7 +31,7 @@ from pathlib import Path
 
 _IS_WIN = os.name == "nt"
 
-VIEW_VERSION = 1
+VIEW_VERSION = 2
 VIEW_TAIL = 4096               # Bytes before the view's offset that must still match
 VIEW_FROM_BYTES = 256 * 1024   # A chat read in full this big gets a view for next time
 
@@ -128,6 +128,24 @@ _MSG_KEYS = ("role", "content", "tool_calls", "tool_call_id", "name", "by",
              "native",      # wire_native: thinking / reasoning to send back
              "talk")        # Said in discuss mode — sent with the [TALK] label # wire_native: thinking / reasoning to send back
 
+# A tool result longer than this is kept short in the chat file (memory
+# rebuild, Part C): measured on real chats, tool output was ~75% of all saved
+# data. The live view keeps the whole output for the work in progress.
+TOOL_KEEP_CHARS = 1_200
+_ERR_LINE = re.compile(r"(?i)(error|exception|traceback|failed|fatal|denied|not found|"
+                       r"exit(?:ed)?(?: with)?(?: code)? [1-9])")
+
+
+def short_tool_output(text: str) -> str:
+    """How a long tool output is kept in the chat file: its start, its error
+    lines (whether it worked), and how much was left out."""
+    lines = text.splitlines()
+    errs = [ln.strip()[:200] for ln in lines if _ERR_LINE.search(ln)][:6]
+    head = text[:500].rstrip()
+    return (head + "\n[… " + f"{len(text) - len(head):,} more characters of output not kept in "
+            "the chat file — run the tool again to see them]"
+            + ("\nerror lines:\n" + "\n".join(errs) if errs else ""))
+
 
 class Session:
     def __init__(self, path: Path):
@@ -141,12 +159,21 @@ class Session:
         # The chat's own record.
         self.meta: dict = {}
         self.flags: dict = {}
+        # Chat-lived state (mode, allowances, nos) — the newest
+        # `chatstate` record in the file wins (see record_chat_state).
+        self.chat_state: dict = {}
         # a new chat holds its lines until the user's first message: opening
         # Aura and leaving writes nothing (hold())
         self._held: list[str] | None = None
         # another Aura writing this same chat (a second terminal on it):
         # noticed by the file growing between our own writes
         self.other_writer = False
+        # Head records (meta/title/settings/flags/chatstate) are re-carried
+        # into a new part only when the kind CHANGED during the finished part;
+        # the loader takes absent kinds from the finished parts (newest-wins
+        # preserved exactly).
+        self._head_dirty: set[str] = set()
+        self._kinds_seen: set[str] = set()
         self._size = None
         self.part = 1                    # Which part of the chat this file is
         self._load()
@@ -172,12 +199,42 @@ class Session:
                 except json.JSONDecodeError:
                     continue  # Partial write from a crash — skip
                 self._take(rec)
+        self._fill_missing_kinds()
         if not start and self.compacts and self.path.stat().st_size > VIEW_FROM_BYTES:
             self._save_view()               # The next open starts from here
+
+    def _fill_missing_kinds(self) -> None:
+        """Head-record kinds the current part file never mentions come from
+        the finished parts, newest first (they were written after all older
+        copies, so taking the newest surviving copy IS newest-wins)."""
+        try:
+            missing = set(self._HEAD_KINDS) - set(self._kinds_seen)
+            if not missing:
+                return
+            from .chat_parts import _read_jsonl, part_files
+            for f in reversed(part_files(self.path)):
+                caps: dict = {}
+                for r in _read_jsonl(f):
+                    k = r.get("record")
+                    if k in missing:
+                        caps[k] = r        # Last occurrence = newest in this part
+                for k, r in caps.items():
+                    self._take(r)
+                missing -= set(caps)
+                if not missing:
+                    break
+        except Exception:                  # noqa: BLE001 — restore never blocks a load
+            pass
+
+    _HEAD_KINDS = frozenset(
+        {"meta", "title", "settings", "flags", "chatstate"})
 
     def _take(self, rec: dict) -> None:
         """One jsonl record into the in-memory state."""
         self.seq = max(self.seq, rec.get("seq", 0))
+        kind = rec.get("record")
+        if kind in self._HEAD_KINDS or kind == "part":
+            self._kinds_seen.add(kind)
         if rec.get("record") == "compact":
             self.compacts.append(_compact_brief(rec))
             self._apply_compact_record(rec)
@@ -196,8 +253,17 @@ class Session:
         if rec.get("record") == "flags":
             self.flags.update({k: bool(v) for k, v in (rec.get("flags") or {}).items()})
             return
+        if rec.get("record") == "chatstate":
+            if isinstance(rec.get("state"), dict):
+                self.chat_state = dict(rec["state"])   # The newest record wins
+            return
         if rec.get("record") == "part":
             self.part = int(rec.get("n") or 1)
+            return
+        if rec.get("record") == "carry":
+            # the view carried over from the finished part: read from there
+            self.messages += self._part_tail(str(rec.get("prev") or ""),
+                                             int(rec.get("count") or 0))
             return
         msg = {k: v for k, v in rec.items()
                if k in _MSG_KEYS and v is not None}
@@ -207,6 +273,33 @@ class Session:
                 msg["ts"] = rec["ts"]
         if msg.get("role"):
             self.messages.append(msg)
+
+    def _part_tail(self, name: str, count: int, depth: int = 0) -> list[dict]:
+        """The last `count` messages of a finished part file (following its own
+        carry line back when it holds fewer)."""
+        if not name or count <= 0 or depth > 50:
+            return []
+        try:
+            from .chat_parts import _read_jsonl, parts_dir
+            from .notes import is_users_words
+            msgs: list[dict] = []
+            for rec in _read_jsonl(parts_dir(self.path) / name):
+                if rec.get("record") == "carry":
+                    msgs += self._part_tail(str(rec.get("prev") or ""),
+                                            int(rec.get("count") or 0), depth + 1)
+                    continue
+                if rec.get("record"):
+                    continue
+                m = {k: v for k, v in rec.items() if k in _MSG_KEYS and v is not None}
+                if rec.get("ts") and m.get("role") == "user" and is_users_words(rec):
+                    m["ts"] = rec["ts"]
+                # the roll counted only the chat (system blocks are not carried):
+                # read back the same kind, or the count is off
+                if m.get("role") and m.get("role") != "system":
+                    msgs.append(m)
+            return msgs[-count:]
+        except Exception:                  # noqa: BLE001 — a load never fails on this
+            return []
 
     # ------------------------------------------------------------- the view
     @property
@@ -234,13 +327,19 @@ class Session:
             self.messages = list(v["messages"])
             self.compacts = list(v.get("compacts") or [])
             self.settings = dict(v.get("settings") or {})
+            self.chat_state = dict(v.get("chat_state") or {})
             self.title = str(v.get("title") or "")
             self.meta = dict(v.get("meta") or {})
             self.flags = dict(v.get("flags") or {})
+            # The view IS the state at its offset — newer than any copy in the
+            # finished parts. Mark head kinds seen so the cross-part fallback
+            # cannot regress them.
+            self._kinds_seen |= set(self._HEAD_KINDS)
             return off
         except (OSError, ValueError, KeyError, TypeError):
             self.seq, self.messages, self.compacts = 0, [], []
             self.settings, self.title, self.meta, self.flags = {}, "", {}, {}
+            self.chat_state = {}
             return 0
 
     def _save_view(self) -> None:
@@ -250,7 +349,8 @@ class Session:
             off = self.path.stat().st_size
             v = {"v": VIEW_VERSION, "offset": off, "tail": self._tail_hash(off),
                  "seq": self.seq, "messages": self.messages, "compacts": self.compacts,
-                 "settings": self.settings, "title": self.title, "meta": self.meta,
+                 "settings": self.settings, "chat_state": self.chat_state,
+                 "title": self.title, "meta": self.meta,
                  "flags": self.flags}
             tmp = self.view_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(v, ensure_ascii=False), encoding="utf-8")
@@ -314,6 +414,7 @@ class Session:
                "title": title, "by": by}
         self._write(json.dumps(rec, ensure_ascii=False) + "\n")
         self.title = title
+        self._head_dirty.add("title")
 
     @property
     def id(self) -> str:
@@ -330,6 +431,7 @@ class Session:
         cid = legacy_id(self.path.name) if has else new_id(self.path.parent)
         self.meta = {"id": cid, "created": round(time.time(), 3),
                      "parent": parent or None, "forked_at": forked_at or None}
+        self._head_dirty.add("meta")
         self.seq += 1
         rec = {"seq": self.seq, "ts": round(time.time(), 3), "record": "meta", **self.meta}
         self._write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -343,6 +445,7 @@ class Session:
         rec = {"seq": self.seq, "ts": round(time.time(), 3), "record": "flags", "flags": flags}
         self._write(json.dumps(rec, ensure_ascii=False) + "\n")
         self.flags.update(flags)
+        self._head_dirty.add("flags")
 
     def record_settings(self, settings: dict) -> None:
         """Remember what this session now runs with (append-only; the
@@ -354,6 +457,27 @@ class Session:
                "record": "settings", "settings": settings}
         self._write(json.dumps(rec, ensure_ascii=False) + "\n")
         self.settings = dict(settings)
+        self._head_dirty.add("settings")
+
+    def record_chat_state(self, patch: dict) -> None:
+        """Chat-lived state (mode, allowances, nos) — merged into the
+        current state and written as a `chatstate` record; the newest
+        record wins on load. The record is stamped (`stated_ts`) so the
+        TTL check can age the allowances later."""
+        if not isinstance(patch, dict) or not patch:
+            return
+        old = {k: v for k, v in (self.chat_state or {}).items()
+               if k != "stated_ts"}
+        new = dict(old)
+        new.update(patch)
+        if new == old:
+            return
+        self.chat_state = {**new, "stated_ts": time.time()}
+        self._head_dirty.add("chatstate")
+        self.seq += 1
+        rec = {"seq": self.seq, "ts": round(time.time(), 3),
+               "record": "chatstate", "state": self.chat_state}
+        self._write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     # ------------------------------------------------------------------ write
     def hold(self) -> None:
@@ -388,7 +512,15 @@ class Session:
             self._flush()                    # The first real message: the chat exists now
         self.seq += 1
         rec = {"seq": self.seq, "ts": round(time.time(), 3), "role": role, **kw}
-        self._write(json.dumps(rec, ensure_ascii=False) + "\n")
+        # a tool's output is work, not memory: the chat file keeps which tool,
+        # whether it worked (its error lines) and how it started — the full
+        # output stays in the live view for the current work only
+        on_disk = rec
+        if role == "tool" and isinstance(rec.get("content"), str) \
+                and len(rec["content"]) > TOOL_KEEP_CHARS:
+            on_disk = {**rec, "content": short_tool_output(rec["content"]),
+                       "full_chars": len(rec["content"])}
+        self._write(json.dumps(on_disk, ensure_ascii=False) + "\n")
         msg = {k: v for k, v in rec.items()
                if k in _MSG_KEYS and v is not None}
         if role == "user" and kw.get("by") == "user":
@@ -458,6 +590,7 @@ class Session:
         compacts: list[dict] = []
         max_seq = 0
         settings: dict = {}
+        chat_state: dict = {}
         for rec in self._records():
             r_seq = rec.get("seq", 0)
             if r_seq > seq:
@@ -465,6 +598,9 @@ class Session:
             max_seq = max(max_seq, r_seq)
             if rec.get("record") == "settings":
                 settings = rec.get("settings") or {}
+                continue
+            if rec.get("record") == "chatstate":
+                chat_state = rec.get("state") or {}
                 continue
             if rec.get("record") == "compact":
                 compacts.append(rec)
@@ -480,7 +616,7 @@ class Session:
             if msg.get("role"):
                 messages.append(msg)
         return {"messages": messages, "seq": max_seq, "compacts": compacts,
-                "settings": settings}
+                "settings": settings, "chat_state": chat_state}
 
     @staticmethod
     def _replay_compact(messages: list[dict], rec: dict) -> list[dict]:
@@ -550,30 +686,69 @@ class Session:
         self.drop_view()
         self._size = None
         now = round(time.time(), 3)
+        # Head records travel only when the kind changed during the finished
+        # part (dedup); the loader takes absent kinds from the finished parts,
+        # so newest-wins is unchanged.
+        ordered = (
+            (("meta", lambda: {"record": "meta", **self.meta})
+             if self.meta else None),
+            (("title", lambda: {"record": "title", "title": self.title})
+             if self.title else None),
+            (("settings", lambda: {"record": "settings", "settings": self.settings})
+             if self.settings else None),
+            (("flags", lambda: {"record": "flags", "flags": self.flags})
+             if self.flags else None),
+            (("chatstate", lambda: {"record": "chatstate", "state": self.chat_state})
+             if self.chat_state else None),
+        )
         lines = []
-        for rec in (({"record": "meta", **self.meta} if self.meta else None),
-                    ({"record": "title", "title": self.title} if self.title else None),
-                    ({"record": "settings", "settings": self.settings} if self.settings else None),
-                    ({"record": "flags", "flags": self.flags} if self.flags else None),
-                    {"record": "part", "n": info["part"] + 1, "prev": info["file"].name}):
-            if rec is None:
+        for entry in ordered:
+            if entry is None:
                 continue
+            kind, mk = entry
+            if kind not in self._head_dirty:
+                continue
+            rec = mk()
+            rec["_kind"] = kind
+            lines.append(rec)
+        for rec in lines:
+            kind = rec.pop("_kind")
             self.seq += 1
-            lines.append({"seq": self.seq, "ts": now, **rec})
-        for ln in lines:
-            self._write(json.dumps(ln, ensure_ascii=False) + "\n")
+            out = {"seq": self.seq, "ts": now, **rec}
+            self._write(json.dumps(out, ensure_ascii=False) + "\n")
+        self.seq += 1
+        self._write(json.dumps({"seq": self.seq, "ts": now,
+                                "record": "part", "n": info["part"] + 1,
+                                "prev": info["file"].name},
+                               ensure_ascii=False) + "\n")
+        self._head_dirty.clear()
         self.part = info["part"] + 1
-        system = [m for m in self.messages if m.get("role") == "system"]
-        self.messages = list(system)
+        # Aura's main prompt (the first system message) goes INTO the new file,
+        # so a chat reopened later still has it (before: only in memory — a
+        # resumed chat ran without its rules). The per-turn blocks (scope,
+        # habits) are not kept: the next turn adds fresh ones.
+        main = next((m for m in self.messages if m.get("role") == "system"), None)
+        self.messages = []
+        if main is not None:
+            self.seq += 1
+            self._write(json.dumps({"seq": self.seq, "ts": now, "role": "system",
+                                    "content": main.get("content")},
+                                   ensure_ascii=False) + "\n")
+            self.messages.append({"role": "system", "content": main.get("content")})
         if note:
             self.note(CP.start_note(self.path, info["part"]))
-        for m in keep:
-            kw = {k: v for k, v in m.items() if k in _MSG_KEYS and k != "role" and v is not None}
+        # what the model still sees is NOT copied into the new file: one line
+        # points at the end of the finished part, and a resume reads those
+        # messages from there (a big model's view could be ~250k tokens —
+        # copied into every new part it made the files several times bigger)
+        keep = [m for m in keep if m.get("role")]
+        if keep:
             self.seq += 1
-            rec = {"seq": self.seq, "ts": m.get("ts") or now, "role": m["role"],
-                   "carried": True, **kw}
-            self._write(json.dumps(rec, ensure_ascii=False) + "\n")
-            self.messages.append({k: v for k, v in rec.items() if k in _MSG_KEYS})
+            self._write(json.dumps({"seq": self.seq, "ts": now, "record": "carry",
+                                    "prev": info["file"].name, "count": len(keep)},
+                                   ensure_ascii=False) + "\n")
+            self.messages += [{k: v for k, v in m.items() if k in _MSG_KEYS or k == "ts"}
+                              for m in keep]
         self.compacts = []
         return info["master"]
 

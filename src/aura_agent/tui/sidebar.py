@@ -81,7 +81,7 @@ EXAMPLES: dict[str, str] = {
     "/scope": "/web sites add docs.python.org", "/rules": "/rules add never edit config/",
     "/model": "/model llama3.3:70b", "/rename": "/rename auth refactor",
     "/resume": "/resume #a1b2c3", "/export": "/export notes.md",
-    "/settings": "/settings find research", "/memory": "/memory forget 3",
+    "/settings": "/settings find research", "/memory": "/memory forget my old address",
     "/theme": "/theme light", "/budget": "/settings limits preset frugal",
 }
 

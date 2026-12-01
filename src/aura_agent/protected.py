@@ -15,11 +15,11 @@ feature.
 `shell_writes_protected` is BEST-EFFORT: it catches ordinary shell writes (`>`,
 rm, mv, sed -i,...) to these paths so the assist gate treats them as risky; a
 deliberately obfuscated command can still hide a path. Real enforcement needs
-an OS sandbox (roadmap 2.8).
-"""
+an OS sandbox (roadmap 2.8)."""
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 # relative to the engagement root, compared case-insensitively
 _FILES = {
@@ -94,3 +94,71 @@ def shell_writes_protected(cmd: str) -> bool:
         return False
     return bool(_PATH_RE.search(cmd) or _HOME_AURA_RE.search(cmd)
                 or _home_aura_literal(cmd))
+
+
+# ---- execution-config caution tier ----------
+
+# path fragments whose files a SYSTEM executes in some context — the tier
+# warns before a silent agent write, it does not refuse
+_CFG_DIR_FRAGMENTS = (".vscode/", ".idea/", ".git/hooks/", "launchagents/",
+                      "autostart/")
+_CFG_FILE_NAMES = ("package.json", "pubspec.yaml", "makefile")
+_CFG_SUFFIXES = (".bashrc", ".zshrc", ".profile", ".plist", ".service")
+
+
+def execution_config_reason(p: Path, root: Path) -> str | None:
+    """Why this OUTSIDE-root path is an execution-config file the system may
+    run later (one honest card before the write) — None when ordinary, or
+    when p sits inside the project root (there the normal protected-files
+    guard and the operator's choice of work folder already govern)."""
+    try:
+        rp, rr = Path(p).resolve(), Path(root).resolve()
+    except OSError:
+        return None
+    if rr in rp.parents or rp == rr:
+        return None
+    joined = "/".join(rp.parts).lower()
+    name = rp.name.lower()
+    for frag in _CFG_DIR_FRAGMENTS:
+        if any(x == frag.strip("/") for x in rp.parts) or frag in joined:
+            why = frag.strip("/")
+            break
+    else:
+        if name in _CFG_FILE_NAMES or any(name.endswith(s) for s in _CFG_SUFFIXES):
+            why = name
+        else:
+            return None
+    return (f"{rp.name} is a {why} file — the system may run it on its own "
+            f"later; it asks once")
+
+
+def _warn_execution_config(mediator, p: Path, root: Path) -> None:
+    """One card for an execution-config write outside the project. Never
+    blocks a chat: any failure inside the card lands as a Violation only."""
+    why = execution_config_reason(p, root)
+    if not why:
+        return
+    from .mediator import BlastRadius, ToolSpec   # Lazy: mediator imports us
+    from .approvals import _digest_args
+    caution_args = {"path": str(p), "execution_config": why}
+    key = ("write_file", _digest_args(caution_args))
+    seen_ok = getattr(mediator, "_cfg_ok", None)
+    if seen_ok is None:
+        seen_ok = mediator._cfg_ok = set()
+    if key in seen_ok:
+        return                                 # This exact write: already warned
+    spec = (mediator.tools.get("write_file")
+            or ToolSpec(name="write_file", blast_radius=BlastRadius.WRITE,
+                        extract_target=lambda a: None))
+    ok = mediator._ask(
+        "write_file", spec, caution_args, "G2",
+        f"{why} Write it anyway?",
+        allow_always=False,
+        heading="this file runs automatically")
+    if ok:
+        seen_ok.add(key)
+        # the caution's yes crosses restarts, like every other allowance
+        try:
+            mediator.remember_chat_state({"cfg_ok": [list(k) for k in seen_ok]})
+        except Exception:                                  # noqa: BLE001
+            pass

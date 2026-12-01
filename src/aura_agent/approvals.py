@@ -240,6 +240,11 @@ def ask_operator(eng, approver, tool: str, args: dict, grade: str,
         answer = str(approver(request) or "deny").lower()
     except Exception:                                # noqa: BLE001
         answer = "deny"                              # A broken prompt is a no
+    # A surface may answer "redirect:<folder>" — the operator named a DIFFERENT
+    # place for the work. The caller allows that folder and tells the model to
+    # redo the write there.
+    if answer.startswith("redirect:"):
+        return True, answer
     if answer == "always" and not can_always:
         answer = "once"
     # the person's card answers teach the personal pblock their habits

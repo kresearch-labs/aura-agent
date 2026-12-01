@@ -101,7 +101,7 @@ _ARGS = {
                   ("done", "merge, keep or remove it")],
     "/context": [("prune", "trim old outputs")],
     "/budget": [("preset", "pick a preset"), ("set", "change one limit")],
-    "/memory": [("forget", "remove a remembered fact")],
+    "/memory": [("forget", "Aura stops seeing and using it")],
     "/receipt": [("verify", "check the receipt chain")],
     "/scope": [("add", "allow a website / host"), ("remove", "remove one")],
     "/rules": [("add", "add a rule"), ("rm", "remove a rule")],

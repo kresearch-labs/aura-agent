@@ -65,7 +65,10 @@ def chat(eng: Path, profile_name: str | None, session_file: str | None = None,
                 return 0
 
         _narrator.configure_bar(model=_model_name, ctx_total=_ctx_total,
-                                proven_fn=_proven_count)
+                                proven_fn=_proven_count,
+                                fire_fn=lambda: getattr(
+                                    getattr(loop, "governor", None),
+                                    "fire_pct", lambda: None)())
     except Exception:
         pass  # Bar must never block chat startup
     # Structured event stream (AURA_EVENTS=1 → events.jsonl)
@@ -128,11 +131,44 @@ def chat(eng: Path, profile_name: str | None, session_file: str | None = None,
             session = new_session(eng / "sessions", task_intro or "chat", lazy=True)
 
     session.ensure_meta()                  # Every chat has its id from now on
+    # A resumed chat comes back as it was — preferences silently, the
+    # permissions it earned after one confirm, nos remembered. The recorder is
+    # attached to every chat so state changes land in the file.
+    try:
+        m.chat_state_rec = session.record_chat_state
+        if session.chat_state:
+            import sys as _sys
+
+            def _confirm(heads: list) -> bool:
+                from . import ui as _cu
+                _cu.info("this chat had, since you were away:")
+                for _h in heads:
+                    print("  - " + _h)
+                return input(_cu.muted("  carry these over? [Y/n] ")
+                             ).strip().lower() not in ("n", "no")
+
+            from .chat_state import apply_chat_state
+            _applied = apply_chat_state(m, session.chat_state, confirm=(
+                _confirm if _use_tui_now or _sys.stdin.isatty() else None))
+            for _n in _applied["notes"]:
+                ui.info(_n)
+            if _applied["clear"]:
+                session.record_chat_state(_applied["clear"])
+    except Exception:                      # noqa: BLE001 — restore never blocks a chat
+        pass
     try:                                   # Deleted chats past chats.trash_days
         from .options import get as _tget
         from .session_store import empty_trash
         empty_trash(eng, older_than_days=float(_tget("chats.trash_days")))
     except Exception:                      # noqa: BLE001
+        pass
+    try:                                   # Opt-in sweep + low-disk note
+        from . import storage as _sto
+        for _n in _sto.sweep_if_enabled():
+            ui.info(_n)
+        for _n in _sto.warn_low_disk():
+            ui.warn(_n)
+    except Exception:                      # noqa: BLE001 — never block a start
         pass
     if not session.messages:
         session.append("system", content=loop.cfg.system_prompt or DEFAULT_SYSTEM)
@@ -225,14 +261,15 @@ def _script_mode(eng, loop, m, profile, session, state, task_intro,
             if getattr(res, "exit", False):
                 break
             continue
-        from .work_folder import needs_folder
+        from .work_folder import mentioned_folder, needs_folder
         if needs_folder(eng):
-            # no project folder and nobody to ask where: nothing is made in
-            # Aura's own folder
-            ui.warn("not run — there's no project folder here to work in; start Aura "
-                    "in the project's folder or give it one with --dir")
-            code = 1
-            continue
+            # Ladder: work starts NOW; the first write triggers the folder card
+            # ("where should this be written?") with the suggestion — a path
+            # the task names, else ~/Aura/<task>. The chat stays put; chosen
+            # folders are allowed, not moved into.
+            loop.m.notebook = True
+            loop.m.suggest_dir = mentioned_folder(task_intro or "",
+                                                  task_intro or "")
         rec = loop.run(ctx.session, text, kill_check=lambda: bool(state.get("killed")),
                        steer_queue=state.setdefault("steer_queue", []))
         if getattr(rec, "content", None):
@@ -240,5 +277,16 @@ def _script_mode(eng, loop, m, profile, session, state, task_intro,
         if getattr(rec, "error", None):
             ui.warn(f"stopped: {rec.error}")
             code = 1
+            # the dead-port card: a refused local model server gets one
+            # honest offer — start it (shown, not launched) or pick a
+            # setup whose server answers; never raises, never re-asks
+            try:
+                from . import dead_port as _dp
+                from .profile_store import list_profiles as _lp
+                _dp.maybe_card(
+                    getattr(loop.llm.p, "base_url", ""), rec.error, _lp(),
+                    dispatcher=lambda line: dispatch(ctx, line))
+            except Exception:                  # noqa: BLE001 — card, not core
+                pass
     state["stop"] = True
     return code

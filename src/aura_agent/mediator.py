@@ -203,11 +203,56 @@ class Mediator:
         from .outside import saved as _saved_dirs
         self.outside_ok: set = set(_saved_dirs(engagement_root))
         self.outside_exact: set = set()      # Exact paths (a file on a drive)
+        self._cs: dict = {}                  # Mirror of the chat's recorded state
+        self.chat_state_rec = None           # session.record_chat_state, when a chat runs
+        # (folder ladder): notebook = the no-project home, where the FIRST
+        # WRITE is what picks the work folder (the card suggests suggest_dir —
+        # the folder the user named, else ~/Aura/<task>); allowed folders pile
+        # up in outside_ok, the chat never moves.
+        self.notebook = False
+        self.suggest_dir: Path | None = None
+        # Sandbox knobs (the mirror of the sandbox switch; the agent never
+        # writes these — the keys never live inside the box)
+        self.sandbox_on = False
+        self.sandbox_auto = False
+        self.shared_cache = True
+        self.net_registries = True   # The registries floor
+
+    def remember_chat_state(self, patch: dict) -> None:
+        """Record chat-lived state (mode, allowances, nos) into the chat file
+        when this mediator runs a chat that has one. Best-effort: a state
+        write must never break the action that caused it."""
+        rec = getattr(self, "chat_state_rec", None)
+        if callable(rec):
+            try:
+                rec(patch)
+            except Exception:                              # noqa: BLE001
+                pass
+
+    def _cs_add(self, key: str, value: str) -> None:
+        """One chat-earned grant (a folder, a file, a site) into the state."""
+        items = set(self._cs.get(key) or [])
+        items.add(value)
+        self._cs[key] = sorted(items)
+        self.remember_chat_state({key: self._cs[key]})
 
     def register(self, spec: ToolSpec, plan_safe: bool = False) -> None:
         self.tools[spec.name] = spec
         if plan_safe:
             self.plan_safe.add(spec.name)
+
+    def _box_speaks(self, name: str, spec: "ToolSpec") -> bool:
+        """Auto-allow — both flips ON and the call is one the box can contain: the
+        boundary itself is the permission.
+        """
+        if not (self.sandbox_on and self.sandbox_auto):
+            return False
+        if spec.always_ask or getattr(self, "turn_readonly", False):
+            return False
+        if name not in ("run_command", "process_start"):
+            return False
+        from .sandbox import will_box
+        return will_box()
 
     def execute(self, name: str, args: dict, run: Callable[[dict], Any]) -> Any:
         if self.killed:
@@ -377,7 +422,10 @@ class Mediator:
                             tainted=bool(getattr(self, "tainted", False))) == "G3"
             except Exception:
                 _is_g3 = True        # Grading broke → ask rather than act
-            if _is_g3 and self._ask(name, spec, args, "G3",
+            if not _is_g3 and self._box_speaks(name, spec):
+                self._audit(name, args, "OK_BOX:auto-allow", None)
+                approved = True
+            elif _is_g3 and self._ask(name, spec, args, "G3",
                                     "can't be undone or reaches outside"):
                 _is_g3 = False                     # The operator said yes
             if _is_g3:
@@ -403,6 +451,9 @@ class Mediator:
                 _grant = match_grant(self.root, _grade, name, str(_tgt))
             except Exception:
                 _grant = None  # Grant machinery must never widen the gate
+            if _grant is None and self._box_speaks(name, spec):
+                self._audit(name, args, "OK_BOX:auto-allow", None)
+                _grant = {"id": "box"}
             if _grant is None and self._ask(
                     name, spec, args, None, "strict mode asks before every "
                     "write or command"):
@@ -412,7 +463,7 @@ class Mediator:
                 raise Violation(
                     f"assist: '{name}' needs operator approval (L1) — nobody "
                     "is here to answer (chat asks; /approvals saves a permission)")
-            if _grant.get("id") != "operator":
+            if _grant.get("id") not in ("operator", "box"):
                 self._audit(name, args, f"OK_GRANT:{_grant.get('id', '?')}",
                             None)
         self.budgets.check_and_count(spec)
@@ -547,9 +598,21 @@ class Mediator:
             p = (work / os.path.expanduser(raw)).resolve()
         except (OSError, ValueError):
             return None
-        if p == work or work in p.parents or never_reason(p):
-            return None
+        # Already-allowed wins over everything (: a folder the user chose sits
+        # under the notebook root — no second card)
         if inside(p, self.outside_ok) or p in _exact:
+            return None
+        if p == work or work in p.parents:
+            # In the no-project notebook even an INSIDE-root write picks the
+            # work folder once — the card suggests it, and the write is redone
+            # under the chosen folder.
+            if self.notebook and name in ("write_file", "edit_file"):
+                if self.suggest_dir is not None:
+                    return Path(self.suggest_dir), p
+                from .work_folder import suggest as _suggest
+                return _suggest(""), p
+            return None
+        if never_reason(p):
             return None
         return folder_of(p), p
 
@@ -576,11 +639,17 @@ class Mediator:
             if not hasattr(self, "scope_ok"):
                 self.scope_ok = set()
             self.scope_ok.add(target.lower())
+            self._cs_add("granted_sites", target.lower())
             self._audit(name, args, f"OK_SCOPE:{note[:80]}", target)
             return True
         if "declined" in note:
             self._declined.add(key)
+            self.remember_chat_state({"declined": self.declined_serialized()})
         return False
+
+    def declined_serialized(self) -> list:
+        """The chat's remembered nos in a jsonl-friendly shape (tuples → lists)."""
+        return [list(k) for k in getattr(self, "_declined", set())]
 
     def _ask_outside(self, name: str, spec: "ToolSpec", args: dict,
                      folder: Path, path: Path) -> bool:
@@ -595,14 +664,18 @@ class Mediator:
                             "don't ask again. Tell the user you didn't use it, or continue "
                             "another way inside the project")
         from .outside import addable, save
-        # a whole drive or the home folder is too wide to allow: yes allows
-        # exactly this file (or this listing) for the chat
-        wide = addable(folder) is not None
+        # A whole drive or the home folder is too wide to allow: yes allows
+        # exactly this file (or this listing) for the chat.: a folder that
+        # merely doesn't EXIST yet is not "wide" — the ladder's suggestion is
+        # usually born right here; allowing creates it.
+        _why_not = addable(folder)
+        wide = bool(_why_not) and _why_not != "no such folder"
 
         def _keep() -> str:
             save(self.root, folder)
             return f"{folder} saved for this project (/add-dir to see or remove)"
         command = name in ("run_command", "process_start")
+        _ladder = self.notebook and not wide and not command
         ok, note = ask_operator(
             self.root, self.approver, name, args, "G2", str(folder),
             (f"{path} is outside this project — yes allows this one call only "
@@ -611,19 +684,56 @@ class Mediator:
              "(a whole drive or home folder is never allowed)" if wide else
              f"{path} is outside this project — yes allows the folder {folder} "
              "for this chat, always saves it for this project"),
-            allow_always=not wide, heading="outside the project", on_always=_keep)
+            allow_always=not wide, heading=("where should this be written?"
+                                            if _ladder else "outside the project"),
+            on_always=_keep)
         if ok:
+            # A surface may answer redirect:<folder> — the operator named a
+            # different place; allow THAT folder and have the model redo the
+            # write there (the chat itself never moves).
+            if note and note.startswith("redirect:"):
+                dest = Path(note[len("redirect:"):].strip() or str(folder))
+                try:
+                    dest = dest.expanduser().resolve()
+                except OSError:                      # noqa: PERF203
+                    pass
+                self.outside_ok.add(dest)
+                self._cs_add("granted_dirs", str(dest))
+                try:                           # The user named it: birth it
+                    dest.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    pass
+                self._audit(name, args, f"OK_REDIRECT:{str(dest)[:80]}", None)
+                raise Violation(
+                    f"the user moved this write to {dest} — that folder is "
+                    f"allowed for this chat; redo the call with the file "
+                    f"placed under {dest} now")
             if wide and not command:
                 self.outside_exact.add(Path(path).resolve())   # This file, for the chat
+                self._cs_add("granted_files", str(Path(path).resolve()))
             elif wide:
                 pass                       # A command over a whole drive: this call only
             else:
                 self.outside_ok.add(folder)
+                self._cs_add("granted_dirs", str(folder))
+                if _ladder:                    # Born here, at the yes
+                    try:
+                        folder.mkdir(parents=True, exist_ok=True)
+                    except OSError:
+                        pass
             self._audit(name, args, f"OK_OUTSIDE:{note[:80]}", None)
+            if _ladder and Path(path).resolve() != Path(folder).resolve():
+                # the notebook's first write: the suggestion was allowed —
+                # the work now lives under it, so the call is redone there
+                raise Violation(
+                    f"the work folder is now {folder} (allowed for this "
+                    f"chat) — redo the call with the file placed under "
+                    f"{folder} now")
             return True
         if "declined" in note:
             self._declined.add(key)
             self._declined.add(fkey)
+            self.remember_chat_state({"declined": self.declined_serialized()})
             self._audit(name, args, "REFUSED_OPERATOR", None)
             raise Violation(f"the user said no to using {folder} — '{path}' was not used. "
                             "Don't ask again in this chat; tell the user, or continue "
@@ -648,6 +758,21 @@ class Mediator:
             raise Violation(f"assist: the operator already said no to this "
                             f"exact '{name}' call this session — do not "
                             "ask again; continue another way")
+        # Same-kind ask repeating (3rd+ time in this chat): nudge the model
+        # to propose a lasting allowance instead of letting the question
+        # come back every session (paper: remember-the-answer principle).
+        _kind = (heading or "need")
+        _n = getattr(self, "_ask_counts", {})
+        _n[_kind] = _n.get(_kind, 0) + 1
+        self._ask_counts = _n
+        if _n[_kind] == 3:
+            self._note_before_next = (
+                "The user has answered " + str(_n[_kind]) +
+                " of these (" + _kind + ") this session. If the work will " 
+                "need it again, say so plainly and propose saving the "
+                "permission for the whole chat/project — do not just "
+                "continue silently.")
+
         if grade is None:
             try:
                 from .autonomy import grade_of
@@ -679,6 +804,13 @@ class Mediator:
         self._audit(name, args, "REFUSED_OPERATOR", None)
         raise Violation(f"assist: {note} — '{name}' was not run. Do not "
                         "retry it; continue another way or ask the operator")
+
+    def take_note_before_next(self) -> str | None:
+        """Consume the recurrence nudge: the note travels ONCE (the loop
+        carries it into the next model call's messages)."""
+        note = getattr(self, "_note_before_next", None)
+        self._note_before_next = None
+        return note
 
     def _audit(self, name: str, args: dict, status: str, target: str | None) -> None:
         line = {

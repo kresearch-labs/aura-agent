@@ -641,7 +641,12 @@ def _you_save(ctx, ans) -> list:
     if style in ("short", "detailed"):
         text = ("Prefers short, to-the-point answers" if style == "short"
                 else "Prefers detailed answers with the reasoning")
-        if keep(text, "Prefers ", style):
+        if not _opt("memory.files"):
+            # how you like to work is your personal Persona's (memory.files off)
+            from .pblocks import learn_setup_habit
+            if learn_setup_habit(text):
+                out.append(f"Persona: {style} answers")
+        elif keep(text, "Prefers ", style):
             out.append(f"USER.md: {style} answers")
     if "history.auto_recall" in ans:
         line = _set("history.auto_recall", ans["history.auto_recall"] in ("on", True))

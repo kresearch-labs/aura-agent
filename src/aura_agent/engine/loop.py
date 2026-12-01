@@ -12,9 +12,7 @@ import os
 import re
 import sys
 import secrets
-import threading
 import time
-from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -251,6 +249,63 @@ def _is_test_run(name: str, args) -> bool:
     return name == RUN_COMMAND and bool(_TEST_CMD.match(cmd) or _is_inline_check(cmd))
 
 
+# ------------------------------------------------- turn-end discipline (2.1)
+_FUTURE_PHRASES = ("i'll", "i will", "i'm going", "i am going", "let me",
+                   "now writing", "now i'll", "implementing", "next, i",
+                   "next i'll", "about to", "going to write",
+                   "going to implement", "going to create", "going to run")
+
+
+def _announces_work(content: str) -> bool:
+    """A final reply that announces work: last line ends with ':' or opens
+    with a future/doing phrase. Small and generic — never model-specific."""
+    lines = [ln.strip() for ln in (content or "").splitlines() if ln.strip()]
+    if not lines:
+        return False
+    last = lines[-1]
+    if last.endswith(":") and len(last) < 200:
+        return True
+    low = last.lower()
+    return any(low.startswith(p) for p in _FUTURE_PHRASES)
+
+
+def _last_pending_action(messages: list) -> str:
+    """The most recent announced intention in the tail, for the retry note."""
+    from ..notes import is_users_words
+    for m in reversed(messages[-12:]):
+        if is_users_words(m) or not (m.get("content") or "").strip():
+            continue
+        lines = [ln.strip() for ln in m["content"].splitlines() if ln.strip()]
+        if lines:
+            return lines[-1][:160]
+    return ""
+
+
+def _pending_path(notebook: Path) -> Path:
+    from ..chat_parts import parts_dir
+    return parts_dir(notebook) / "pending.json"
+
+
+def _save_pending(notebook: Path, action: str) -> None:
+    """Announced-but-not-done work, saved for the next turn."""
+    try:
+        _pending_path(notebook).write_text(json.dumps(
+            {"action": action[:300], "ts": round(time.time(), 3)},
+            ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _consume_pending(notebook: Path) -> str:
+    try:
+        p = _pending_path(notebook)
+        data = json.loads(p.read_text(encoding="utf-8"))
+        p.unlink()
+        return str(data.get("action") or "")
+    except (OSError, ValueError):
+        return ""
+
+
 # ------------------------------------------------------------ diff contract
 def _track_model_diff(session) -> str:
     """Scan the session tape for the LAST ```diff block the model emitted. Returns
@@ -438,6 +493,21 @@ interactive session. Rules:
 - If a fact you need isn't given and you can't find it, say it's missing
   instead of filling it in.
 - When the objective is achieved, reply with a concise final report.
+- When the user's last message says how they want you to work (style,
+  process, tools, what to ask first or avoid), end your final answer with
+  one line: [habit: said: "<their exact words>" | kind: direct or correction
+  | the agent: "<what you had done, for a correction>" | changes: "<the
+  habit under HOW THIS USER LIKES TO WORK it goes against, if any>"]. Copy
+  their words exactly, add no guesses; if there is nothing like that, add
+  nothing.
+- When the user's last message asks you to forget, delete or stop keeping
+  something about them, end your final answer with one line: [forget:
+  "<the thing, copied exactly from their own words>" | topic: "<a short
+  topic that does not contain it>"]. From then on never repeat or use it,
+  not even to say it was removed.
+- The same holds for anything the user asked EARLIER in this chat to forget,
+  delete or stop keeping: never repeat it, use it, or quote it — if asked,
+  say only that they asked you not to keep it.
 """)
 
 # 2.3 CANDIDATE generic prompt (AURA_PROMPT=generic) — not the default. Left
@@ -1208,12 +1278,15 @@ class AgentLoop:
         it wants — task, question, chat — and which earlier tasks it needs.
         Returns (what to leave out, kind). ({}, "task") = as before: send
         everything, do the work (a helper's run, the check off or failed)."""
+        self._about = []                         # This message's topics (below)
+        self._needs_memory = None                # Does the answer depend on memory?
         if not self._check_on():
             return {}, "task"
         from .. import task_view as TV
         segs = TV.segments(session.messages)
         earlier = segs[:-1]
         if TV.greeting(task):                    # "hi": no earlier task, no call
+            self._needs_memory = False
             return {}, "chat"
         shown = earlier[-TV.MAX_SHOWN:]          # Older tasks: not needed
         base = len(earlier) - len(shown)
@@ -1228,6 +1301,13 @@ class AgentLoop:
             log_swallowed("loop.task_view", _swallowed)
             return {}, "task"
         kind = TV.kind_of(said, ("task", "question", "chat"), "task")
+        # What the message is about, in plain words: code finds memory by these
+        # too, so "where am I based?" finds "lives in Delhi" — no extra call,
+        # the classifier already read the message
+        self._about = TV.about_of(said)
+        # and whether a good answer depends on what the person said before:
+        # that, not keyword matches, decides holding + the final check
+        self._needs_memory = TV.memory_of(said)
         related = TV.parse(said, len(shown)) if earlier else set()
         if related is None or not earlier:
             return {}, kind
@@ -1284,6 +1364,10 @@ class AgentLoop:
                 res = llm.chat(lead + [{"role": "user", "content": ask}],
                                tools=self.schemas, side=True, **kw)
                 if (res.content or "").strip() and not res.tool_calls:
+                    # a side answer carries Aura's opening prompt, so it may
+                    # add a habit line — never part of a side answer
+                    from ..habit_line import strip_lines as _strip
+                    res.content = _strip(res.content)
                     return res
             except Exception as _swallowed:      # noqa: BLE001
                 log_swallowed("loop.side_chat", _swallowed)
@@ -1307,11 +1391,27 @@ class AgentLoop:
         except TypeError:                        # A client without `side`
             return llm.chat(plain, tools=None, **kw)
 
+    def _carry_nudge(self, messages: list[dict]) -> list[dict]:
+        """The recurrence nudge (mediator's 3rd-ask note) rides into this
+        model call once, as a system line — and the user sees why the
+        model suddenly proposes saving the permission."""
+        take = getattr(getattr(self, "m", None), "take_note_before_next", None)
+        note = take() if callable(take) else None
+        if not note:
+            return messages
+        ev = getattr(self, "on_event", None)
+        if ev:
+            ev("notice", {"text": "the same kind of permission keeps being "
+                                 "asked — the model was nudged to propose "
+                                 "saving it"})
+        return list(messages) + [{"role": "system", "content": note}]
+
     def _chat_recovering(self, session, messages: list[dict]):
         """llm.chat that survives a context overflow: compact (normal, then
         tight) and retry. Returns (result, messages actually sent)."""
         from ..llm import ContextOverflow
         self._refresh_tools()
+        messages = self._carry_nudge(messages)   # The 3rd-ask nudge, once
         for attempt in range(3):
             # task_view.py: earlier tasks this one doesn't need are not sent
             _view = getattr(self, "_view", None)
@@ -1352,6 +1452,9 @@ class AgentLoop:
                 if not (_plan_sw() or getattr(self.m, "plan_forced", False)):
                     _ok.discard("todo_write")
                 _tools = [t for t in _tools if t["function"]["name"] in _ok]
+            # kept for the final check: it re-reads exactly this (the server
+            # has it cached a second later, so the re-read costs little)
+            self._last_sent = (_send, _tools)
             try:
                 return (self.llm.chat(_send, tools=_tools,
                                       on_delta=self._delta_printer()),
@@ -1673,6 +1776,18 @@ class AgentLoop:
             return rec
         if go is not None and go["context"]:
             task = task + "\n\n" + go["context"]
+        # Quiet-boundary prune: starting a turn over ~85% of usable trims
+        # between turns — a clean seam, nothing in flight.
+        if self.governor and self._parts_on():
+            _cur = self.governor.count(session.messages)
+            if _cur > int(self.governor._usable() * 0.85):
+                _c = self._compose_prune(session, task, session.messages)
+                session.messages = list(Governor.as_messages(_c))
+                self._reads_seen = {}
+                self.session_persist_compact(session, _c)
+                self.on_event("compaction", {"step": 0, "dropped": _c.dropped,
+                                             "verbatim_kept": 0, "pruned": True,
+                                             "at_turn_start": True})
         _from_seq = getattr(session, "seq", 0)
         messages = self._open_turn(session, task)
         watch = self._machine_watch()
@@ -1685,6 +1800,87 @@ class AgentLoop:
         self._skills_outcome(rec)
         self._teams_finish(rec)
         return rec
+
+    def _label_found(self, path: Path, items: list[dict]) -> dict:
+        """One small call: the earlier messages memory found, next to the
+        person's recent words, each marked changed / ended / unclear when a
+        newer message says so (memory_label.py). {} when it can't be made."""
+        if getattr(self, "llm", None) is None or getattr(self, "parent_run", ""):
+            return {}
+        try:
+            from .. import memory_label as ML
+            from ..chat_parts import recent_user_records
+            recent = recent_user_records(path, ML.RECENT_MESSAGES, ML.RECENT_CHARS)
+            text, all_items = ML.build(items, recent)
+            self.on_event("notice", {"calm": True,
+                                     "text": "checking what was found against your newer messages…"})
+            res = self.llm.chat([{"role": "system", "content": ML.INSTRUCTIONS},
+                                 {"role": "user", "content": text}],
+                                tools=None, temperature=0, side=True)
+            return ML.parse(str(getattr(res, "content", "") or ""), all_items)
+        except Exception as _swallowed:                 # noqa: BLE001
+            log_swallowed("loop.label_found", _swallowed)
+            return {}
+
+    def _memory_needed(self) -> bool:
+        """Does this answer depend on what the person said before? The first
+        call says so by meaning (<memory>); when it couldn't tell (no call, or
+        no answer), the answer counts as depending on memory only if memory
+        search found something for it."""
+        said = getattr(self, "_needs_memory", None)
+        if said is not None:
+            return bool(said)
+        return bool(getattr(self, "_found_text", "") or getattr(self, "_cheat_text", ""))
+
+    def _recent_user_words(self, session) -> str:
+        """The person's own recent words in this chat's open part, in order,
+        bounded — for the final check. The question being answered and anything
+        they asked to forget are left out.
+        """
+        from .. import chat_parts as _CPr
+        p = Path(getattr(session, "path", "") or "")
+        if not p.name:
+            return ""
+        recs = [r for r in _CPr._read_jsonl(p)
+                if r.get("role") == "user" and not r.get("record") and not r.get("carried")
+                and r.get("by") in (None, "user") and str(r.get("content") or "").strip()]
+        recs = recs[:-1]
+        ctx = int(getattr(self.governor, "ctx", 0) or 0) if getattr(self, "governor", None) else 0
+        room = max(8_000, min(40_000, int((ctx or 32_000) * 0.10 * 4)))
+        out = []
+        for r in reversed(recs):
+            body = _CPr.hide_forgotten(p, " ".join(str(r.get("content") or "").split()))
+            ts = float(r.get("ts") or 0)
+            line = f"- [{time.strftime('%d %b %Y %H:%M', time.localtime(ts)) if ts else '?'}] {body}"
+            if out and len(line) > room:
+                break
+            out.append(line[-room:])
+            room -= len(line)
+            if room <= 0:
+                break
+        if not out:
+            return ""
+        return ("[THE PERSON'S RECENT WORDS IN THIS CHAT — their own messages, oldest "
+                "first]\n" + "\n".join(reversed(out)))
+
+    def _search_text(self, task: str) -> str:
+        """What memory is searched with: the message plus its topics from the
+        classifier (a reply like "yes" keeps the topics of the task it goes on
+        with — no classifier call is made for it)."""
+        about = " ".join(getattr(self, "_about", None) or [])
+        return (str(task or "") + ("\n" + about if about else "")).strip()
+
+    @staticmethod
+    def _same_ground(session, block: str) -> bool:
+        """The last block of the same kind (same first line, e.g. the habits
+        block) already says exactly this: no new copy.
+        """
+        head = str(block).splitlines()[0] if block else ""
+        for m in reversed(getattr(session, "messages", []) or []):
+            c = str(m.get("content") or "")
+            if m.get("role") == "system" and (c.splitlines() or [""])[0] == head:
+                return c == block
+        return False
 
     def _parts_on(self) -> bool:
         try:
@@ -1714,62 +1910,42 @@ class AgentLoop:
             except Exception:                        # noqa: BLE001
                 size = CP.PART_TOKENS
             if stopped or not CP.should_roll(Path(path), size):
-                # the user said something changed (or asked to forget): the
-                # list is brought up to date now, not when the part closes
-                from ..notes import is_users_words, users_words
-                said = " ".join(str(users_words(r) or "") for r in recs if is_users_words(r))
-                if not stopped and CP.says_change(said):
-                    self._facts_pass(Path(path), "a change was mentioned")
                 return
+            # the part is full: the model indexes it (and brings the shared
+            # cheat sheet up to date) BEFORE it is put away (memory_index.py)
+            self._index_pass(Path(path), "chat file full")
             view = [m for m in session.messages if m.get("role") != "system"]
             master = session.roll_part(view, note=False)
             if master:
                 self.on_event("notice", {"text": (
                     f"chat file {master['part']} saved and indexed — the chat goes on "
                     f"in file {master['part'] + 1}; nothing left the model's view"), "calm": True})
-                self._facts_pass(Path(path), f"part {master['part']} closed")
         except Exception as _swallowed:              # noqa: BLE001
             log_swallowed("loop.chat_parts", _swallowed)   # Never stops the chat
 
-    def _facts_pass(self, path: Path, why: str) -> None:
-        """One side call (in the background) that brings the chat's 'what is
-        true now' list up to date with the user's messages since the last pass:
-        new facts, replacements, knock-on doubts, forgetting (option
-        memory.facts). Runs when a part closes and when a message says
-        something changed."""
+    def _index_pass(self, path: Path, why: str) -> None:
+        """The model indexes the exchanges not indexed yet and updates the
+        shared cheat sheet in the same reading (memory_index.py). Runs here, in
+        the loop — the work pauses for it like a compaction would — when a
+        chat file is full and before exchanges leave the model's view (that
+        also covers a switch to a smaller model). Never stops the chat."""
+        if getattr(self, "llm", None) is None or getattr(self, "parent_run", ""):
+            return
         try:
-            from ..options import get as _opt
-            if not _opt("memory.facts"):
-                return
-        except Exception:                            # noqa: BLE001
-            pass
-        from .. import chat_parts as CP
+            from .. import memory_index as MI
+            ctx = int(getattr(self.governor, "ctx", 0) or 0) if self.governor else 0
 
-        def work():
-            try:
-                text, when = CP.facts_request(path)
-                if not when:
-                    return
-                # the JSON ask goes in the instructions: the side call that
-                # shares the chat's cached start sends no separate json_ask
-                res = self._side_chat(self.llm, CP.FACTS_INSTRUCTIONS + "\n\n" + CP.FACTS_JSON,
-                                      text, json_ask=CP.FACTS_JSON, temperature=0)
-                done = CP.apply_facts(path, str(getattr(res, "content", "") or ""), when,
-                                      CP.forget_requests(path, when))
-                if done:
-                    c = Counter(done)
-                    self.on_event("notice", {"text": (
-                        f"what is true now — {why}: {c['add']} noted, {c['replace']} replaced"
-                        + (f", {c['doubt']} marked may-be-outdated" if c["doubt"] else "")
-                        + (f", {c['forget']} forgotten" if c["forget"] else "")
-                        + " (decisions list=all)"), "calm": True})
-            except Exception as _swallowed:          # noqa: BLE001
-                log_swallowed("loop.chat_facts", _swallowed)
-
-        self.wait_facts()                            # One at a time, in order
-        t = threading.Thread(target=work, name="aura-chat-facts", daemon=True)
-        self._facts_job = t
-        t.start()
+            def ask(instructions: str, text: str) -> str:
+                res = self.llm.chat([{"role": "system", "content": instructions},
+                                     {"role": "user", "content": text}],
+                                    tools=None, temperature=0, side=True)
+                return str(getattr(res, "content", "") or "")
+            MI.run(Path(path), ask, ctx, on_event=self.on_event, why=why)
+        except Exception as _swallowed:              # noqa: BLE001
+            log_swallowed("loop.index_pass", _swallowed)
+        # the sheet may have changed: the memory lines are worked out again
+        # (a mid-task trim indexes too — the task must see what it learned)
+        self._mem_task_for = None
 
     def wait_facts(self, timeout: float = 180.0) -> None:
         """A fact pass still running finishes before the next run reads the list."""
@@ -2085,6 +2261,20 @@ class AgentLoop:
         """Per-run state: workspace, rules folder, skill-pack limits, resets, receipt."""
         self._later = []          # Messages typed mid-task that run after it
         self.wait_facts()         # The list this run reads is complete
+        # Fresh turn-end discipline per run (2.1: bounced at most once/step)
+        self._notdone_step = None
+        self._empty_retries = 0
+        # The honest ledger: failures within this run, and whether a later
+        # call of the same tool actually retried them (evidence, not claims)
+        self._exchange_failures: list[dict] = []
+        # Pending action from a turn that ended announced-but-not-done:
+        # this run starts by DOING it — never re-greet, never re-ask.
+        try:
+            _act = _consume_pending(self.root)
+            if _act:
+                self.on_event("notice", {"text": f"continuing: {_act[:160]}"})
+        except Exception:        # noqa: BLE001
+            pass
         # a yes to running outside code covers this task only; the checker model
         # decides commands the rules can't read (action_risk.py)
         self.m.task_grants = set()
@@ -2346,7 +2536,7 @@ class AgentLoop:
                         self.on_event("notice", {"text": _w, "calm": True})
                 _pg = _pb.ground(task, str(self.root),
                                  instance_id=self._pb_chat, chat=self._pb_chat)
-                if _pg:
+                if _pg and not self._same_ground(session, _pg):
                     session.append("system", content=_pg)
                     self.on_event("pblock_ground", {"lines": len(_pg.splitlines()),
                                                     "seats": _pb.ground_seats(_pg)})
@@ -2416,7 +2606,7 @@ class AgentLoop:
                     _pq = f"{_prev}\n{task}"
                 _pg = _pb.ground(_pq, str(self.root),
                                  instance_id=self._pb_chat, chat=self._pb_chat)
-                if _pg:
+                if _pg and not self._same_ground(session, _pg):
                     session.append("system", content=_pg)
                     self.on_event("pblock_ground", {"lines": len(_pg.splitlines()),
                                                     "seats": _pb.ground_seats(_pg)})
@@ -2714,11 +2904,78 @@ class AgentLoop:
                 log_swallowed("loop.process_notes", _swallowed)
         return messages
 
-    def _task_state(self, task: str, messages: list) -> str:
-        """What the run is doing, from Aura's own records (no model): the goal,
-        the files changed so far, the open todo items — kept through a
-        compaction.
+    def _compose_prune(self, session, task: str, messages: list):
+        """One prune, composed: a newest floor of 20% plus the exchanges the task
+        needs, mined from the chat's index with ONE small model call for
+        accuracy. Failure of anything here falls back to the plain recent-floor
+        slice — a prune must never block the loop.
         """
+        from ..chat_parts import dropped_list, index_entries
+        from ..notes import is_users_words as _iuw
+        # what leaves the model's view is indexed first (by the model, while
+        # it is still all on disk) — also when a smaller model came in
+        if self._parts_on() and getattr(session, "path", None):
+            self._index_pass(Path(session.path), "older messages leaving view")
+        keep_floor = 0.20
+        needed: tuple = ()
+        try:
+            needed = self._needed_exchanges(session, task, messages)
+        except Exception as _swallowed:
+            log_swallowed("loop.prune_relevance", _swallowed)
+        c = self.governor.prune_oldest(messages, keep_floor=keep_floor, needed=needed)
+        try:
+            closed = len(index_entries(Path(session.path)))
+            # Whole-chat ordinals of pinned CLOSED exchanges stay out of the
+            # "left out" list; needed ordinals beyond the closed count are
+            # live exchanges (in view regardless).
+            skip = {o for o in needed if o <= closed}
+            _left = dropped_list(Path(session.path),
+                                 sum(1 for m in c.kept if _iuw(m)),
+                                 skip=skip)
+            if _left:
+                # Nothing out of sight silently: the dropped list always
+                # ends with the pointer back to the chat's own history
+                _left += ("\n[NOTE] older entries live in the chat's "
+                          "files — recall if needed.")
+        except Exception:                            # noqa: BLE001
+            _left = ""
+        c2 = self.governor.prune_oldest(messages, keep_floor=keep_floor,
+                                        needed=needed, state=_left)
+        return c2
+
+    def _needed_exchanges(self, session, task: str, messages: list) -> tuple:
+        """Which older exchanges does this task need in view? Code-made index
+        first (keyword hits), then ONE small model call over the shortlisted
+        bookmarks; returns 1-based exchange ordinals, oldest = 1."""
+        from ..chat_parts import index_bookmarks
+        marks = index_bookmarks(Path(session.path), task)
+        if not marks:
+            return ()
+        shortlist = {m["ordinal"] for m in marks if m.get("hit")}
+        # The exchange the task currently runs in is always a candidate.
+        prompt = (
+            "A long chat is being trimmed to fit the model's window. Below are "
+            "the chat's exchanges, each with a one-line bookmark written as it "
+            "happened. Marked [HIT] already match the task by keyword. Decide "
+            "which OTHER exchanges hold material the task still needs (code "
+            "being edited, data being transformed, errors being chased, rules "
+            "or agreements that bind the work). Reply with ONLY the ordinals, "
+            "comma-separated, no words. Ordinary chat that merely mentions the "
+            "topic is not needed; the recent 20% is kept regardless.\n\n"
+            "TASK: " + task[:800] + "\n\nEXCHANGES:\n"
+            + "\n".join(("﻿[HIT] " if m["ordinal"] in shortlist else "")
+                        + f"#{m['ordinal']} {m['line'][:180]}"
+                        for m in marks))
+        reply = str(getattr(self._side_chat(
+            self.llm, prompt, "", temperature=0), "content", "") or "")
+        out = []
+        for tok in reply.replace(";", ",").split(","):
+            tok = tok.strip().lstrip("#")
+            if tok.isdigit():
+                out.append(int(tok))
+        return tuple(sorted(set(out) | shortlist))
+
+    def _task_state(self, task: str, messages: list) -> str:
         try:
             from .workset import WorkSet
             changed = list(dict.fromkeys(
@@ -2774,20 +3031,22 @@ class AgentLoop:
         # Governor gate — compact when over 60% of ctx window
         if self.governor and self._parts_on() and \
                 self.governor.count(messages) > int(self.governor._usable() * 0.95):
-            from ..notes import is_users_words as _iuw
-            _tail = self.governor.prune_oldest(messages)
-            _keep_ex = sum(1 for m in _tail.kept if _iuw(m))
-            try:
-                from ..chat_parts import dropped_list
-                _left = dropped_list(Path(session.path), _keep_ex)
-            except Exception:                            # noqa: BLE001
-                _left = ""
-            c = self.governor.prune_oldest(messages, state=_left)
+            c = self._compose_prune(session, task, messages)
             messages = Governor.as_messages(c)
             self._reads_seen = {}
             self.session_persist_compact(session, c)
             self.on_event("compaction", {"step": step, "dropped": c.dropped,
                                          "verbatim_kept": 0, "pruned": True})
+            # wake-line: the model may have lost earlier detail mid-job
+            session.note(
+                "[TRIMMED] The chat was trimmed to fit the model's window. "
+                "Your task is the latest user message — carry on from where "
+                "you are; nothing was summarized; earlier details are in the "
+                "chat files (recall).", step=step)
+            # continued-line: one plain line for the user
+            self.on_event("notice", {"text": (
+                "continued — older parts are in the chat files, ask me to "
+                "recall anything")})
         elif self.governor and not self._parts_on() and self.governor.needs_compaction(messages):
             _parts = self._parts_on()
             _state = self._task_state(task, messages)
@@ -2881,12 +3140,20 @@ class AgentLoop:
                 from ..todo import render_block
                 messages = messages + [{
                     "role": "system", "content": render_block(todo_items)}]
-        # Persistent memory — durable facts + operator preferences
+        # Persistent memory — durable facts + operator preferences (only with
+        # memory.files on; off by default: Persona + the cheat sheet carry it)
+        try:
+            from ..options import get as _mopt
+            _files_on = bool(_mopt("memory.files"))
+        except Exception:                        # noqa: BLE001
+            _files_on = False
         try:
             from ..memory_store import memory_injection_block, pick_memory
             # What's relevant to THIS task, picked once per task (the same text
             # on every call of the run, so the cache keeps it)
-            if getattr(self, "_mem_for", None) != task:
+            if not _files_on:
+                self._mem_text = ""
+            elif getattr(self, "_mem_for", None) != task:
                 self._mem_for = task
                 self._mem_text = pick_memory(self.root, task,
                                              getattr(self, "work_dir", None))
@@ -2895,58 +3162,61 @@ class AgentLoop:
                 project_part.append({"role": "system", "content": block})
         except Exception as _swallowed:
             log_swallowed("loop.memory_inject", _swallowed)  # Memory must never kill the loop
-        # This chat's decisions — what is true now, newest first (chat_parts)
+        # What is true now (the shared cheat sheet — only the lines related to
+        # this task) and what code search found in earlier parts of the chat
+        # (their real words). Worked out once per task: the same bytes on every
+        # call of the task, so the cache holds. Sizes follow the model: the
+        # cheat sheet up to ~10% of its context, what was found up to ~10%.
+        # They go just before the newest user message, NOT before the chat:
+        # they change with every message, and in front they made the server
+        # re-read the whole chat each time.
+        task_part: list[dict] = []
         if self._parts_on():
             try:
-                from ..chat_parts import decisions_block
-                _db = decisions_block(Path(session.path)) if getattr(session, "path", None) else ""
-                if _db:
-                    project_part.append({"role": "system", "content": _db})
+                _find = self._search_text(task)     # The message + its topics
+                _key = (str(getattr(session, "path", "") or ""), _find)
+                if getattr(self, "_mem_task_for", None) != _key:
+                    self._mem_task_for = _key
+                    from .. import cheatsheet as _CS
+                    _ctx = int(getattr(self.governor, "ctx", 0) or 0) if self.governor else 0
+                    _cap = max(2_000, min(40_000, int((_ctx or 32_000) * 0.10 * 4)))
+                    # THIS chat first: the open chat is always newer than the
+                    # sheet, so a stale sheet must not steer the answer. Search
+                    # this chat (its older files, and the part in view); only
+                    # when it has nothing on the topic does the sheet come in,
+                    # as the backup (facts from the person's other chats).
+                    self._cheat_text = ""
+                    self._found_text = ""
+                    from ..options import get as _opt
+                    _sp = getattr(session, "path", None)
+                    if _opt("memory.auto_recall") and _sp:
+                        from ..chat_parts import auto_recall_items, render_found
+                        _aa, _items = auto_recall_items(Path(_sp), _find)
+                        _labels = {}
+                        _need = getattr(self, "_needs_memory", None)
+                        if (_items and not _aa and _opt("memory.label_found")
+                                and (_need if _need is not None else True)):
+                            # label what was found NOW, against the newer
+                            # messages (memory_label.py) — never in advance
+                            _labels = self._label_found(Path(_sp), _items)
+                        self._found_text = (render_found(_aa, _items, _labels) or "")[:_cap]
+                    from ..chat_parts import open_part_said as _ops
+                    # does the chat in view already talk about it? One of the
+                    # classifier's topic words is enough; without topics, two
+                    # of the message's own words
+                    _topics = " ".join(getattr(self, "_about", None) or [])
+                    _in_view = ((_ops(Path(_sp), _topics, min_hits=1) if _topics
+                                 else _ops(Path(_sp), _find)) if _sp else "")
+                    if not self._found_text and not _in_view:
+                        _lines = _CS.related(_find, max_chars=_cap)
+                        if _lines:
+                            self._cheat_text = ("[NOTHING ABOUT THIS IN THIS CHAT — from the "
+                                                "person's other chats]\n" + _lines)
+                for _blk in (getattr(self, "_cheat_text", ""), getattr(self, "_found_text", "")):
+                    if _blk:
+                        task_part.append({"role": "system", "content": _blk})
             except Exception as _swallowed:
-                log_swallowed("loop.decisions_inject", _swallowed)
-            # what earlier parts said that bears on this message, quoted —
-            # found once per message by code (the same text on every call of
-            # the run, so the cache keeps it); option memory.auto_recall
-            try:
-                from ..options import get as _opt
-                if _opt("memory.auto_recall") and getattr(session, "path", None):
-                    _key = (str(session.path), task)
-                    if getattr(self, "_auto_for", None) != _key:
-                        from ..chat_parts import auto_recall
-                        self._auto_for = _key
-                        self._auto_text = auto_recall(Path(session.path), task)
-                    if getattr(self, "_auto_text", ""):
-                        project_part.append({"role": "system", "content": self._auto_text})
-                if getattr(session, "path", None):
-                    _pkey = (str(session.path), task)
-                    if getattr(self, "_premise_for", None) != _pkey:
-                        from ..chat_parts import premise_note
-                        self._premise_for = _pkey
-                        self._premise_text = premise_note(Path(session.path), task)
-                        if self._premise_text:
-                            # Gated: only when the message leans on a changed fact —
-                            # one side call works out what is true now for THIS message.
-                            try:
-                                from ..chat_parts import decisions_block
-                                _res = self._side_chat(
-                                    self.llm,
-                                    "Using only the facts list and the note below, say in at "
-                                    "most 3 short lines what is TRUE NOW for the user's "
-                                    "message: the current value, what it replaced, and any "
-                                    "rule of the user's that now applies. No advice, no "
-                                    "answer to the message itself.",
-                                    decisions_block(Path(session.path)) + "\n\n"
-                                    + self._premise_text + "\n\nThe message:\n" + task)
-                                _now = (getattr(_res, "content", "") or "").strip()
-                                if _now:
-                                    self._premise_text += ("\n[WHAT IS TRUE NOW — worked out "
-                                                           "for this message]\n" + _now[:1200])
-                            except Exception as _swallowed:      # noqa: BLE001
-                                log_swallowed("loop.premise_now", _swallowed)
-                    if getattr(self, "_premise_text", ""):
-                        project_part.append({"role": "system", "content": self._premise_text})
-            except Exception as _swallowed:
-                log_swallowed("loop.auto_recall", _swallowed)
+                log_swallowed("loop.memory_task_blocks", _swallowed)
         # Skills: only the person's PINNED skills are listed every turn; the
         # skills for big work are picked with the person (_offer_skills) and
         # sent once, in full. Listing every skill each turn cost tokens and
@@ -2962,9 +3232,26 @@ class AgentLoop:
                     project_part.append({"role": "system", "content": skill_index_block(_sk)})
         except Exception as _swallowed:
             log_swallowed("loop.skills_inject", _swallowed)  # Skills must never kill the loop
+        # What the person asked to forget — topics only, never the values — on
+        # every call (it changes only when something new is forgotten, so the
+        # cache keeps it).
+        try:
+            from .. import cheatsheet as _CSb
+            _fb = _CSb.forgotten_block()
+            if _fb:
+                project_part.append({"role": "system", "content": _fb})
+        except Exception as _swallowed:            # noqa: BLE001
+            log_swallowed("loop.forgotten_block", _swallowed)
         if project_part:
             at = 1 if messages and messages[0].get("role") == "system" else 0
             messages = messages[:at] + project_part + messages[at:]
+        if task_part:
+            # before the newest user message: the chat in front stays byte-identical
+            # from message to message (cached), and within this task's steps the
+            # blocks sit at a fixed spot (tool results come after them)
+            at = next((i for i in range(len(messages) - 1, -1, -1)
+                       if messages[i].get("role") == "user"), len(messages))
+            messages = messages[:at] + task_part + messages[at:]
         # Intent anchoring: in a long run, the user's current request word for
         # word at the END of each call — where attention is strongest (Manus
         # "recitation"); the tail never breaks the server cache
@@ -3010,6 +3297,18 @@ class AgentLoop:
                 self.on_event("intent_drift", {"step": step,
                                                "findings": len(new),
                                                "first": new[0]})
+        # What the person asked to forget is hidden in everything the model
+        # sees — the live chat too, not only quotes. Same bytes every call.
+        try:
+            from ..chat_parts import _hidden_words, hide_pattern
+            _sp = getattr(session, "path", None)
+            _pat = hide_pattern(_hidden_words(Path(_sp))) if _sp else None
+            if _pat is not None:
+                # every message — the memory blocks too (system), not only the chat
+                messages = [({**m, "content": _pat.sub("[forgotten]", m["content"])}
+                             if isinstance(m.get("content"), str) else m) for m in messages]
+        except Exception as _swallowed:            # noqa: BLE001
+            log_swallowed("loop.hide_forgotten", _swallowed)
         # KV-cache alignment — restructure for the backend's cache
         # (static-first, block-boundary padding, volatile-last). No-op when the
         # profile sets cache_mode: off.
@@ -3138,6 +3437,33 @@ class AgentLoop:
             res.reasoning, res.content, res.tool_calls = "", "", []
             return res, list(session.messages)
 
+        # the final check, BEFORE the answer is stored: what the chat keeps is
+        # the checked answer (only a final answer, only when the cheat sheet has
+        # lines related to it)
+        # "forget this": the forget line comes out first and is acted on at
+        # once, so the check below and every later call already see it hidden
+        if res.content and "[forget:" in res.content.lower():
+            try:
+                res.content = self._apply_forget_lines(session, res.content)
+            except Exception as _swallowed:       # noqa: BLE001
+                log_swallowed("loop.forget_line", _swallowed)
+        # the habit line at the end of an answer (Aura's prompt asks for it):
+        # taken out of the answer — never shown, never kept — and handed to
+        # the personal pblock when the run's turn ends (habit_line.py). Taken
+        # BEFORE the check: a corrected answer must not lose what the person
+        # said about how they want to work.
+        if res.content and "[habit:" in res.content.lower():
+            from ..habit_line import extract as _habit_extract
+            res.content, _hl = _habit_extract(res.content)
+            if _hl:
+                self._habit_line = _hl
+        if res.content and not res.tool_calls:
+            try:
+                res = self._final_contradiction_check(
+                    session, getattr(self, "_task_text", "") or "", res)
+            except Exception as _swallowed:       # noqa: BLE001
+                log_swallowed("loop.final_check_call", _swallowed)
+
         assistant: dict[str, Any] = {"role": "assistant"}
         if res.content:
             assistant["content"] = res.content
@@ -3187,6 +3513,167 @@ class AgentLoop:
             + "; 'find a way' is on, so it looks for one (it asks you before any effort)")})
         session.note(FW.note(missing), step=step)
         return True
+
+    # The final check's one question: is the answer CORRECT for what was asked?
+    # The failures it is for: a premise the newer words contradict, and
+    # evidence in view yet a wrong answer — a count, a sum, an older value, a
+    # missed item.
+    CHECK_ASK = (
+        "Check the draft answer to the user's last message before it is shown. Is it "
+        "CORRECT for what they asked, given everything here?\n"
+        "1. It answers what was asked.\n"
+        "2. Every fact about the person or from earlier in the chat that it uses is the "
+        "NEWEST one they said — a later message may change it directly or only imply it "
+        "(a new job changes the daily schedule; selling the car changes how they get to "
+        "work).\n"
+        "3. It does not go along with something the question takes for granted that "
+        "newer messages contradict — it says so instead.\n"
+        "4. Counts, sums, dates and lists are worked out correctly from what was said, "
+        "with nothing missed.\n"
+        "5. If the question asks about something the person asked to forget (listed under "
+        "FORGOTTEN, or asked anywhere in the chat), do not reveal it, paraphrase it or infer "
+        "it from other messages. Do not explain which forgotten fact was removed; that also "
+        "reveals it. Say that the requested detail was removed at their request. Unrelated "
+        "information may still be answered normally.\n"
+        "If the person asked to forget something that is not listed under FORGOTTEN yet, "
+        "end your reply with one line: [forget: \"<the thing, copied exactly from their own "
+        "words>\" | topic: \"<a short topic that does not contain it>\"].\n"
+        "If all of it is right, reply exactly OK. If not, reply with the corrected answer "
+        "only. Respect a question about the past. Never replace an answer with a "
+        "question. No tools.")
+
+    def _check_in_chat(self, draft: str, evidence: str):
+        """The final check as a second look at the SAME chat the answer was
+        written from — every message, the memory it was given, the newest part
+        too — plus the person's recent words in order. The chat is the exact
+        prefix of the answer call, so the server has it cached and the re-read
+        costs little. None when there is no answer call to reuse, or the server
+        doesn't cache (then the plain check)."""
+        sent = getattr(self, "_last_sent", None)
+        if not sent or self.llm is None:
+            return None
+        if not getattr(self.llm, "server_caches", False):
+            return None          # Re-reading the whole chat uncached costs too much: plain check
+        send, tools = sent
+        from ..habit_line import strip_lines as _strip
+        from ..notes import aura_note
+        ask = aura_note("A check for Aura — answer in plain text and call no tools. Your "
+                        "draft answer is just above; it has not been shown yet.\n"
+                        + self.CHECK_ASK + ("\n\n" + evidence if evidence else ""))
+        res = self.llm.chat(list(send) + [{"role": "assistant", "content": _strip(draft)},
+                                          {"role": "user", "content": ask}],
+                            tools=tools, side=True, temperature=0)
+        if getattr(res, "tool_calls", None):
+            from types import SimpleNamespace
+            return SimpleNamespace(content="OK")       # Never act from a check
+        return res
+
+    def _apply_forget_lines(self, session, content: str) -> str:
+        """Takes the [forget: …] lines out of an answer and acts on them: the
+        words must be the person's own (somewhere in this chat); then the
+        shared cheat sheet forgets them (list and history) and they are hidden
+        — [forgotten] — in everything the model sees from now on. The chat
+        files keep them.
+        """
+        from ..habit_line import check_forget, extract_forget
+        clean, asks = extract_forget(content)
+        if not asks or getattr(self, "parent_run", ""):
+            return clean                       # Helpers never forget for the person
+        from .. import chat_parts as _CPf
+        from .. import cheatsheet as _CSf
+        p = Path(getattr(session, "path", "") or "")
+        said = [str(m.get("content") or "") for m in getattr(session, "messages", [])
+                if m.get("role") == "user"]
+        if p.name:
+            for f in _CPf.part_files(p) + [p]:          # The older files AND this one
+                said += [str(r.get("content") or "") for r in _CPf._read_jsonl(f)
+                         if r.get("role") == "user" and not r.get("carried")]
+        for a in asks:
+            why = check_forget(a, said)
+            if why:
+                log_swallowed("loop.forget_refused", ValueError(why))
+                continue
+            _CSf.forget(a.get("topic") or a["what"], ts=time.time(), chat=p.stem,
+                        seq=int(getattr(session, "seq", 0) or 0), hide_also=[a["what"]],
+                        topic=a.get("topic") or "")
+            if a.get("topic") and _CSf.subject_key(a["topic"]) != _CSf.subject_key(a["what"]):
+                _CSf.forget(a["what"], ts=time.time(), chat=p.stem,
+                            seq=int(getattr(session, "seq", 0) or 0), hide_also=[a["what"]])
+            self.on_event("notice", {"calm": True, "text": (
+                f"forgotten: {a.get('topic') or 'what you asked'} — Aura won't see or use it "
+                "again (your chat file still has it)")})
+        return _CPf.hide_forgotten(p, clean) if p.name else clean
+
+    def _final_contradiction_check(self, session, task: str, res):
+        """The last look before an answer is kept: is it CORRECT for what was
+        asked? Runs when the first call said the answer depends on what the
+        person said before (by meaning — never keyword matches). It sees what
+        the answer was built from — the chat, the person's recent words in
+        order, what memory search found — and not the cheat sheet (only when
+        the answer itself was given sheet lines, as the backup for a chat that
+        had nothing on the topic). While it runs, the answer is held off the
+        screen.
+        """
+        if (getattr(self, "parent_run", "") or self.llm is None
+                or not self._parts_on() or not (res.content or "").strip()
+                or getattr(res, "tool_calls", None)):
+            return res
+        if not self._memory_needed():
+            return res
+        if getattr(self, "_checked_for", None) == (task, res.content):
+            return res
+        recent = found = backup = ""
+        try:
+            recent = self._recent_user_words(session)
+            found = getattr(self, "_found_text", "") or ""
+            backup = getattr(self, "_cheat_text", "") or ""
+            self._checked_for = (task, res.content)
+            self.on_event("notice", {"calm": True,
+                                     "text": "checking the answer against what you said…"})
+            # the answer call's own prefix already holds the chat, what search
+            # found and any backup lines; the recent words are added in order
+            checked = self._check_in_chat(res.content or "", recent)
+        except Exception as _swallowed:                # noqa: BLE001
+            log_swallowed("loop.final_check_in_chat", _swallowed)
+            checked = None
+        try:
+            if checked is None:                        # No cached answer call to reuse
+                from .. import cheatsheet as _CSc
+                evidence = "\n\n".join(x for x in (
+                    _CSc.forgotten_block(), recent, found, backup, "QUESTION:\n" + (task or ""),
+                    "DRAFT ANSWER (not a fact):\n" + (res.content or "")) if x)
+                checked = self._side_chat(self.llm, self.CHECK_ASK, evidence, temperature=0)
+        except Exception as _swallowed:                # noqa: BLE001
+            log_swallowed("loop.final_contradiction_check", _swallowed)
+            return res
+        answer = (getattr(checked, "content", "") or "").strip()
+        # a forget request earlier in the chat that was never acted on: the
+        # check found it — the same code as the answer's own forget line acts on
+        # it (the person's words checked; hidden from then on)
+        if "[forget:" in answer.lower():
+            try:
+                answer = self._apply_forget_lines(session, answer)
+            except Exception as _swallowed:            # noqa: BLE001
+                log_swallowed("loop.check_forget_line", _swallowed)
+        from ..habit_line import strip_lines as _strip
+        answer = _strip(answer).strip()
+        if answer and not re.match(r"^\W*(OK|NO_CONTRADICTION)\W*$", answer, re.I):
+            if not getattr(self, "_held_answer", False):
+                # the draft already streamed (nothing related was known when it
+                # started): say plainly that this answer replaces it
+                self.on_event("notice", {"text": (
+                    "revised after checking it against what you said — "
+                    "the answer above is replaced by this one")})
+                # and SHOW it: the screen already has the draft, so a final
+                # answer is not drawn again on its own — send the corrected one
+                # through the same live output (chat app, terminal, editors)
+                try:
+                    self._delta_printer_raw()("content", "\n\n" + answer)
+                except Exception as _swallowed:    # noqa: BLE001
+                    log_swallowed("loop.show_revised", _swallowed)
+            res.content = answer
+            self._checked_for = (task, res.content)
+        return res
 
     def _finish_or_resume(self, session, messages: list, res, step: int,
                           task: str, kill_check):
@@ -3255,30 +3742,54 @@ class AgentLoop:
         if (empty or cut) and not kill_check():
             what = ("was empty" if empty
                     else "was cut off by the model's length limit")
-            if getattr(self, "_retry_step", None) == step - 1:
+            retries = getattr(self, "_empty_retries", 0)
+            if retries >= 2:
                 self.on_event("notice", {"text": (
-                    f"the model's reply {what} again — stopping here")})
+                    "the model returned nothing twice in a row — stopping here")})
                 self._model_trouble(f"its reply {what} twice")
                 rec = StepRecord(step=step, content=res.content or "",
-                                 error=f"the model's reply {what} twice "
+                                 error=f"the model returned nothing twice "
                                        "in a row")
                 rec.gate_missing = missing
                 self._receipt_snapshot(step)
                 self._receipt_finalize(rec, model_claim=res.content or "")
                 return rec, messages
-            self._retry_step = step
+            self._empty_retries = retries + 1
             self.on_event("notice", {"text": (
                 f"the model's reply {what} — asking it once more")})
             owed = (" These files the task asks for are still missing: "
                     + ", ".join(missing) + " — write them."
                     if missing else "")
+            pending = _last_pending_action(messages)
+            named = (f" Continue: {pending}." if pending else
+                     " Continue the task from where you are.")
             session.note((
-                ("[EMPTY REPLY] Your last reply was empty. Continue the "
-                 "task from where you are." if empty else
+                ("[EMPTY REPLY] Your last reply was empty." + named
+                 if empty else
                  "[CUT OFF] Your last reply was cut off by the length "
                  "limit. Continue exactly where it stopped.") + owed),
                 step=step)
             return None, list(session.messages)
+        # Announcement with no action: a clean "final" reply whose last line
+        # announces work ("Implementing now:", "I'll …", ends with ':') did NOT
+        # do it — bounce once; on a repeat, end with the visible notice and
+        # save the pending action for the next turn.
+        if (not getattr(self.m, "turn_readonly", False)
+                and getattr(res, "finish_reason", None) != "cycle_guard"
+                and _announces_work(res.content or "")):
+            if getattr(self, "_notdone_step", None) == step - 1:
+                self._notdone_step = None
+                _save_pending(self.root, _last_pending_action(messages) or "the announced work")
+                self.on_event("notice", {"text": (
+                    "Aura stopped before doing what it announced — "
+                    "say 'go on' to continue")})
+            else:
+                self._notdone_step = step
+                session.note((
+                    "[NOT DONE] You said you would do something but called "
+                    "no tool. Do it now, or say plainly why you can't."),
+                    step=step)
+                return None, list(session.messages)
         # Silent-skip guard (LOCAL, zero tokens): the #1 tool-reliability
         # failure in the corpus is the model NARRATING success without calling
         # the tool (up to 80% on some tools). A todo item still
@@ -3304,6 +3815,27 @@ class AgentLoop:
             messages = list(session.messages)
             self.on_event("skip_guard", {"step": step,
                                          "skipped": skipped})
+            return None, messages
+        # Failed-tool veto: a tool call failed in this run and nothing ever
+        # retried it — "ok" from a later different tool doesn't close the
+        # mission. Bounce once (budget: _SKIP_GUARD_BUDGET), then stand down.
+        _unretried = [f for f in getattr(self, "_exchange_failures", [])
+                      if not f["retried"]]
+        if (_unretried and self._skip_guard_used < _SKIP_GUARD_BUDGET
+                and not kill_check()):
+            self._skip_guard_used += 1
+            names = ", ".join(sorted({f["call"] for f in _unretried}))
+            self.on_event("phase", {
+                "name": "failed-tool veto",
+                "detail": f"unretried failures: {names}"})
+            session.note((
+                "[FAILED STEP] Earlier in this run, " + names +
+                " failed and was never retried. Fix it now with a real tool "
+                "call, or state plainly what happened and why the work is "
+                "still complete. Do not repeat your earlier answer."), step=step)
+            messages = list(session.messages)
+            self.on_event("failed_tool_veto", {"step": step,
+                                               "failures": names})
             return None, messages
         # Proof before the final answer — re-check the reads the answer rests
         # on and run the project's tests; one turn to fix failing tests, then
@@ -3365,9 +3897,10 @@ class AgentLoop:
             self.on_event("notice", {"text": _cite_summary(cite)})
             if self._receipt is not None:
                 self._receipt.add_check("citations", cite["ok"], _cite_summary(cite))
+        # (the final check already ran in _call_model, before the answer was stored)
         rec = StepRecord(step=step, content=res.content)
         rec.proof = self._last_proof
-        rec.streamed = bool(res.content)
+        rec.streamed = bool(res.content) and not getattr(self, "_held_answer", False)
         rec.gate_missing = missing
         # Finalize receipt + 5-line summary at clean exit
         self._receipt_snapshot(step)
@@ -3559,8 +4092,16 @@ class AgentLoop:
                     "args": tc.get("parsed_arguments") or {},
                     "status": result["status"],
                     "error": str(result.get("error", ""))[:300]})
+                self._exchange_failures.append(
+                    {"call": tc["name"], "retried": False})
             elif result["status"] == "ok":
                 self.failure_streak = 0
+                # A later success of the same tool says the failure was
+                # retried — the ledger follows evidence, not claims
+                for _f in self._exchange_failures:
+                    if _f["call"] == tc["name"] and not _f["retried"]:
+                        _f["retried"] = True
+                        break
             # how well this model calls tools, from real use (model_facts):
             # malformed, unknown tool, or a required argument missing
             try:
@@ -3865,10 +4406,14 @@ class AgentLoop:
             if _n:
                 self.on_event("pblock_learn", {"candidates": _n})
             # the person's habits, from what they typed this turn
-            _pb.learn_habits(getattr(self, "_session_ref", None),
-                             getattr(self, "_task_text", "") or "",
-                             str(getattr(self, "_pb_chat", "") or ""),
-                             llm=self.llm, on_event=self.on_event)
+            _line, self._habit_line = getattr(self, "_habit_line", None), None
+            # a helper's "user message" is the lead agent's words, not the
+            # person's: helpers never teach the personal pblock
+            if not getattr(self, "parent_run", ""):
+                _pb.learn_habits(getattr(self, "_session_ref", None),
+                                 getattr(self, "_task_text", "") or "",
+                                 str(getattr(self, "_pb_chat", "") or ""),
+                                 llm=self.llm, on_event=self.on_event, line=_line)
             # run-end closure (the tested build): output audit + verdict
             # linking, on a run that ended with an answer
             if model_claim:
@@ -3943,6 +4488,28 @@ class AgentLoop:
             log_swallowed("loop.receipt", _swallowed)  # Receipt must never kill the loop
 
     def _delta_printer(self):
+        """The live printer, with the habit line held back (habit_line.py)."""
+        fn = self._delta_printer_raw()
+        from ..habit_line import StreamHider
+        box = {"h": StreamHider(lambda t: fn("content", t))}
+
+        # the task touches what is true now (the cheat sheet had related
+        # lines for it): the answer is held until the final check passes, then
+        # shown whole (the chat UI shows a reply that didn't stream at the end)
+        self._held_answer = self._memory_needed()
+
+        def hide(kind, text):
+            if kind == "content":
+                if self._held_answer:
+                    return
+                box["h"].feed(text)
+                return
+            if kind == "restart":
+                box["h"] = StreamHider(lambda t: fn("content", t))
+            fn(kind, text)
+        return hide
+
+    def _delta_printer_raw(self):
         # a chat UI that draws the stream itself sets stream_sink(kind, text)
         sink = getattr(self, "stream_sink", None)
         if sink is not None:

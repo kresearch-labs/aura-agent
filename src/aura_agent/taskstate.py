@@ -96,7 +96,8 @@ def drop_task(root: Path, task_id: str) -> None:
 SCOPE_TAG = "[ACTIVE TASK"            # Chats saved before the legend
 _SCOPE_END = "[/ACTIVE TASK]"
 _LABELS = ("[TASK] ", "[ASK] ", "[TALK] ", "[REPLY to: ")
-_END = "[/TASK]"
+_END = "[/TASK]"                      # (the old one closing every kind — still read)
+_ENDS = re.compile(r"\[/(?:TASK|ASK|TALK|REPLY)\]")   # Each block closes with its own label
 _CONT = "[CONTINUES] "
 
 
@@ -147,7 +148,7 @@ def is_reply(message: str, last_assistant: str = "") -> bool:
 def _instruction_of(block: str) -> str:
     """The task a scope block names (what a reply continues)."""
     if block.startswith(_LABELS):
-        body = block.split(_END, 1)[0]
+        body = _ENDS.split(block, 1)[0]
         if _CONT in body:
             return body.split(_CONT, 1)[1].strip()
         return re.sub(r"^\[(TASK|ASK|TALK)\] ", "", body).strip()
@@ -177,8 +178,8 @@ def render_scope_block(current_task: str, continues: str = "", label: str = "TAS
     """
     if continues:
         return (f"[REPLY to: {question or 'your last message'}] {current_task}\n"
-                f"{_CONT}{continues}\n{_END}")
-    return f"[{label}] {current_task}\n{_END}"
+                f"{_CONT}{continues}\n[/REPLY]")
+    return f"[{label}] {current_task}\n[/{label}]"
 
 
 def current_instruction(messages: list) -> str:

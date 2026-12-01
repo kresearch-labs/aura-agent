@@ -51,21 +51,23 @@ SHORTCUTS = [
     ("Esc · Ctrl+C", "stop the task — what you typed meanwhile comes back to the box, not sent"),
     ("Esc", "stop the task · close a menu"),
     ("Esc Esc", "empty box: edit an earlier message · text: clear it"),
-    ("Shift+Tab", "how often Aura asks first (and plan mode)"),
+    ("Shift+Tab · Alt+M", "how often Aura asks first (and plan mode)"),
     ("Tab", "complete / commands, @ files"),
     ("↑ ↓", "move in the box, then history (typed text = prefix search)"),
     ("Ctrl+R", "search everything you typed before"),
     ("Ctrl+O", "full output and diffs on/off"),
     ("Ctrl+T", "show/hide the plan"),
     ("Ctrl+G", "write the message in your editor"),
+    ("Alt+P", "the model picker"),
     ("Alt+V", "attach the clipboard's image (or drag the file in)"),
     ("Ctrl+S", "park the draft / bring it back"),
     ("Ctrl+A/E · Alt+B/F", "line start/end · word back/forward"),
-    ("Ctrl+K/U/W · Ctrl+Y", "cut to end/start/word · paste the cut"),
+    ("Ctrl+K/U/W · Ctrl+Y · Alt+Y", "cut to end/start/word · paste the cut · cycle the cuts"),
     ("Ctrl+_", "undo typing"),
     ("Ctrl+L", "redraw the screen"),
     ("Ctrl+C", "stop · clear · twice to quit"),
     ("Ctrl+D", "quit (empty box, twice)"),
+    ("?", "empty box: this shortcut sheet"),
     ("!command", "run a shell command yourself; Aura sees the output"),
     ("@file", "add a file to the message"),
     ("/", "commands — /help lists them"),
@@ -1955,7 +1957,28 @@ class ChatApp:
             opts.append(("always", "Yes, and don't ask again for "
                                    + cut(str(req.get("target", "this")), 40)))
         opts.append(("deny", "No — tell Aura what to do instead"))
+        # (folder ladder): the operator may name a different place for the work
+        # — Browse (native dialog) or a typed path.
+        if req.get("heading") == "where should this be written?":
+            opts.append(("other", "Other folder… (browse or type)"))
         return opts
+
+    def _pick_other_folder(self, req) -> str | None:
+        """Browse for a folder (native dialog when tkinter is available),
+        falling back to typing one. None = keep the original card."""
+        start = (req.get("target") or "").strip()
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            chosen = filedialog.askdirectory(
+                parent=root, initialdir=start or None,
+                title="Where should the work live?")
+            root.destroy()
+        except Exception:                              # noqa: BLE001 — no display
+            chosen = input("folder for the work (Enter: keep the original): ")
+        return f"redirect:{chosen}" if chosen and chosen.strip() else None
 
     def _answer_approval(self, answer: str, reason: str = "") -> None:
         ov = self.overlay
@@ -2099,6 +2122,9 @@ class ChatApp:
                 choice = opts[ov["i"]][0]
                 if choice == "deny":
                     ov["reason"] = Editor()
+                elif choice == "other":        # browse/typed folder
+                    redir = self._pick_other_folder(ov["req"])
+                    self._answer_approval(redir or "deny")
                 else:
                     self._answer_approval(choice)
             elif k.id == "escape":
@@ -2112,6 +2138,9 @@ class ChatApp:
                     ov["i"] = i
                     if opts[i][0] == "deny":
                         ov["reason"] = Editor()
+                    elif opts[i][0] == "other":   # browse/typed folder
+                        redir = self._pick_other_folder(ov["req"])
+                        self._answer_approval(redir or "deny")
                     else:
                         self._answer_approval(opts[i][0])
             elif k.id == "char" and k.text.lower() in ("y", "a", "n"):
@@ -3200,7 +3229,10 @@ class ChatApp:
             seg = 10
             pct = max(0, min(100, round(100 * used / total))) if total else 0
             fill = max(1 if used else 0, min(seg, round(seg * pct / 100)))
-            role = "ok" if pct < 50 else "warn" if pct < 95 else "err"
+            from ..console import ctx_role
+            _gov = getattr(self.loop, "governor", None)
+            _fire = _gov.fire_pct() if _gov else None
+            role = ctx_role(pct, _fire)   # Keyed to the REAL roll point
             mark = "" if getattr(self, "ctx_measured", False) else "~"
             meter = s(role, s.g("meter_full") * fill) + s("faint", s.g("meter_empty") * (seg - fill))
             left.append(("context", s("faint", "context ") + s("dim", f"{mark}{cells.fmt_tokens(used)}")

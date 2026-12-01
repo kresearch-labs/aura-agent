@@ -108,41 +108,76 @@ def _same_thing(store, emb, exclude: str = "") -> list:
     return [c for _s, c in sorted(out, key=lambda x: -x[0])]
 
 
-def _write(root, habit: str, quote: str, task: str, trusted: bool, how: str) -> dict | None:
-    """Store one habit; returns {'id', 'habit', 'new', 'trusted'} or None."""
+def _write(root, habit: str, quote: str, task: str, trusted: bool, how: str,
+           replace_id: str = "", agent_did: str = "") -> dict | None:
+    """Store one habit; returns {'id', 'habit', 'new', 'trusted', 'replaced'} or None.
+    An older habit is crossed out ONLY when `replace_id` names it (the agent saw
+    it in this chat's briefing and said the new words go against it) — never
+    because two habits merely look alike."""
     habit = re.sub(r"\s+", " ", str(habit or "")).strip().rstrip(".")
     if len(habit) < 8:
         return None
     store = _store(root)
     situation = (task or "")[:300]
+    ref = _ref(task)
     emb = _embed(root, habit)
     before = {c["id"] for c in store.cases}
     case = store.propose_case(situation, habit, f"habit ({how})", origin="lived",
-                              embedding=emb, origin_ref=_ref(task),
+                              embedding=emb, origin_ref=ref,
                               task_summary=(task or "")[:120])
     new = case["id"] not in before
     case["kind"] = "habit"
     case["quote"] = str(quote or "")[:300]
+    if agent_did:
+        case["agent_did"] = str(agent_did)[:200]      # "the agent:" in the habit card
     case["source"] = "the person's own words" if how != "choice" else "the person's own choices"
     if new:
         case.setdefault("scope", "narrow")
-    else:
-        case["scope"] = "wide"                # Shown again in another task: it applies widely
+    elif (case.get("origin_ref") or "") != ref:
+        case["scope"] = "wide"                # Shown again in ANOTHER task: it applies widely
     if trusted:
         case["status"] = "active"
         case["confirmed"] = True
         case["confidence"] = max(float(case.get("confidence") or 0), 0.9)
-        # the newer word wins: an older habit about the same thing is crossed out
-        # (said in the "noted" line; undo brings it back)
-        replaced = []
-        for old in _same_thing(store, emb, exclude=case["id"]):
-            if old["framing"].strip().lower() != habit.lower():
+    # the newer word wins over the habit it was said against (said in the
+    # "noted" line; undo brings it back)
+    replaced = []
+    if replace_id and replace_id != case["id"]:
+        for old in _habits(store, ("active", "candidate")):
+            if old["id"] == replace_id:
                 store.supersede(old["id"], case["id"])
                 replaced.append(old["framing"])
     store.save()
     return {"id": case["id"], "habit": habit, "new": new,
             "trusted": case.get("status") == "active",
-            "replaced": replaced if trusted else []}
+            "replaced": replaced}
+
+
+def learn_said(root, said: str, kind: str, task: str, agent_did: str = "",
+               replace_id: str = "", wide: bool = False) -> dict | None:
+    """One habit the agent named at the end of its answer, in the person's own
+    words (the host has already checked the words are really theirs).
+    direct = their own word, trusted at once; correction = a candidate until
+    another task shows it again (personal.md)."""
+    try:
+        direct = str(kind or "").strip().lower().startswith("direct")
+        g = _write(root, said, said, task, trusted=direct,
+                   how="said directly" if direct else "a correction",
+                   replace_id=replace_id, agent_did=agent_did)
+        if g and wide:                       # e.g. an answer in setup: for all work
+            store = _store(root)
+            for c in store.cases:
+                if c["id"] == g["id"]:
+                    c["scope"] = "wide"
+            store.save()
+        return g
+    except Exception:                                # noqa: BLE001
+        return None
+
+
+def briefed(chat: str) -> list[str]:
+    """The habit ids in this chat's last briefing (what the agent saw)."""
+    return list(_LAST.get(chat) or [])
 
 
 def learn_message(root, text: str, prev_answer: str, task: str, phrase=None) -> list[dict]:

@@ -110,7 +110,7 @@ def panel(chat: str) -> list[str]:
     one unless switched off, plus the ones chosen for this chat."""
     have = set(store_seats()) | {PERSONAL}   # Personal exists from the start
     st = _panel_state(chat)
-    out = [PERSONAL] if PERSONAL in have and PERSONAL not in st["off"] else []
+    out = [PERSONAL]                         # Always on (variants/personal.md)
     out += [n for n in st["on"] if n in have and n != PERSONAL and n not in st["off"]]
     return out
 
@@ -119,7 +119,7 @@ def chosen(chat: str) -> dict:
     """{name: on/off} for every pblock the chat has (personal included)."""
     st = _panel_state(chat)
     have = set(store_seats()) | {PERSONAL}   # Personal exists from the start
-    out = {PERSONAL: PERSONAL not in st["off"]} if PERSONAL in have else {}
+    out = {PERSONAL: True}                   # Always on
     for n in st["on"] + st["off"]:
         if n in have and n != PERSONAL:
             out[n] = n not in st["off"]
@@ -127,7 +127,9 @@ def chosen(chat: str) -> dict:
 
 
 def switch(chat: str, name: str, on: bool) -> None:
-    """Turn one pblock on or off for this chat."""
+    """Turn one pblock on or off for this chat (the personal one stays on)."""
+    if name == PERSONAL and not on:
+        return
     st = _panel_state(chat)
     if on:
         st["off"] = [n for n in st["off"] if n != name]
@@ -143,10 +145,7 @@ def discard(chat: str, name: str) -> None:
     """Stop using a pblock in this chat; its files stay."""
     st = _panel_state(chat)
     st["on"] = [n for n in st["on"] if n != name]
-    if name == PERSONAL and name not in st["off"]:
-        st["off"].append(name)
-    else:
-        st["off"] = [n for n in st["off"] if n != name]
+    st["off"] = [n for n in st["off"] if n != name]   # The personal one is never put off
     _save_panel(chat, st)
 
 
@@ -506,7 +505,8 @@ def ground(task: str, root: str, instance_id: str = "", chat: str = "") -> str:
     if not available() or not (task or "").strip():
         dbg("[pblocks] ground skipped: available=%s, task=%d chars"
             % (available(), len(task or "")))
-        return ""
+        # the personal pblock is always on: its habits still come
+        return habits_brief(task, chat) if (task or "").strip() else ""
     try:
         _point_env()
         ensure_personal()
@@ -650,13 +650,12 @@ def learn(session, work_dir, rec, task: str) -> int:
 # answer three times is a habit; "noted: … · undo" is said.
 PASTED: list = []              # What the person pasted into the current message
 CURRENT_TASK = {"text": ""}    # The task being worked on (card answers carry it)
-_PHRASE = (
-    "You turn a person's correction of an AI agent into ONE habit: how they want "
-    "the agent to work (style, process, what to ask or check first, what to avoid). "
-    "Reply with one short sentence in the third person that starts with \"Wants\", "
-    "\"Prefers\" or \"Doesn't want\". If the message is only about this task's "
-    "content (a bug, a value, a file, a fact) and says nothing about how to work, "
-    "reply NONE.")
+
+
+def personal_ready() -> bool:
+    """The personal pblock is always on (variants/personal.md): only missing
+    packages stop it — not the Persona switch, not a chat's panel."""
+    return not missing_packages()
 
 
 def _typed_only(text: str) -> str:
@@ -673,22 +672,30 @@ def note_pasted(chunks) -> None:
 
 
 def habits_brief(task: str, chat: str = "") -> str:
-    """The person's habits that fit this task, or ""."""
-    if not available():
+    """The person's habits that fit this task, with the ask for the habit line
+    (always there — the personal pblock is always on, and with nothing learned
+    yet the ask is how the first habit gets learned)."""
+    if not personal_ready():
         return ""
     try:
         _point_env()
         ensure_personal()
         from .pblock_engine.habits import brief
-        return brief(str(stores_dir()), task, chat)
+        from .habit_line import ASK, EMPTY_HEAD
+        how = brief(str(stores_dir()), task, chat) or EMPTY_HEAD
+        return how + "\n" + ASK
     except Exception:                                   # noqa: BLE001
         return ""
 
 
-def learn_habits(session, task: str, chat: str, llm=None, on_event=None) -> int:
-    """After a turn: the person's last typed message, with the agent's answer
-    before it, may teach a habit. Says "noted: … · undo" for each."""
-    if not available() or session is None:
+def learn_habits(session, task: str, chat: str, llm=None, on_event=None,
+                 line: dict | None = None) -> int:
+    """After a turn. The habit comes from the line the agent added at the end
+    of its answer (habit_line.py) — the agent read the message in context; the
+    code checks the words are the person's own typed words, nothing secret,
+    and that a habit it says the words go against was in this chat's briefing.
+    Says "noted: … · undo" for each. Praise gives the briefed habits a small plus."""
+    if not personal_ready() or session is None:
         return 0
     try:
         from .notes import is_users_words, users_words
@@ -696,45 +703,61 @@ def learn_habits(session, task: str, chat: str, llm=None, on_event=None) -> int:
         idx = next((i for i in range(len(msgs) - 1, -1, -1) if is_users_words(msgs[i])), None)
         if idx is None:
             return 0
-        said = _typed_only(users_words(msgs[idx]))
-        prev = next((str(m.get("content") or "") for m in reversed(msgs[:idx])
-                     if m.get("role") == "assistant" and str(m.get("content") or "").strip()), "")
+        typed = _typed_only(users_words(msgs[idx]))
         _point_env()
         ensure_personal()
         from .pblock_engine import habits as H
-
-        def phrase(answer: str, text: str) -> str:
-            if llm is None:
-                return ""
-            try:
-                res = llm.chat([{"role": "system", "content": _PHRASE},
-                                {"role": "user", "content": (
-                                    "The agent's last answer (start):\n" + answer[:900]
-                                    + "\n\nThe person replied:\n" + text[:600])}],
-                               tools=None, temperature=0, side=True, max_tokens=60)
-                return str(getattr(res, "content", "") or "").strip().splitlines()[0][:200]
-            except Exception:                           # noqa: BLE001
-                return ""
-        if H.kind_of(said) == "praise":
-            H.praise(str(stores_dir()), chat)
+        from . import habit_line as HL
+        if not line:
+            if H.kind_of(typed) == "praise":
+                H.praise(str(stores_dir()), chat)
             return 0
-        got = H.learn_message(str(stores_dir()), said, prev, task, phrase=phrase)
-        for g in got:
-            if on_event is not None and g.get("new"):
-                on_event("notice", {"calm": True, "text": (
-                    f"noted: {g['habit']}" + ("" if g.get("trusted") else
-                                              " (until it shows up again)")
-                    + (f" — replaces: {g['replaced'][0]}" if g.get("replaced") else "")
-                    + f" · undo: /persona forget {g['id']}")})
-        return len(got)
+        why = HL.check(line, typed)
+        if why:
+            from .pblock_engine._log import dbg
+            dbg(f"[pblocks] habit not learned ({why}): {line.get('said', '')[:80]}")
+            return 0
+        store = H._store(str(stores_dir()))
+        ids = set(H.briefed(chat))
+        shown = [c for c in store.cases if c.get("id") in ids]
+        old = HL.match_briefed(line.get("changes", ""), shown) if line.get("changes") else None
+        # the newer word wins (variants/personal.md): words that change a habit
+        # the person already has are taken at once, whatever the label
+        kind = "direct" if old is not None else line.get("kind", "direct")
+        g = H.learn_said(str(stores_dir()), line["said"], kind, task,
+                         agent_did=line.get("agent", ""),
+                         replace_id=old["id"] if old else "")
+        if not g:
+            return 0
+        if on_event is not None and (g.get("new") or g.get("replaced")):
+            on_event("notice", {"calm": True, "text": (
+                f"noted: {g['habit']}" + ("" if g.get("trusted") else
+                                          " (until it shows up again)")
+                + (f" — replaces: {g['replaced'][0]}" if g.get("replaced") else "")
+                + f" · undo: /persona forget {g['id']}")})
+        return 1
     except Exception:                                   # noqa: BLE001
         return 0
+
+
+def learn_setup_habit(text: str) -> bool:
+    """An answer the person gave in setup (e.g. short or detailed answers):
+    their own choice, trusted, for all work."""
+    if not personal_ready() or not str(text or "").strip():
+        return False
+    try:
+        _point_env()
+        ensure_personal()
+        from .pblock_engine import habits as H
+        return bool(H.learn_said(str(stores_dir()), text, "direct", "setup", wide=True))
+    except Exception:                                   # noqa: BLE001
+        return False
 
 
 def record_choice(question: str, choice: str, on_event=None) -> None:
     """The person's answer on a card (asked at least the third time in
     different tasks → a habit)."""
-    if not available() or not question or not choice:
+    if not personal_ready() or not question or not choice:
         return
     try:
         _point_env()

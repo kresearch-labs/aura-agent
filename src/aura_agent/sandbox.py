@@ -23,6 +23,7 @@ Test-safety: sandbox tests run only in synthetic tmp roots.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -38,6 +39,69 @@ SENSITIVE_ENV_VARS = (
 # socket (the agent asks the key-holder to sign; key material never moves).
 # It rides into the sandbox deliberately, per the sign-don't-reveal pattern.
 _SANDBOX_DISABLED = "0"
+
+
+def shared_cache_env(root: Path) -> dict[str, str]:
+    """Build-tool caches redirected to ONE shared dir under the engagement. Boxed
+    and unboxed commands get the same values — same caches everywhere, so the
+    box's read-only-$HOME problem disappears without opening walls. The dirs
+    are born on the tool's first write.
+    """
+    base = Path(root) / "aura-cache"
+    return {
+        "XDG_CACHE_HOME": str(base / "xdg"),
+        "PIP_CACHE_DIR": str(base / "pip"),
+        "npm_config_cache": str(base / "npm"),
+        "UV_CACHE_DIR": str(base / "uv"),
+        "CARGO_HOME": str(base / "cargo"),
+    }
+
+
+def _cache_env_for(mediator) -> dict[str, str] | None:
+    """The mediator's cache redirect, honoring the knob (mirror attribute
+    shared_cache; default on). None = leave the environment alone."""
+    if getattr(mediator, "shared_cache", True) is False:
+        return None
+    try:
+        return shared_cache_env(mediator.root)
+    except Exception:                                  # noqa: BLE001
+        return None
+
+
+_BOX_WALL = re.compile(
+    r"read-only file system|operation not permitted|permission denied|"
+    r"errno 13|\beacces\b|\beperm\b|access is denied", re.I)
+_BOX_DOOR = re.compile(
+    r"could not resolve host|temporary failure in name resolution|"
+    r"name or service not known|getaddrinfo", re.I)
+_BOX_TMPFS = re.compile(r"no space left on device|enospc", re.I)
+_ERR_PATH = re.compile(r"[`'\"](/{1,2}[\w./~+-]+)[`'\"]|(?<![\w.])(/home/[\w./~+-]+)"
+                       r"|(?<![\w.])(/tmp/[\w./~+-]+)")
+
+
+def box_failure_cause(stdout: str, stderr: str,
+                      sandbox_note: str, path: str | None = None) -> dict | None:
+    """Which box constraint fired (None = the failure doesn't smell of the
+    box). Kind: wall (fs write outside the writable list), door (network
+    resolution), tmpfs (scratch full). Hint: one plain-words sentence the
+    model and the human can act on."""
+    text = f"{stderr}\n{stdout}"
+    if _BOX_TMPFS.search(text):
+        return {"kind": "tmpfs",
+                "hint": "the box's scratch space (/tmp) is full — clean it "
+                        "or raise its size"}
+    if _BOX_WALL.search(text):
+        m = _ERR_PATH.search(text)
+        target = path or (m.group(1) or m.group(2) or m.group(3) if m else None)
+        return {"kind": "wall",
+                "hint": (f"write to {target} is not in the box's writable "
+                         "list") if target else
+                        "a write outside the box's writable list was blocked"}
+    if _BOX_DOOR.search(text):
+        return {"kind": "door",
+                "hint": "the box's network door is shut — the site list "
+                        "decides what gets through"}
+    return None
 
 
 def bwrap_available() -> bool:
@@ -180,6 +244,22 @@ def sandbox_cache_env(env: dict) -> dict:
     return env
 
 
+def will_box() -> bool:
+    """Will a command actually be boxed? The gate's pre-approval means nothing
+    unless the walls are real (AURA_SANDBOX=0 → no). Walks the SAME engine
+    chain run_sandboxed walks — Seatbelt and Landlock included — so
+    auto-allow's promise holds on every platform.
+    """
+    if os.environ.get("AURA_SANDBOX") == _SANDBOX_DISABLED:
+        return False
+    if bwrap_available() or docker_available():
+        return True
+    from . import sandbox_os as SO
+    if SO.seatbelt_available():
+        return True
+    return SO.landlock_abi() >= 1
+
+
 def wrap_argv(cmd: str, engagement_root: Path,
               network: bool = False, die_with_aura: bool = True) -> tuple[list[str] | None, str]:
     """Wrap a shell command line for bubblewrap. Returns (argv, note).
@@ -244,7 +324,8 @@ def run_outside(cmd: str, cwd: str | None, timeout: float,
 
 def run_sandboxed(cmd: str, engagement_root: Path, cwd: str | None,
                   timeout: float, network: bool = False,
-                  extra_env: dict | None = None, allowed=None):
+                  extra_env: dict | None = None, allowed=None,
+                  cache_redirect: bool = True):
     """Run a command inside the sandbox. Engine chain: bubblewrap -> docker ->
     plain. extra_env carries BUILD 6 just-in-time entries (askpass paths,
     broker-injected values) + the notary socket var; merged into the child env
@@ -257,6 +338,12 @@ def run_sandboxed(cmd: str, engagement_root: Path, cwd: str | None,
     """
     env = scrubbed_env()
     env.update(extra_env or {})
+    if cache_redirect:
+        # Unified: EVERY entry point gets the per-engagement cache redirect
+        # (setdefault: an explicit extra_env value wins), so caches are
+        # identical no matter who called — shell, run_code, cron.
+        for k, v in shared_cache_env(engagement_root).items():
+            env.setdefault(k, v)
     from . import sandbox_os as SO
     proxy = None
     if allowed is not None and not network:
@@ -272,7 +359,7 @@ def run_sandboxed(cmd: str, engagement_root: Path, cwd: str | None,
         return proc, ("sandbox: seatbelt (fs=%s, network=%s)"
                       % (Path(engagement_root).resolve(), _net_word(network, sites)))
     argv, note = wrap_argv(cmd, engagement_root, network=network)
-    if argv is not None:
+    if argv is not None and cache_redirect:
         sandbox_cache_env(env)
     if argv is not None:
         for sock in _notary_sockets(extra_env):

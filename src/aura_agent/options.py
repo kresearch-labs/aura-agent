@@ -394,6 +394,20 @@ def _options() -> list[Option]:
                       "back; after this many days it is removed for good (on start)",
                       "int", 30, getter=g, setter=s,
                       words=("trash", "delete", "chats", "sessions", "days", "restore")))
+    g, s = _plain("storage.sweep_days")
+    out.append(Option("storage.sweep_days", "Chats", "days untouched before temp files are swept",
+                      "at startup Aura sweeps ONLY its exhaust (cache, logs, temp) — files "
+                      "untouched this many days; chats and memories are never swept; "
+                      "0 = off (/storage sweep on turns it on at 30)",
+                      "int", 0, getter=g, setter=s,
+                      words=("storage", "sweep", "disk", "space", "cleanup", "cache", "temp")))
+    g, s = _plain("chat.allow_ttl_days")
+    out.append(Option("chat.allow_ttl_days", "Chats", "days a chat's allowances stay good",
+                      "the always-this-chat grants (allowed files, folders, sites, the box) "
+                      "expire this many days after they were last set — they ask again "
+                      "fresh (0 = never)",
+                      "int", 7, getter=g, setter=s,
+                      words=("allowance", "allowances", "grant", "expire", "ttl", "chat", "days")))
     g, s = _plain("look.sidebar")
     out.append(Option("look.sidebar", "Look", "sidebar in fullscreen",
                       "on = a column on the right with the model and context, the switches, "
@@ -523,6 +537,14 @@ def _options() -> list[Option]:
                       "bool", True, getter=g, setter=s,
                       words=("memory", "long chat", "parts", "index", "compaction", "summary",
                              "decisions", "forget", "remember")))
+    g, s = _plain("memory.files")
+    out.append(Option("memory.files", "Memory", "MEMORY.md and USER.md notes",
+                      "the older note files: MEMORY.md (about the project) and USER.md "
+                      "(about you), written by the model with memory_write and sent with "
+                      "every message. Off: how you like to work is kept by your personal "
+                      "Persona and what is true now by the shared cheat sheet",
+                      "bool", False, getter=g, setter=s,
+                      words=("memory", "memory.md", "user.md", "notes", "remember")))
     g, s = _plain("memory.part_tokens")
     out.append(Option("memory.part_tokens", "Memory", "size of a chat file (tokens)",
                       "how much new chat one file holds before it is put away and indexed — "
@@ -530,12 +552,12 @@ def _options() -> list[Option]:
                       "int", 100000, lo=8000, hi=1000000, getter=g, setter=s,
                       words=("memory", "parts", "size", "tokens", "long chat")))
     g, s = _plain("memory.facts")
-    out.append(Option("memory.facts", "Memory", "keep the chat's facts up to date",
-                      "a short model call (in the background) reads the user's new messages "
-                      "when a chat part is put away, and right away when a message says "
-                      "something changed or asks to forget something; it updates the chat's "
-                      "'what is true now' list — new facts added, outdated ones replaced, "
-                      "ones a change may affect marked, forgotten ones removed",
+    out.append(Option("memory.facts", "Memory", "note what is true about you",
+                      "when a chat file is put away and indexed, the same model call notes "
+                      "lasting facts from your own words in 'what Aura knows' (shared by "
+                      "your chats): new ones added, changed ones replaced, ended ones "
+                      "closed. Off: nothing new is noted. Asking Aura to forget something "
+                      "always works",
                       "bool", True, getter=g, setter=s,
                       words=("memory", "facts", "changes", "stale", "outdated", "forget", "long chat")))
     g, s = _plain("memory.auto_recall")
@@ -546,6 +568,14 @@ def _options() -> list[Option]:
                       "found by code, about 1k tokens",
                       "bool", True, getter=g, setter=s,
                       words=("memory", "recall", "earlier", "long chat", "remember")))
+    g, s = _plain("memory.label_found")
+    out.append(Option("memory.label_found", "Memory", "label what was found",
+                      "when an answer depends on what you said before, one small model call "
+                      "reads the earlier messages memory found next to your recent ones and "
+                      "marks each as still true, changed, ended or unclear — before the "
+                      "answer is written. Off: the found messages are shown with dates only",
+                      "bool", False, getter=g, setter=s, env="AURA_MEMORY_LABEL",
+                      words=("memory", "label", "outdated", "changed", "long chat")))
     g, s = _plain("background.wake")
     out.append(Option("background.wake", "Background", "wake up for background news",
                       "when Aura is idle and a background program it started ends, asks a "

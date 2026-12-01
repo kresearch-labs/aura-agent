@@ -544,20 +544,13 @@ SCHEMAS["recall"] = {"type": "function", "function": {
 SCHEMAS["decisions"] = {"type": "function", "function": {
     "name": "decisions",
     "description": (
-        "This chat's decisions — what is true NOW. They go with every message, newest "
-        "first, and win over anything older in the chat. add: a decision the user made "
-        "or agreed (one line: 'no zips — tests go through the repos'). replace: a new "
-        "decision that replaces an old one (replaces=<id>); the old one stays, marked "
-        "replaced, and decisions that depend on it are flagged to check. Use depends_on "
-        "when a decision only holds because of another. drop: it no longer applies. "
-        "list: all, with the replaced ones."),
+        "Read-only: facts about the person from their OTHER chats, kept by Aura "
+        "automatically (you never add to it). Use it ONLY when this chat has nothing "
+        "about what you need, or when they ask what you know about them. Anything said "
+        "in this chat is newer and wins over it."),
     "parameters": {"type": "object", "properties": {
-        "action": {"type": "string", "enum": ["list", "add", "replace", "drop"]},
-        "text": {"type": "string"},
-        "replaces": {"type": "string", "description": "id of the decision it replaces (d3)"},
-        "id": {"type": "string", "description": "for drop"},
-        "depends_on": {"type": "array", "items": {"type": "string"}}},
-        "required": ["action"]}}}
+        "action": {"type": "string", "enum": ["list"]}},
+        "required": []}}}
 
 SCHEMAS["notebook_edit"] = {"type": "function", "function": {
     "name": "notebook_edit",

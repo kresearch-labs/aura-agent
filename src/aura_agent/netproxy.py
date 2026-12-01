@@ -33,6 +33,14 @@ def _private(ip: str) -> bool:
     return any(a in n for n in _DENIED_NETS)
 
 
+# The registries floor — what installs need, guaranteed through the box's proxy
+# even on locked-down scopes
+REGISTRY_HOSTS = frozenset({
+    "pypi.org", "files.pythonhosted.org", "registry.npmjs.org",
+    "crates.io", "static.crates.io",
+})
+
+
 class ScopeProxy:
     """One per process. allowed(host) -> bool decides; refused hosts are
     collected per command (take_refused)."""

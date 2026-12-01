@@ -182,10 +182,99 @@ def divider(width: int | None = None) -> str:
     return paint(_g("card_h") * width, C.get("rule", 247))
 
 
+def ctx_role(pct_used: int, fire_pct: float | None = None) -> str:
+    """The color tier for a context meter, keyed to the point where the chat
+    actually rolls/compacts (the gauge must measure against the thing that
+    fires, not a fixed half of the window). green < 60% of the way
+    to the fire line; amber 60–100%; red at/after. Without a known fire point:
+    the legacy 60/85 tiers of the window.
+    """
+    if fire_pct and fire_pct > 0:
+        r = pct_used / fire_pct
+        return "ok" if r < 0.6 else "warn" if r < 1.0 else "err"
+    return "ok" if pct_used < 60 else "warn" if pct_used < 85 else "err"
+
+
+def context_breakdown(gov, messages: list, schema_tools_sent: int = 0,
+                      schema_tools_all: int = 0) -> dict:
+    """The anatomy of the next call, block by block — /context's numbers.
+    Derived from the same objects that assemble the call, so the rows sum
+    to the governor's own total (no orphan tokens, CC #45719's lesson)."""
+    system = [m for m in messages if m.get("role") == "system"]
+    talk = [m for m in messages if m.get("role") != "system"]
+    schema_chars = int(getattr(gov, "schema_chars", 0) or 0)
+
+    def est(g, m):
+        # est_tokens_msg counts tokens already — convert back to chars so
+        # every block passes through the same chars→tokens gate below.
+        return int(g.est_tokens_msg(m) * g._cpt())
+
+    sys_chars = sum(est(gov, m) for m in system)
+    hist_chars = sum(est(gov, m) for m in talk)
+    cpt = gov._cpt()
+
+    def blk(name, chars, note=""):
+        tok = int(chars / cpt)
+        return {"block": name, "tokens": tok,
+                "pct": round(100 * tok / gov.ctx, 1) if gov.ctx else 0,
+                "note": note}
+
+    fire = gov.fire_pct()
+    used = gov.count(messages)
+    rows = [
+        blk("system prompt", sys_chars),
+        blk("tool schemas", schema_chars,
+            f"{schema_tools_sent} of {schema_tools_all} tools sent"
+            if schema_tools_all else ""),
+        blk("conversation history", hist_chars),
+    ]
+    free_at = max(0, gov.ctx - used - int(getattr(gov, "reply_reserve", 0)))
+    out = {
+        "used": used, "window": gov.ctx,
+        "pct": round(100 * used / gov.ctx, 1) if gov.ctx else 0,
+        "fire_pct": fire,
+        "fire_tokens": int(gov.ctx * fire / 100) if fire else None,
+        "reply_reserve": int(getattr(gov, "reply_reserve", 0) or 0),
+        "free": free_at, "rows": rows,
+    }
+    return out
+
+
+def render_context_breakdown(b: dict) -> list:
+    """Plain lines for the chat — every row actionable, history included, the fire
+    line drawn (CC's law).
+    """
+    def kt(n: int) -> str:
+        return f"{n:,}"
+
+    out = [f"context: {kt(b['used'])} / {kt(b['window'])} tok "
+           f"({b['pct']}% of the window)"]
+    for r in b["rows"]:
+        if not r["tokens"]:
+            continue
+        out.append(f"  {r['block']:<22}{kt(r['tokens']):>10} tok  {r['pct']:>5}%"
+                   + (f"  ({r['note']})" if r["note"] else ""))
+    if b["fire_tokens"]:
+        room = b["fire_tokens"] - b["used"]
+        if room > 0:
+            out.append(f"  ├ Aura summarizes older messages at "
+                       f"{kt(b['fire_tokens'])} tok — about {kt(room)} tok of "
+                       "workroom left")
+        else:
+            out.append("  ├ at/past the summarize line — older messages "
+                       "leave the view next call")
+    if b["reply_reserve"]:
+        out.append(f"  ├ reply reserve: {kt(b['reply_reserve'])} tok "
+                   "(kept for the model's answer)")
+    out.append(f"  └ free after all that: about {kt(max(0, b['free']))} tok")
+    return out
+
+
 def status_bar(model: str = "", ctx_pct: int | None = None,
                elapsed: str = "", proven: int | None = None,
                target: str = "", tokens: str = "",
-               ctx_total: int = 0, ctx_used: int | None = None) -> str:
+               ctx_total: int = 0, ctx_used: int | None = None,
+               fire_pct: float | None = None) -> str:
     """Bracket-segmented operator strip, no leading glyph: [model | ctx 3k/131k
     tok · NN% ▰▰▱▱ | elapsed | tokens] Absolute numbers are the law. ctx_used
     is the real measured count — shown verbatim; the percentage is derived from
@@ -200,8 +289,7 @@ def status_bar(model: str = "", ctx_pct: int | None = None,
             ctx_pct = int(100 * (ctx_used or 0) / ctx_total)
         ctx_pct = ctx_pct or 0
         fill = max(0, min(bar_w, bar_w * ctx_pct // 100))
-        col = C.get("ok", 120) if ctx_pct < 60 else \
-            C.get("warn", 215) if ctx_pct < 85 else C.get("err", 210)
+        col = C.get(ctx_role(ctx_pct, fire_pct), 120)
         # ▰▱ meter
         bar = paint("▰" * fill + "▱" * (bar_w - fill), col)
         if ctx_total:

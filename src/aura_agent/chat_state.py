@@ -1,0 +1,148 @@
+"""Bringing a resumed chat back as it was.
+
+Three kinds of chat-lived state, three treatments: - preferences (mode, assist
+level, folders the OPERATOR added, remembered nos) restore silently; -
+permissions the model EARNED mid-chat (a file, a folder, a site, the
+outside-box) come back only after one confirm — a grant never outlives the chat
+un-confirmed, and a "no" always stays remembered; - with nobody at the keyboard
+nothing is armed; the stored state is left untouched, so an interactive resume
+can still ask.
+"""
+from pathlib import Path
+import time
+
+
+def _allow_ttl():
+    """The knob (chat.allow_ttl_days); 0 = never expires."""
+    try:
+        from .options import get as _get
+        v = _get("chat.allow_ttl_days")
+        return float(v) if v is not None else 7.0
+    except Exception:                                      # noqa: BLE001
+        return 7.0
+
+
+GRANT_KEYS = ("outside_box_ok", "granted_files", "granted_dirs",
+              "granted_sites")
+
+
+def apply_chat_state(m, cs: dict, confirm=None, ttl_days=None) -> dict:
+    """Apply the chat's recorded state to a live mediator.
+
+    confirm: None (nobody here) or callable(heads: list[str]) -> bool.
+    ttl_days: None = read the chat.allow_ttl_days knob; 0 disables expiry.
+    Returns {"notes": [...], "clear": {...}|None} — `clear` is the patch
+    to record back into the chat when the carry-over was declined, so the
+    next resume doesn't ask about dropped grants again.
+    """
+    out: dict = {"notes": [], "clear": None}
+    cs = dict(cs or {})
+    if not cs:
+        return out
+
+    # ---- allowances expire (chat.allow_ttl_days) ------------------------
+    # Grants ("always (this chat)") are aged from the record's stamp;
+    # past the TTL they drop once — with a note — and the drop is
+    # recorded (out["clear"]), so it happens once, not per boot. A "no"
+    # is not an allowance: it binds until the chat dies.
+    ttl = _allow_ttl() if ttl_days is None else float(ttl_days)
+    ts = cs.get("stated_ts")
+    if ttl and isinstance(ts, (int, float)) and ts > 0:
+        age_days = (time.time() - float(ts)) / 86400.0
+        if age_days > ttl:
+            dropped = {k: (False if k == "outside_box_ok" else [])
+                       for k in GRANT_KEYS if cs.get(k)}
+            if dropped:
+                day = time.strftime("%Y-%m-%d", time.localtime(float(ts)))
+                out["notes"].append(
+                    f"chat allowances from {day} expired — "
+                    "they'll ask again")
+                out["clear"] = dropped
+                cs = {k: v for k, v in cs.items() if k not in GRANT_KEYS}
+
+    # ---- preferences: silent ------------------------------------------
+    # The sandbox flips restore like preferences — the chat keeps its own box
+    # choice (never expired, never agent-set)
+    if isinstance(cs.get("sandbox_box"), bool):
+        m.sandbox_on = cs["sandbox_box"]
+    if isinstance(cs.get("sandbox_auto"), bool):
+        m.sandbox_auto = cs["sandbox_auto"]
+    previously = cs.get("cfg_ok") or []
+    if isinstance(previously, list):
+        try:
+            m._cfg_ok = {tuple(k) for k in previously}
+        except Exception:                                  # noqa: BLE001
+            m._cfg_ok = set()
+    silent = []
+    mode = cs.get("mode")
+    if mode and getattr(m, "mode", None) != mode:
+        m.mode = mode
+        silent.append(f"{mode} mode")
+    assist = cs.get("assist")
+    if assist and getattr(m, "assist", None) != assist:
+        m.assist = assist
+        silent.append(str(assist))
+    for d in cs.get("dirs_ok") or []:
+        try:
+            m.outside_ok.add(Path(d))
+            silent.append(str(d))
+        except Exception:                                  # noqa: BLE001
+            pass
+    for k in cs.get("declined") or []:
+        try:
+            m._declined.add(tuple(k))
+        except Exception:                                  # noqa: BLE001
+            pass
+    if silent:
+        out["notes"].append("back as it was: " + ", ".join(silent))
+
+    # ---- chat-earned grants: armed only after one confirm -------------
+    held: dict[str, tuple] = {}
+    if cs.get("outside_box_ok"):
+        held["commands may run on your computer (outside the box)"] = \
+            ("outside_box_ok", True)
+    for f in cs.get("granted_files") or []:
+        held[f"edits allowed to {f}"] = ("granted_files", f)
+    for d in cs.get("granted_dirs") or []:
+        held[f"the folder {d}"] = ("granted_dirs", d)
+    for s in cs.get("granted_sites") or []:
+        held[f"the site {s}"] = ("granted_sites", s)
+    if not held:
+        return out
+
+    if confirm is None:                    # Nobody here: park, don't erase
+        out["notes"].append("this chat's permissions are parked, they ask "
+                            "again fresh (nobody here to carry them over)")
+        return out
+
+    heads = sorted(held)
+    if not confirm(heads):
+        clear: dict = {}
+        for _head, (key, _val) in held.items():
+            clear[key] = False if key == "outside_box_ok" else []
+        if hasattr(m, "_cs"):
+            m._cs.update(clear)
+        out["notes"].append("not carried over — they will ask again fresh")
+        out["clear"] = clear
+        return out
+
+    if cs.get("outside_box_ok"):
+        m.outside_box_ok = True
+    for f in cs.get("granted_files") or []:
+        try:
+            m.outside_exact.add(Path(f).resolve())
+        except Exception:                                  # noqa: BLE001
+            pass
+    for d in cs.get("granted_dirs") or []:
+        try:
+            m.outside_ok.add(Path(d).resolve())
+        except Exception:                                  # noqa: BLE001
+            pass
+    for s in cs.get("granted_sites") or []:
+        if not hasattr(m, "scope_ok"):
+            m.scope_ok = set()
+        m.scope_ok.add(s)
+    if hasattr(m, "_cs"):
+        m._cs = dict(cs)       # Future grants accumulate on top of these
+    out["notes"].append("carried over: " + "; ".join(heads))
+    return out

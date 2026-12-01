@@ -78,11 +78,13 @@ def _one(ctx, name: str) -> None:
     chat = _chat(ctx)
     on = P.chosen(chat).get(name)
     opts = []
-    if on:
+    if name == P.PERSONAL:
+        pass                                  # Always on: nothing to switch or discard
+    elif on:
         opts.append(("switch off for this chat", "stop", "it stays in this chat, unused", False))
     else:
         opts.append(("use in this chat", "use", "turns it on for this chat", False))
-    if on is not None:
+    if on is not None and name != P.PERSONAL:
         opts.append(("discard from this chat", "discard", "takes it out of this chat; files stay", False))
     opts.append(("what it learned", "learned", "the newest things it learned while working", False))
     opts.append(("review all lessons", "review", "a page in your browser: tick, say what you want", False))
@@ -114,7 +116,7 @@ def _picker(ctx) -> Result:
         state = P.chosen(chat)
         on = P.enabled()
         opts = [(("● " if on else "○ ") + "Persona", "toggle",
-                 "on: your pblocks judge and learn · off: plain Aura", False),
+                 "on: your pblocks judge and learn · off: plain Aura (your personal one stays on)", False),
                 ("+ add a pblock", "add", "a store file, a folder or a .zip", False),
                 ("+ train new pblocks", "train", "Aura plans them with you", False)]
         for name in P.all_pblocks():
@@ -191,6 +193,9 @@ def _persona(ctx, parts, line):
     elif sub == "use" and rest:
         P.switch(chat, rest, True)
         ui.success(f"{rest} is on for this chat")
+    elif sub in ("stop", "discard") and rest == P.PERSONAL:
+        ui.info("the personal pblock is always on — it learns how you like to work; "
+                "/persona learned shows what it knows, /persona forget <id> drops one")
     elif sub == "stop" and rest:
         P.switch(chat, rest, False)
         ui.info(f"{rest} is off for this chat")
@@ -199,7 +204,7 @@ def _persona(ctx, parts, line):
         ui.info(f"{rest} is out of this chat (its files stay)")
     elif sub == "delete" and rest:
         if rest == P.PERSONAL:
-            ui.warn("the personal pblock can be switched off, not deleted")
+            ui.warn("the personal pblock is always on and can't be deleted")
         elif _confirm(ctx, f"delete {rest}'s files? this can't be undone"):
             gone = P.delete(rest)
             P.discard(chat, rest)
