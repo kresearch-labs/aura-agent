@@ -30,10 +30,9 @@ INSTRUCTIONS = (
     "from before\") or plainly continues. A new, separate request needs none.\n"
     "3. What is it about? 4-10 plain search words: the topics, people, places "
     "and things it is about, plus the plain words a note about them would use "
-    "instead (\"where am I based?\" -> home, city, location, address).\n"
+    "instead.\n"
     "4. Does a good answer depend on what the user said before — facts about them "
-    "(home, work, people, health, what they own or use, plans, choices) or something "
-    "earlier in this chat? yes or no.\n"
+    "or something earlier in this chat? yes or no.\n"
     "Reply with exactly one line: <kind>task|question|chat</kind>"
     "<related>NUMBERS or NONE</related><about>word, word, ...</about>"
     "<memory>yes|no</memory>. Nothing else.")

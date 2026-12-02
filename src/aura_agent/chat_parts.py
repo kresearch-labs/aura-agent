@@ -506,8 +506,7 @@ def _hidden_words(chat_path: Path) -> list[str]:
 
 def hide_pattern(words: list[str]):
     """One regex for everything the person asked to forget, or None. A word
-    is matched whole; a phrase also with a few small words in between
-    ("game night with neighbors" hides "game night with my neighbors")."""
+    is matched whole; a phrase also with a few small words in between."""
     alts = []
     for w in sorted(set(words), key=len, reverse=True):
         every = re.findall(r"[\w'\-]+", w)
@@ -824,18 +823,13 @@ FACTS_INSTRUCTIONS = (
     "situation: skip topics they merely asked about or researched, general knowledge, "
     "and what the assistant said.\n"
     "Above all catch CHANGES — also the ones the user never names. A later message often "
-    "makes a listed entry false without mentioning it: moving house (neighbours, commute), "
-    "a new job or shift (schedule, routines), a reinstall or wipe (files kept only "
-    "locally), a new belief, diet or health condition, a new partner or a breakup. "
+    "makes a listed entry false without mentioning it. "
     "For each new message, go through the list and ask: is this entry still true after "
-    "what the user just said? If not, REPLACE it with what is true now, plainly (\"works "
-    "from home since the new job — no longer takes the morning train\", \"the weekly call "
-    "is now at 6 p.m. local time, after the move\"). Never leave the old value listed as "
+    "what the user just said? If not, REPLACE it with what is true now, plainly. Never leave the old value listed as "
     "current next to its replacement.\n"
     "The user's own rules (\"if X changes, Y will be Z\") are decisions: keep the rule. "
     "When a later message shows X happened, REPLACE the entry for Y with Z as the "
-    "current value and say why (\"eating out: none for now — the user's rule once the "
-    "rent went up\"). A rule is never outdated because its own condition "
+    "current value and say why. A rule is never outdated because its own condition "
     "happened.\n"
     "\"affects\": only an entry about the SAME thing that the change may have made untrue "
     "when you cannot tell its new value. Not entries about other topics that merely "
@@ -843,14 +837,14 @@ FACTS_INSTRUCTIONS = (
     "Forgetting: EVERY message that asks to forget, delete, remove or stop keeping "
     "something gets a \"forget\" change — also when no current entry holds it (the chat "
     "itself still does). Give the id of the entry if one is listed, and a short topic that "
-    "does NOT contain the value (\"the user's former employer\", not the company name). "
+    "does NOT contain the value. "
     "If that forget request explicitly includes a specific value, also return it in "
     "\"hide\": [\"its exact spelling in that user message\"]. Use only the specific value, "
     "not a topic label or words you imagined; without a specific value, use []. "
     "This private hide list masks the value in later chat views. Never write the forgotten "
     "value into another entry, its text, or its topic.\n"
     "Keep the list short and lasting — about 40 entries at most: drop entries that were "
-    "only passing (a trip that is over, a one-time purchase) or too small to matter. "
+    "only passing or too small to matter. "
     "Each entry is one short plain line that stands on its own, with the specific names "
     "and numbers.")
 FACTS_JSON = ('Answer with JSON only: {"changes": ['

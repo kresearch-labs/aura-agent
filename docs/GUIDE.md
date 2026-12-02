@@ -154,11 +154,12 @@ stop it with Esc, and shows approvals as cards with the change previewed.
   facts in your own words, each as true now, no longer true, or unclear,
   with the date you said it. It is written when a chat file is put away
   (`memory.facts`), never from Aura's own guesses. `/memory` shows it.
-- **Answers that depend on memory are checked before you see them**:
-  one more short call reads the answer next to your own recent words —
-  newest wins, nothing you asked to forget — and a corrected answer
-  replaces the first one. While it runs you see "checking the answer
-  against what you said…".
+- **Every answer is checked before you see it** (in a chat with earlier
+  messages): one more call reads the answer against the same chat it was
+  written from and your own recent words — newest wins, no false premise,
+  nothing you asked to forget. It changes the answer only when the chat
+  proves it wrong. While it runs you see "checking the answer against what
+  you said…". The same on every model.
 - **Forget**: say "forget …" in any chat, or `/memory forget <words>`.
   Aura stops seeing and using it from then on, in every chat; only the
   topic is kept, so it isn't learned again. Your chat files keep the
@@ -167,10 +168,8 @@ stop it with Esc, and shows approvals as cards with the change previewed.
   your personal Persona, one habit at a time; each new habit is shown
   with an undo (`/persona forget <id>`).
 - Options: `memory.parts`, `memory.part_tokens`, `memory.facts`,
-  `memory.auto_recall`, `memory.label_found` (off by default; on: a small
-  extra call marks each found message as still true, changed, ended or
-  unclear) and `memory.files` (the older MEMORY.md / USER.md notes, off by
-  default).
+  `memory.auto_recall` and `memory.files` (the older MEMORY.md / USER.md
+  notes, off by default).
 
 ## What's on disk
 

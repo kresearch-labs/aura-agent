@@ -196,7 +196,7 @@ The run waits, and what runs is checked to be exactly what you approved.
 
 - `/approvals` lists saved permissions, offers ones you keep saying yes to, and removes them. **Irreversible actions can never be pre-approved by a saved permission.**
 - The agent can propose adding or removing one of your standing rules (`constraints.md`), but that **always** asks you — at every level, never pre-approvable — and a "no" isn't asked again that session.
-- **Memory** keeps lasting facts from your own words in one list shared by your chats (`/memory` shows it); answers that depend on it are checked against what you said before you see them; say "forget …" or `/memory forget <words>` and Aura stops using it everywhere.
+- **Memory** keeps lasting facts from your own words in one list shared by your chats (`/memory` shows it); every answer is checked against what you said before you see it, and changed only when the chat proves it wrong; say "forget …" or `/memory forget <words>` and Aura stops using it everywhere.
 - Saving a **skill** always asks.
 - Runs with nobody to ask (scheduled, piped) refuse instead of waiting.
 - When the same kind of question has been answered three times in one session, Aura nudges the model to propose saving the permission instead of asking again next session — you still say yes or no.

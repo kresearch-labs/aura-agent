@@ -81,7 +81,8 @@ def record(op: str, subject: str, value: str, *, ts: float, chat: str, seq: int,
            said: str = "", dim: str = "thing", many: bool = False,
            until: str = "") -> dict | None:
     """One change from the index call — the MODEL's word decides, code never
-    guesses: add (also true now — nothing becomes OLD), change, close, unclear
+    guesses (a guess once marked a second, separate thing as replacing the
+    first): add (also true now — nothing becomes OLD), change, close, unclear
     (the current value can't be told any more). The stamp (ts, chat, seq) is
     the saved message's.
     """

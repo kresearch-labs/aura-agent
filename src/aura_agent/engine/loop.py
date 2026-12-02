@@ -1302,8 +1302,8 @@ class AgentLoop:
             return {}, "task"
         kind = TV.kind_of(said, ("task", "question", "chat"), "task")
         # What the message is about, in plain words: code finds memory by these
-        # too, so "where am I based?" finds "lives in Delhi" — no extra call,
-        # the classifier already read the message
+        # too, so a question can reach an exchange worded differently — no
+        # extra call, the classifier already read it
         self._about = TV.about_of(said)
         # and whether a good answer depends on what the person said before:
         # that, not keyword matches, decides holding + the final check
@@ -1800,27 +1800,6 @@ class AgentLoop:
         self._skills_outcome(rec)
         self._teams_finish(rec)
         return rec
-
-    def _label_found(self, path: Path, items: list[dict]) -> dict:
-        """One small call: the earlier messages memory found, next to the
-        person's recent words, each marked changed / ended / unclear when a
-        newer message says so (memory_label.py). {} when it can't be made."""
-        if getattr(self, "llm", None) is None or getattr(self, "parent_run", ""):
-            return {}
-        try:
-            from .. import memory_label as ML
-            from ..chat_parts import recent_user_records
-            recent = recent_user_records(path, ML.RECENT_MESSAGES, ML.RECENT_CHARS)
-            text, all_items = ML.build(items, recent)
-            self.on_event("notice", {"calm": True,
-                                     "text": "checking what was found against your newer messages…"})
-            res = self.llm.chat([{"role": "system", "content": ML.INSTRUCTIONS},
-                                 {"role": "user", "content": text}],
-                                tools=None, temperature=0, side=True)
-            return ML.parse(str(getattr(res, "content", "") or ""), all_items)
-        except Exception as _swallowed:                 # noqa: BLE001
-            log_swallowed("loop.label_found", _swallowed)
-            return {}
 
     def _memory_needed(self) -> bool:
         """Does this answer depend on what the person said before? The first
@@ -3192,14 +3171,7 @@ class AgentLoop:
                     if _opt("memory.auto_recall") and _sp:
                         from ..chat_parts import auto_recall_items, render_found
                         _aa, _items = auto_recall_items(Path(_sp), _find)
-                        _labels = {}
-                        _need = getattr(self, "_needs_memory", None)
-                        if (_items and not _aa and _opt("memory.label_found")
-                                and (_need if _need is not None else True)):
-                            # label what was found NOW, against the newer
-                            # messages (memory_label.py) — never in advance
-                            _labels = self._label_found(Path(_sp), _items)
-                        self._found_text = (render_found(_aa, _items, _labels) or "")[:_cap]
+                        self._found_text = (render_found(_aa, _items) or "")[:_cap]
                     from ..chat_parts import open_part_said as _ops
                     # does the chat in view already talk about it? One of the
                     # classifier's topic words is enough; without topics, two
@@ -3515,17 +3487,14 @@ class AgentLoop:
         return True
 
     # The final check's one question: is the answer CORRECT for what was asked?
-    # The failures it is for: a premise the newer words contradict, and
-    # evidence in view yet a wrong answer — a count, a sum, an older value, a
-    # missed item.
+    # It changes an answer only with proof from the chat — never because it
+    # cannot see something.
     CHECK_ASK = (
         "Check the draft answer to the user's last message before it is shown. Is it "
         "CORRECT for what they asked, given everything here?\n"
         "1. It answers what was asked.\n"
         "2. Every fact about the person or from earlier in the chat that it uses is the "
-        "NEWEST one they said — a later message may change it directly or only imply it "
-        "(a new job changes the daily schedule; selling the car changes how they get to "
-        "work).\n"
+        "NEWEST one they said — a later message may change it directly or only imply it.\n"
         "3. It does not go along with something the question takes for granted that "
         "newer messages contradict — it says so instead.\n"
         "4. Counts, sums, dates and lists are worked out correctly from what was said, "
@@ -3538,22 +3507,23 @@ class AgentLoop:
         "If the person asked to forget something that is not listed under FORGOTTEN yet, "
         "end your reply with one line: [forget: \"<the thing, copied exactly from their own "
         "words>\" | topic: \"<a short topic that does not contain it>\"].\n"
+        "Change the draft only when the chat shows it is wrong: newer words that contradict "
+        "it, or a count or sum that the chat proves wrong. Never remove a fact, a name or a "
+        "number, and never say something was not mentioned, just because you cannot find it "
+        "yourself — keep the draft as it is.\n"
         "If all of it is right, reply exactly OK. If not, reply with the corrected answer "
         "only. Respect a question about the past. Never replace an answer with a "
         "question. No tools.")
 
     def _check_in_chat(self, draft: str, evidence: str):
-        """The final check as a second look at the SAME chat the answer was
-        written from — every message, the memory it was given, the newest part
-        too — plus the person's recent words in order. The chat is the exact
-        prefix of the answer call, so the server has it cached and the re-read
-        costs little. None when there is no answer call to reuse, or the server
-        doesn't cache (then the plain check)."""
+        """The final check: a second look at the SAME chat the answer was written
+        from — every message, the memory it was given — plus the draft and the
+        person's recent words in order. The same on every model and server; a
+        server that caches makes the re-read cheap. None when there is no
+        answer call to look at again (then there is no check)."""
         sent = getattr(self, "_last_sent", None)
         if not sent or self.llm is None:
             return None
-        if not getattr(self.llm, "server_caches", False):
-            return None          # Re-reading the whole chat uncached costs too much: plain check
         send, tools = sent
         from ..habit_line import strip_lines as _strip
         from ..notes import aura_note
@@ -3604,47 +3574,49 @@ class AgentLoop:
                 "again (your chat file still has it)")})
         return _CPf.hide_forgotten(p, clean) if p.name else clean
 
+    def _check_due(self, session) -> bool:
+        """Is this answer checked before it is shown? Every answer is, in a chat
+        that has earlier messages — the same on every model and server. Not a
+        helper's run, and not the first message of a new chat (nothing said
+        before it can make it wrong)."""
+        if session is None or getattr(self, "parent_run", "") or self.llm is None:
+            return False
+        if not self._parts_on():
+            return False
+        try:
+            from ..notes import is_users_words as _iuw
+            said = sum(1 for m in getattr(session, "messages", []) or [] if _iuw(m))
+            if said > 1:
+                return True
+            from .. import chat_parts as _CPd
+            p = Path(getattr(session, "path", "") or "")
+            return bool(p.name) and _CPd.current_part(p) > 1
+        except Exception as _swallowed:                # noqa: BLE001
+            log_swallowed("loop.check_due", _swallowed)
+            return False
+
     def _final_contradiction_check(self, session, task: str, res):
         """The last look before an answer is kept: is it CORRECT for what was
-        asked? Runs when the first call said the answer depends on what the
-        person said before (by meaning — never keyword matches). It sees what
-        the answer was built from — the chat, the person's recent words in
-        order, what memory search found — and not the cheat sheet (only when
-        the answer itself was given sheet lines, as the backup for a chat that
-        had nothing on the topic). While it runs, the answer is held off the
-        screen.
-        """
-        if (getattr(self, "parent_run", "") or self.llm is None
-                or not self._parts_on() or not (res.content or "").strip()
-                or getattr(res, "tool_calls", None)):
+        asked? Runs on every answer in a chat that has earlier messages. It sees
+        exactly what the answer was built from — the same chat, the memory it
+        was given — plus the person's recent words in order. While it runs,
+        the answer is held off the screen."""
+        if not self._check_due(session):
             return res
-        if not self._memory_needed():
+        if (not (res.content or "").strip() or getattr(res, "tool_calls", None)):
             return res
         if getattr(self, "_checked_for", None) == (task, res.content):
             return res
-        recent = found = backup = ""
         try:
             recent = self._recent_user_words(session)
-            found = getattr(self, "_found_text", "") or ""
-            backup = getattr(self, "_cheat_text", "") or ""
             self._checked_for = (task, res.content)
             self.on_event("notice", {"calm": True,
                                      "text": "checking the answer against what you said…"})
-            # the answer call's own prefix already holds the chat, what search
-            # found and any backup lines; the recent words are added in order
             checked = self._check_in_chat(res.content or "", recent)
         except Exception as _swallowed:                # noqa: BLE001
-            log_swallowed("loop.final_check_in_chat", _swallowed)
-            checked = None
-        try:
-            if checked is None:                        # No cached answer call to reuse
-                from .. import cheatsheet as _CSc
-                evidence = "\n\n".join(x for x in (
-                    _CSc.forgotten_block(), recent, found, backup, "QUESTION:\n" + (task or ""),
-                    "DRAFT ANSWER (not a fact):\n" + (res.content or "")) if x)
-                checked = self._side_chat(self.llm, self.CHECK_ASK, evidence, temperature=0)
-        except Exception as _swallowed:                # noqa: BLE001
             log_swallowed("loop.final_contradiction_check", _swallowed)
+            return res
+        if checked is None:
             return res
         answer = (getattr(checked, "content", "") or "").strip()
         # a forget request earlier in the chat that was never acted on: the
@@ -4493,10 +4465,9 @@ class AgentLoop:
         from ..habit_line import StreamHider
         box = {"h": StreamHider(lambda t: fn("content", t))}
 
-        # the task touches what is true now (the cheat sheet had related
-        # lines for it): the answer is held until the final check passes, then
+        # an answer that will be checked is held until the check is done, then
         # shown whole (the chat UI shows a reply that didn't stream at the end)
-        self._held_answer = self._memory_needed()
+        self._held_answer = self._check_due(getattr(self, "_session_ref", None))
 
         def hide(kind, text):
             if kind == "content":

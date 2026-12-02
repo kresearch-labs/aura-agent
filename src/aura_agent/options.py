@@ -568,14 +568,6 @@ def _options() -> list[Option]:
                       "found by code, about 1k tokens",
                       "bool", True, getter=g, setter=s,
                       words=("memory", "recall", "earlier", "long chat", "remember")))
-    g, s = _plain("memory.label_found")
-    out.append(Option("memory.label_found", "Memory", "label what was found",
-                      "when an answer depends on what you said before, one small model call "
-                      "reads the earlier messages memory found next to your recent ones and "
-                      "marks each as still true, changed, ended or unclear — before the "
-                      "answer is written. Off: the found messages are shown with dates only",
-                      "bool", False, getter=g, setter=s, env="AURA_MEMORY_LABEL",
-                      words=("memory", "label", "outdated", "changed", "long chat")))
     g, s = _plain("background.wake")
     out.append(Option("background.wake", "Background", "wake up for background news",
                       "when Aura is idle and a background program it started ends, asks a "
