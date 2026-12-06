@@ -31,11 +31,8 @@ INSTRUCTIONS = (
     "3. What is it about? 4-10 plain search words: the topics, people, places "
     "and things it is about, plus the plain words a note about them would use "
     "instead.\n"
-    "4. Does a good answer depend on what the user said before — facts about them "
-    "or something earlier in this chat? yes or no.\n"
     "Reply with exactly one line: <kind>task|question|chat</kind>"
-    "<related>NUMBERS or NONE</related><about>word, word, ...</about>"
-    "<memory>yes|no</memory>. Nothing else.")
+    "<related>NUMBERS or NONE</related><about>word, word, ...</about>. Nothing else.")
 
 # A message typed while a task is running
 STEER_INSTRUCTIONS = (
@@ -143,10 +140,8 @@ def question(earlier: list[dict], new: str) -> str:
     lines += ["</earlier_tasks>",
               f"<new_message>{_data(new, 1500)}</new_message>",
               "What does <new_message> want, and which earlier tasks does it "
-              "refer to or need, what is it about, and does answering it depend on what "
-              "the user said before? Reply <kind>task|question|chat</kind>"
-              "<related>NUMBERS or NONE</related><about>word, word, ...</about>"
-              "<memory>yes|no</memory>."]
+              "refer to or need, and what is it about? Reply <kind>task|question|chat</kind>"
+              "<related>NUMBERS or NONE</related><about>word, word, ...</about>."]
     return "\n".join(lines)
 
 
@@ -160,14 +155,6 @@ def about_of(reply: str) -> list[str]:
         return []
     words = [" ".join(w.split()) for w in re.split(r"[,;\n]", m.group(1))]
     return [w for w in words if 1 < len(w) <= 40][:12]
-
-
-def memory_of(reply: str) -> bool | None:
-    """<memory>yes|no</memory>: does a good answer depend on what the user said
-    before? None when the reply doesn't say."""
-    r = re.sub(r"<think>.*?</think>", "", reply or "", flags=re.S)
-    m = re.search(r"<memory>\s*(yes|no)\s*</memory>", r, re.I)
-    return None if not m else m.group(1).lower() == "yes"
 
 
 def parse(reply: str, n: int) -> set[int] | None:

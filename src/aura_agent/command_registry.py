@@ -187,7 +187,7 @@ COMMANDS: list[CommandSpec] = [
                 "usage: /connect [part] [permanent]", group="model"),
     CommandSpec("/context", "context meter: what fills the token window",
                 "usage: /context", group="model"),
-    CommandSpec("/compact", "compress history now to free context room",
+    CommandSpec("/compact", "free context room now: older messages leave the view (kept in the chat files)",
                 "usage: /compact [focus]", group="model"),
     CommandSpec("/prune", "trim old outputs not in use now (free; each can be reopened)",
                 "usage: /prune", group="model"),

@@ -1,35 +1,22 @@
-"""chat_parts.py — a long chat as a chain of parts, indexed as it is written.
+"""chat_parts.py — a long chat as a chain of chat files, indexed as it is written.
 
-A chat never gets re-squashed into summaries of summaries (that is how long
-chats get poisoned: old, half-true lines pile up and look current). Instead:
+A chat is never squashed into summaries. Instead:
 
-  - the chat's file is the CURRENT part. When it holds about PART_TOKENS of
+  - the chat's file is the CURRENT part. When it holds about PART_TOKENS of new
     chat, at the end of a finished exchange, it is moved into the chat's parts
-    folder (<chat>.parts/part-0001.jsonl, …) unchanged, and a fresh current
-    part starts with the chat's own records, a short code-made "where we are"
-    note and the last exchange word for word. The model works only from the
-    current part; older parts are opened only when something is needed.
-  - every exchange gets ONE index line, written by code as it happens (no
-    model call): when, what was asked, what was done (tools, files), errors,
-    a decision mark, and where it is (part + seq). Short and specific: file
-    names, error names and commands are what find the right spot.
-  - every finished part gets ONE master line (dates, topics, decisions).
-  - a small DECISIONS list per chat holds what is true now: a new decision
-    REPLACES an old one (the old one stays, marked "replaced on <date> by"),
-    and decisions that depended on a replaced one are flagged to check. It
-    goes with every model call; each entry points to where it was said.
-  - recall: master index → one part's index → the exact spot in the files.
-
-Sizes and shapes, from the long-context and chat-memory research the design
-was checked against: parts of ~24k tokens split by size at a finished
-exchange — few coarse parts beat many topic-split ones, because every extra
-bookmark makes the right one harder to pick; the always-visible part of the
-index is KEYWORD-ONLY bookmarks (a bookmark with text in it makes the model
-think it already knows and stop looking — it then guesses); keywords are the
-SPECIFIC ones (file and error names, numbers, dates, proper names), which
-decide whether the right part is found; and "don't guess — recall first".
-Outdated facts are what that work leaves open: the decisions list (newest
-wins, replaced ones marked, dependents flagged) covers it.
+    folder (<chat>.parts/part-0001.jsonl, …) unchanged, and a new part starts;
+    what the model still sees is not copied, only pointed at.
+  - every exchange gets ONE index line, written by code as it happens (when,
+    tools, files, errors, where it is); the index call (memory_index.py) later
+    adds what it was about and its subjects. Every closed part gets one master
+    line (dates, topics).
+  - before each answer, code searches the closed parts for the user's own words
+    that match the message (auto_recall_items) and quotes a few, dated; the
+    recall tool opens any exact spot, word for word.
+  - when the model's view is full, the oldest part leaves the view and a code-
+    made list of index lines says what left (dropped_list) — never a summary.
+  - what the user asked to forget is hidden in everything the model sees
+    (hide_pattern); the files keep it.
 """
 from __future__ import annotations
 
@@ -44,14 +31,8 @@ from pathlib import Path
 
 PART_TOKENS = 100_000         # A chat file holds about this much chat
 CHARS_PER_TOKEN = 4
-CARRY_TOKENS = 5_000          # The end of a closed part the next one starts with
-DECISIONS_MAX_CHARS = 8_000   # The list sent with every call (~2k tokens)
 RECALL_MAX_CHARS = 12_000     # What one recall of the exact spot gives back (~3k tokens)
 
-_DECISION = re.compile(
-    r"\b(from now on|never|always|don'?t|do not|stop (?:doing|making|using)|no more|"
-    r"we decided|decided|instead of|use .{1,30} instead|must not|must|keep it|"
-    r"switch to|change (?:it|that) to|from today)\b", re.I)
 _STOP = set("""a an the and or but if then to of in on at for with from by is are was were be
 been it its this that these those i you we they he she me my our your us them as so do does
 did not no yes can could would should will just also into out up down over than there here what
@@ -134,8 +115,8 @@ def dropped_list(chat_path: Path, keep_exchanges: int, max_lines: int = 60,
             "summarized] These exchanges are no longer in view; each line is a bookmark "
             "written as it happened. All of it is in this chat's files, word for word: "
             "recall query=words searches them, recall seq=N opens the exact spot. Do not "
-            "guess a detail you don't see — recall it. The decisions list shows what is "
-            "true now (newest wins).\n"
+            "guess a detail you don't see — recall it. When two things disagree, the "
+            "newer one is true now.\n"
             + older + "Left out, oldest first:\n"
             + "\n".join(r.get("line", "") for r in rows[-max_lines:]))
 
@@ -380,28 +361,6 @@ def roll(chat_path: Path) -> dict:
     m = _master_line(p, n, recs)
     _append(d / "master.jsonl", m)
     return {"part": n, "file": dest, "master": m}
-
-
-def carry_records(chat_path: Path, budget: int = CARRY_TOKENS) -> list[dict]:
-    """The end of the part that is about to close, word for word, to start the
-    next one with: the user's messages and Aura's answers (no tool traffic),
-    newest back to about `budget` tokens, always whole exchanges and at least
-    the last one — so a new part never starts with the model knowing nothing."""
-    from .notes import is_users_words
-    recs = [r for r in _read_jsonl(Path(chat_path)) if not r.get("record")]
-    talk = [r for r in recs if is_users_words(r) or (
-        r.get("role") == "assistant" and not r.get("tool_calls") and _text(r).strip())]
-    out: list[dict] = []
-    used = 0
-    for r in reversed(talk):
-        cost = len(_text(r)) // CHARS_PER_TOKEN + 4
-        if out and used + cost > budget and is_users_words(out[0]):
-            break
-        out.insert(0, r)
-        used += cost
-    while out and not is_users_words(out[0]):
-        out.pop(0)                       # Start on the user's words
-    return out
 
 
 def start_note(chat_path: Path, finished_part: int) -> str:
@@ -681,346 +640,6 @@ def decisions_state(chat_path: Path) -> list[dict]:
     return list(items.values())
 
 
-def decide(chat_path: Path, args: dict, seq: int = 0) -> str:
-    action = str(args.get("action") or "list").lower()
-    items = decisions_state(chat_path)
-    if action not in ("add", "replace", "drop"):
-        raise ValueError("decisions: action is list, add, replace or drop")
-    known = {i["id"] for i in items}
-    if action == "drop":
-        did = str(args.get("id") or "")
-        if did not in known:
-            raise ValueError(f"no decision {did!r} — decisions(action='list') shows them")
-        _append(_decisions_file(chat_path), {"op": "drop", "id": did, "ts": round(time.time(), 3)})
-        return f"{did} dropped (kept in the record)"
-    text = " ".join(str(args.get("text") or "").split())
-    if not text:
-        raise ValueError("decisions: give text — the decision in one line")
-    deps = [d for d in (args.get("depends_on") or []) if d in known]
-    nid = f"d{len(items) + 1}"
-    ev = {"op": "add" if action == "add" else "replace", "id": nid, "text": text[:300],
-          "ts": round(float(args.get("_ts") or time.time()), 3), "seq": seq, "depends": deps}
-    if args.get("_kind"):
-        ev["kind"] = args["_kind"]       # "fact" / "forget": written by the fact pass
-    if args.get("_hide"):
-        ev["hide"] = list(args["_hide"])  # Names to hide in quotes (never shown)
-    if action == "replace":
-        old = str(args.get("replaces") or "")
-        if old not in known:
-            raise ValueError(f"replace needs replaces=<id> of the decision it replaces "
-                             f"(one of {', '.join(sorted(known)) or 'none yet'})")
-        ev["old"] = old
-    _append(_decisions_file(chat_path), ev)
-    after = decisions_state(chat_path)
-    flagged = [i["id"] for i in after if i["status"] == "active" and i["check"]]
-    return (f"done: {nid} is recorded and active" + (f"; {ev['old']} is now marked replaced"
-                                                     if action == "replace" else "")
-            + ". It goes with every message from now on — nothing more to save or prove "
-              "(no file, no finding needed)."
-            + (f" Check these — they depend on a replaced decision: {', '.join(flagged)}"
-               if flagged else ""))
-
-
-def decisions_block(chat_path: Path, all_: bool = False,
-                    max_chars: int | None = DECISIONS_MAX_CHARS) -> str:
-    """The list as the model sees it, newest first (max_chars=None: all of it)."""
-    items = decisions_state(chat_path)
-    if not items:
-        return ""
-    show = items if all_ else [i for i in items if i["status"] == "active"]
-    if not show:
-        return ""
-    # what the user asked to forget comes first: it overrides anything below
-    # and anything found later in the chat
-    show.sort(key=lambda i: (i.get("kind") != "forget", -float(i.get("ts") or 0)))
-    by_id = {i["id"]: i for i in items}
-    lines = []
-    for i in show:
-        when = time.strftime("%Y-%m-%d", time.localtime(float(i.get("ts") or 0)))
-        if i.get("kind") == "forget" and i["status"] == "active":
-            lines.append(f"- {i['id']} ({when}) FORGOTTEN: {i['text']}")
-            continue
-        text = i["text"]
-        if i.get("doubt") and i["status"] == "active":
-            # the warning comes first and the fact reads as the past: a model
-            # skims the end of a line, not its tail notes
-            why = "; ".join(_words(by_id[d]["text"], 12) for d in i["doubt"][:2])
-            text = f"MAY BE OUTDATED (since: {why}) — {text}"
-        s = (f"- {i['id']} ({when}{', #' + str(i['seq']) if i.get('seq') else ''}"
-             f"{', fact' if i.get('kind') == 'fact' else ''}): {text}")
-        if i.get("replaces"):
-            old = by_id.get(i["replaces"], {})
-            s += (f" [replaces {i['replaces']}: \"{_words(old.get('text', ''), 24)}\" — "
-                  "no longer true]" if old.get("text") else f" [replaces {i['replaces']}]")
-        if i["status"] != "active":
-            s += (f" — REPLACED by {i.get('replaced_by')}" if i.get("replaced_by")
-                  else " — dropped")
-        if i.get("check"):
-            s += f" ⚠ depends on {', '.join(i['check'])}, which was replaced — check it"
-        lines.append(s)
-    body = "\n".join(lines)
-    if max_chars and len(body) > max_chars:
-        body = body[:max_chars].rsplit("\n", 1)[0] + "\n- … older ones: decisions(action='list')"
-    upto = facts_through(chat_path)
-    age = (f" as of message #{upto['seq']} ({time.strftime('%Y-%m-%d', time.localtime(upto['ts']))})"
-           if upto.get("seq") else "")
-    return (f"[WHAT IS TRUE NOW in this chat{age} — facts and decisions about the user, "
-            "newest first. These are CURRENT: answer from them and state them plainly as "
-            "current. An entry that replaces another means the old one is no longer true — "
-            "even if the user's message or an older quote still says it. The user's own "
-            "'if … then …' rules are decisions they already made. Only an entry marked MAY BE "
-            "OUTDATED is unsure: check the chat (recall) for what is current. "
-            + ("Something said after that message wins over this list. " if age else "")
-            + "Never use or repeat what is marked FORGOTTEN, even if the chat still has it. "
-            + EXACT_COPY + "]\n" + body)
-
-
-# ------------------------------------------------------ facts cursor --
-def _facts_state_file(chat_path: Path) -> Path:
-    return parts_dir(chat_path) / "facts_state.json"
-
-
-def facts_through(chat_path: Path) -> dict:
-    """{seq, ts}: the last message the fact pass has read (0 = none yet)."""
-    try:
-        return json.loads(_facts_state_file(chat_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"seq": 0, "ts": 0}
-
-
-def set_facts_through(chat_path: Path, seq: int, ts: float) -> None:
-    f = _facts_state_file(chat_path)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"seq": int(seq), "ts": float(ts)}), encoding="utf-8")
-    os.replace(tmp, f)
-
-
-# A user message that says something changed: the list is brought up to date
-# now, not when the part closes (plain words for change, removal and forgetting)
-_CHANGE = re.compile(
-    r"\b(?:(?:i|we|i've|we've|i'm|we're|just|finally|have|has|had)\s+(?:\w+\s+)?"
-    r"(?:switched|moved|relocated|quit|replaced|cancel+ed|changed|stopped|left|dropped|"
-    r"swapped|migrated|upgraded|downgraded)|no longer|not any ?more|"
-    r"(?:please\s+)?forget|don'?t (?:remember|keep|mention|bring up)|"
-    r"(?:delete|remove|erase) (?:that|this|it|my|our|the)\b|"
-    r"diagnosed|new (?:job|role|team|home|apartment|house|place|address|doctor|car|phone|"
-    r"manager|position|school|partner)|from now on)\b", re.I)
-
-
-def says_change(text: str) -> bool:
-    return bool(_CHANGE.search(text or ""))
-
-
-# ----------------------------------------------------------------- facts --
-FACTS_INSTRUCTIONS = (
-    "You keep the 'what is true now' list of a long chat between a user and their "
-    "assistant. Read the user's messages that came after the list was last updated "
-    "(dated, with #seq) and the current list, and say what to change in the list.\n"
-    "Record lasting facts about the user and their work that a later answer could depend "
-    "on: where they live and work, people, things they own or use, tools and settings, "
-    "health, routines, schedules, plans, preferences, and decisions. Only the user's own "
-    "situation: skip topics they merely asked about or researched, general knowledge, "
-    "and what the assistant said.\n"
-    "Above all catch CHANGES — also the ones the user never names. A later message often "
-    "makes a listed entry false without mentioning it. "
-    "For each new message, go through the list and ask: is this entry still true after "
-    "what the user just said? If not, REPLACE it with what is true now, plainly. Never leave the old value listed as "
-    "current next to its replacement.\n"
-    "The user's own rules (\"if X changes, Y will be Z\") are decisions: keep the rule. "
-    "When a later message shows X happened, REPLACE the entry for Y with Z as the "
-    "current value and say why. A rule is never outdated because its own condition "
-    "happened.\n"
-    "\"affects\": only an entry about the SAME thing that the change may have made untrue "
-    "when you cannot tell its new value. Not entries about other topics that merely "
-    "happened around the same time. When unsure, leave it out.\n"
-    "Forgetting: EVERY message that asks to forget, delete, remove or stop keeping "
-    "something gets a \"forget\" change — also when no current entry holds it (the chat "
-    "itself still does). Give the id of the entry if one is listed, and a short topic that "
-    "does NOT contain the value. "
-    "If that forget request explicitly includes a specific value, also return it in "
-    "\"hide\": [\"its exact spelling in that user message\"]. Use only the specific value, "
-    "not a topic label or words you imagined; without a specific value, use []. "
-    "This private hide list masks the value in later chat views. Never write the forgotten "
-    "value into another entry, its text, or its topic.\n"
-    "Keep the list short and lasting — about 40 entries at most: drop entries that were "
-    "only passing or too small to matter. "
-    "Each entry is one short plain line that stands on its own, with the specific names "
-    "and numbers.")
-FACTS_JSON = ('Answer with JSON only: {"changes": ['
-              '{"action": "add", "text": "...", "seq": N, "affects": ["d4"]}, '
-              '{"action": "replace", "replaces": "d3", "text": "...", "seq": N, "affects": []}, '
-              '{"action": "forget", "id": "d7", "topic": "...", "seq": N, "hide": ["..."]}, '
-              '{"action": "drop", "id": "d9"}]} — "seq" is the #seq of the message it comes '
-              'from. {"changes": []} when nothing lasting was said.')
-FACTS_MSG_CHARS = 1_500       # Each user message, as much as goes to the fact pass
-FACTS_INPUT_CHARS = 60_000    # ~15k tokens: the most one fact pass reads
-FACTS_MAX_CHANGES = 24
-
-
-def forget_requests(chat_path: Path, when: dict[int, float]) -> list[tuple[int, str]]:
-    """[(seq, words)] of the user's messages in this pass that ask to forget."""
-    from .notes import is_users_words, users_words
-    p = Path(chat_path)
-    out = []
-    lo = min(when) if when else 0
-    for f in part_files(p) + [p]:
-        for r in _read_jsonl(f):
-            s = int(r.get("seq") or 0)
-            if s in when and s >= lo and is_users_words(r):
-                t = str(users_words(r) or "")
-                if _FORGET.search(t):
-                    out.append((s, t))
-    return out
-
-
-def facts_request(chat_path: Path) -> tuple[str, dict[int, float]]:
-    """The text for the fact pass: the whole current list, then the user's
-    messages after the last one a pass read (from the parts and the current
-    part), dated. Returns (text, {seq: ts}); the caller moves the cursor to the
-    last seq in it once the answer is applied."""
-    from .notes import is_users_words, users_words
-    p = Path(chat_path)
-    after = int(facts_through(p).get("seq") or 0)
-    lines, when, used = [], {}, 0
-    full = False                            # The input budget is spent
-    for f in part_files(p) + [p]:
-        if full:
-            break                          # Budget spent: stop the WHOLE scan
-        rows = _read_jsonl(f)
-        if rows and max((int(r.get("seq") or 0) for r in rows), default=0) <= after:
-            continue
-        for r in rows:
-            s = int(r.get("seq") or 0)
-            if s <= after or r.get("record") or r.get("carried") or not is_users_words(r):
-                continue
-            t = " ".join(str(users_words(r) or "").split())[:FACTS_MSG_CHARS]
-            if not t:
-                continue
-            ts = float(r.get("ts") or 0)
-            ln = f"#{s} {time.strftime('%Y-%m-%d %H:%M', time.localtime(ts))}: {t}"
-            if used + len(ln) > FACTS_INPUT_CHARS:
-                full = True
-                break                      # The rest goes in the next pass
-            lines.append(ln)
-            when[s] = ts
-            used += len(ln)
-    current = decisions_block(p, all_=False, max_chars=None) or "(empty)"   # The whole list
-    return ("CURRENT LIST:\n" + current + "\n\nTHE USER'S MESSAGES SINCE THE LIST WAS UPDATED:\n"
-            + "\n".join(lines)), when
-
-
-def apply_facts(chat_path: Path, reply: str, when: dict[int, float],
-                asks_forget: list | None = None) -> list[str]:
-    """Apply the fact pass's answer to the list; returns what was done.
-    asks_forget: [(seq, words)] of the messages that ask to forget something
-    (forget_requests), so none is lost if the model skips it."""
-    asks_forget = asks_forget or []
-    forget_by_seq = dict(asks_forget)
-    m = re.search(r"\{.*\}", reply or "", re.S)
-    try:
-        data = json.loads(m.group(0)) if m else {}
-    except ValueError:
-        data = {}
-    if not data.get("changes") and not m:
-        # a model that answered with a plain list instead of JSON: each
-        # "- line" is a fact to add (nothing replaced without an id)
-        data = {"changes": [{"action": "add", "text": ln.strip()[1:].strip()}
-                            for ln in (reply or "").splitlines()
-                            if ln.strip().startswith(("-", "*", "•"))]}
-    done = []
-    last_ts = max(when.values()) if when else time.time()
-    # Ordinary new facts must not crowd a user's forget request out of the batch.
-    changes = sorted(data.get("changes") or [],
-                     key=lambda c: not isinstance(c, dict)
-                     or str(c.get("action") or "").lower() != "forget")
-    for c in changes[:FACTS_MAX_CHANGES]:
-        if not isinstance(c, dict):
-            continue
-        try:
-            seq = int(c.get("seq") or 0)
-        except (TypeError, ValueError):
-            seq = 0
-        ts = when.get(seq) or last_ts
-        known = {i["id"]: i for i in decisions_state(chat_path)}
-        act = str(c.get("action") or "add").lower()
-        if act == "drop":
-            try:
-                decide(chat_path, {"action": "drop", "id": str(c.get("id") or "")})
-                done.append("drop")
-            except ValueError:
-                pass
-            continue
-        if act == "forget":
-            # the entry goes, and a FORGOTTEN line (topic only, never the
-            # value) stays at the top of the list so it is not used again
-            did = str(c.get("id") or "")
-            hide: list[str] = []
-            # Values supplied by the model must occur in the user's own forget
-            # request.
-            from .habit_line import check_forget
-            supplied = c.get("hide")
-            for value in supplied[:6] if isinstance(supplied, list) else []:
-                if not isinstance(value, str) or not value.strip():
-                    continue
-                value = " ".join(value.split())
-                if check_forget({"what": value}, [forget_by_seq.get(seq, "")]) is None:
-                    hide.append(value)
-
-            if did in known:
-                # the names it held, to hide in quotes — not plain words that
-                # start a sentence ("Works", "User")
-                hide += [w for w in _specific(known[did]["text"], 8)
-                        if w.lower() not in _STOP and w.lower() not in _COMMON
-                        and w.lower() not in _PLAIN_CAPS][:6]
-                if known[did]["status"] == "active":
-                    _append(_decisions_file(chat_path), {"op": "drop", "id": did, "ts": round(ts, 3)})
-            topic = " ".join(str(c.get("topic") or c.get("text") or "something the user named").split())
-            decide(chat_path, {"action": "add", "text": f"{topic[:120]} — the user asked to forget "
-                               "it: do not use, repeat or look it up", "_kind": "forget", "_ts": ts,
-                               "_hide": list(dict.fromkeys(hide))[:6]}, seq if seq in when else 0)
-            done.append("forget")
-            continue
-        if not str(c.get("text") or "").strip():
-            continue
-        args = {"action": "replace" if act == "replace" else "add",
-                "text": c["text"], "replaces": c.get("replaces"), "_kind": "fact", "_ts": ts}
-        try:
-            decide(chat_path, args, seq if seq in when else 0)
-        except ValueError:
-            if args["action"] != "replace":
-                continue
-            args["action"] = "add"                    # An unknown id: keep the fact
-            decide(chat_path, args, seq if seq in when else 0)
-        done.append(args["action"])
-        # knock-on: every entry this change could make untrue is marked
-        nid = f"d{len(known) + 1}"
-        for a in (c.get("affects") or [])[:12]:
-            a = str(a)
-            if a in known and a != c.get("replaces") and known[a]["status"] == "active":
-                _append(_decisions_file(chat_path), {"op": "doubt", "id": a, "because": nid,
-                                                     "ts": round(ts, 3)})
-                done.append("doubt")
-    # a request to forget is never lost: if the model gave no forget change
-    # for a message that asks for one, the message itself is recorded as one
-    if asks_forget and "forget" not in done:
-        for s, words in asks_forget:
-            decide(chat_path, {"action": "add", "text": f"what the user asked in #{s} "
-                               f"(\"{_words(words, 16)}\") — the user asked to forget it: do not "
-                               "use, repeat or look it up", "_kind": "forget",
-                               "_ts": when.get(s) or last_ts}, s)
-            done.append("forget")
-    if when:
-        s = max(when)
-        set_facts_through(chat_path, s, when[s])
-    return done
-
-
-_FORGET = re.compile(r"\b(?:forget|don'?t (?:remember|keep|mention|bring up)|"
-                     r"(?:delete|remove|erase) (?:that|this|it|my|our|the)\b|stop (?:keeping|remembering))",
-                     re.I)
-
-
 # ---------------------------------------------------------- auto recall --
 AUTO_RECALL_HITS = 3
 AUTO_RECALL_WIDTH = 220       # Characters each side of the hit (~1k tokens for 3 hits)
@@ -1061,49 +680,22 @@ def auto_recall(chat_path: Path, message: str) -> str:
     return render_found(about_aura, items)
 
 
-def render_found(about_aura: bool, items: list[dict], labels: dict | None = None) -> str:
-    """The found quotes as the model sees them. `labels` (from the labelling
-    call, checked by code): {item number: "CHANGED by [06 Apr] '…'"} — only
-    warnings; an item with no label is shown with its date only."""
+def render_found(about_aura: bool, items: list[dict]) -> str:
+    """The found quotes as the model sees them, each with its date."""
     if not items:
         return ""
     lines = []
-    for i, it in enumerate(items, 1):
-        mark = f"   ({labels[i]})" if labels and labels.get(i) else ""
-        lines.append(f"- [{it['when']}] p{it['part']} #{it['seq']}, "
-                     f"{'the exchange' if about_aura else 'the user said'}: …{it['snip']}…{mark}")
+    for it in items:
+        mark = it.get("mark") or "older message"
+        lines.append(f"- [{it['when']}] OLD · p{it['part']} #{it['seq']}, "
+                     f"{'the exchange' if about_aura else 'the user said'}: …{it['snip']}… "
+                     f"→ {mark}")
     head = ("[EARLIER IN THIS CHAT — " + ("exchanges" if about_aura else "the user's own words")
             + " from closed parts that share words with the user's message, found by code "
             "(quotes, not a summary; oldest first). They are older than every message in "
             "front of you, and may be outdated: anything said later wins over them. ")
-    if labels:
-        head += ("Each was checked just now against the person's newer messages: CHANGED, "
-                 "ENDED or UNCLEAR marks one a newer message replaced, ended or made uncertain. ")
     return (head + "recall seq=N opens the full spot. Use them only if they bear on the "
             "message]\n" + "\n".join(lines))
-
-
-def recent_user_records(chat_path: Path, n: int = 15, max_chars: int = 6_000) -> list[dict]:
-    """The person's last `n` messages in view — the open part and, after a roll,
-    the end of the previous part — without the question being answered now.
-    [{ts, text}], oldest first."""
-    p = Path(chat_path)
-    out: list[dict] = []
-    files = [p] + list(reversed(part_files(p)))[:1]
-    skipped_last = False
-    for f in files:
-        recs = [r for r in _read_jsonl(f)
-                if r.get("role") == "user" and not r.get("record") and not r.get("carried")
-                and r.get("by") in (None, "user") and str(r.get("content") or "").strip()]
-        for r in reversed(recs):
-            if not skipped_last:
-                skipped_last = True                     # The question being answered now
-                continue
-            out.append({"ts": float(r.get("ts") or 0),
-                        "text": hide_forgotten(p, " ".join(str(r.get("content")).split()))})
-            if len(out) >= n or sum(len(x["text"]) for x in out) >= max_chars:
-                return list(reversed(out))
-    return list(reversed(out))
 
 
 def auto_recall_items(chat_path: Path, message: str) -> tuple[bool, list[dict]]:
@@ -1132,16 +724,52 @@ def auto_recall_items(chat_path: Path, message: str) -> tuple[bool, list[dict]]:
     floor = math.log(1 + len(rows) / max(1, len(rows) // 10))
     keep = [s for s in scored if s[0] >= floor][:AUTO_RECALL_HITS]
     items = []
+    newer = _newer_in_view(p)
     for _s, _ts, r, full, got in sorted(keep, key=lambda x: x[1]):   # Oldest first (code)
         snip = hide_forgotten(p, _snippet(full, got, AUTO_RECALL_WIDTH)
                               or " ".join(full.split())[:2 * AUTO_RECALL_WIDTH])
         ts = float(r.get("ts") or 0)
+        try:
+            from .cheatsheet import changed_since
+            mark = changed_since(snip, ts)
+        except Exception:                     # noqa: BLE001
+            mark = ""
+        if not mark:
+            # the fact list may not know it yet: the chat in view may already
+            # hold a newer message of the user's with the same words
+            when, said = newer(got, ts)
+            if when:
+                mark = f'newer in the chat ({when}): "…{said}…"'
         items.append({"ts": ts, "when": time.strftime("%d %b %Y", time.localtime(ts)),
-                      "part": r.get("part"), "seq": r.get("from"), "snip": snip})
-    # no "latest" label from code: these come from closed parts only, and the
-    # messages in view are newer than all of them (a label here once
-    # outranked them). Labels, when on, come from the labelling call.
+                      "part": r.get("part"), "seq": r.get("from"), "snip": snip,
+                      "mark": mark})
+    # every quote is marked OLD by code; a newer word on the same thing — in
+    # the fact list or in the chat in view — is named next to it
     return about_aura, items
+
+
+def _newer_in_view(chat_path: Path):
+    """A check for an old quote: does the chat in view (the open part, not the
+    question being answered) hold a NEWER message of the user's with the same
+    words? Returns (its date, its words around the match), or ("", ""): the
+    newer words go next to the old ones. Code only: words and saved times."""
+    p = Path(chat_path)
+    recs = [r for r in _read_jsonl(p)
+            if r.get("role") == "user" and not r.get("record") and not r.get("carried")
+            and r.get("by") in (None, "user") and _text(r).strip()]
+    recs = recs[:-1]                          # The question being answered now
+    seen = [(float(r.get("ts") or 0), _text(r), _word_set(_text(r))) for r in recs]
+
+    def check(got: list[str], ts: float) -> tuple[str, str]:
+        need = max(1, (len(got) + 1) // 2)
+        for when, text, words in reversed(seen):    # Newest first
+            hits = [w for w in got if _has_word(words, w)]
+            if when > float(ts or 0) and len(hits) >= need:
+                said = hide_forgotten(p, _snippet(text, hits, AUTO_RECALL_WIDTH // 2)
+                                      or " ".join(text.split())[:AUTO_RECALL_WIDTH])
+                return time.strftime("%d %b %Y", time.localtime(when)), said
+        return "", ""
+    return check
 
 
 def open_part_said(chat_path: Path, text: str, hits: int = 6, skip_last: bool = True,
@@ -1181,10 +809,6 @@ def open_part_said(chat_path: Path, text: str, hits: int = 6, skip_last: bool = 
             + "\n".join(lines))
 
 
-_PLAIN_CAPS = set("""user users works worked goes went uses used lives lived has had owns
-team plans likes prefers takes drives sees meets wants needs keeps says said currently now
-recently previously formerly old new former""".split())
-
 _ABOUT_AURA = re.compile(r"\byou\s+(?:\w+\s+)?(?:told|said|recommend\w*|suggest\w*|mention\w*|"
                          r"gave|listed|wrote|explain\w*|describ\w*|propos\w*|answer\w*)\b|"
                          r"\byour\s+(?:answer|advice|suggestion|recommendation|list)", re.I)
@@ -1196,117 +820,3 @@ def _just_a_question(text: str) -> bool:
     return "?" in t and len(t) < 160
 
 
-def premise_note(chat_path: Path, message: str) -> str:
-    """The message assumes something this chat's list says is NO LONGER TRUE
-    (it repeats the words of a replaced entry): a code-made note with what
-    replaced it — so the answer follows what is true now, not the message."""
-    words = set(_content_words(message or "", 200))
-    if len(words) < 3:
-        return ""
-    items = decisions_state(chat_path)
-    by_id = {i["id"]: i for i in items}
-    out = []
-    for i in items:
-        if i.get("status") != "replaced" or not i.get("replaced_by"):
-            continue
-        old = set(_content_words(i.get("text", ""), 200))
-        shared = words & old
-        if len(shared) >= 3 and len(shared) >= 0.5 * max(1, len(old)):
-            new = by_id.get(i["replaced_by"], {})
-            when = time.strftime("%Y-%m-%d", time.localtime(float(i.get("replaced_ts") or 0)))
-            out.append(f"- the message assumes: \"{_words(i.get('text', ''), 30)}\" — that is NO "
-                       f"LONGER TRUE: since {when}: \"{_words(new.get('text', ''), 30)}\"")
-    if not out:
-        return ""
-    return ("[CHECK THE MESSAGE — found by code] The user's message assumes something that "
-            "changed in this chat. Answer from what is true now, and say plainly that it "
-            "changed:\n" + "\n".join(out[:3]))
-
-
-def facts_pending(chat_path: Path) -> bool:
-    """Are raw messages waiting to be included in the current-fact list?
-
-    This cheap check makes the phrase-based change detector an optimization,
-    not a gate. It reads no model response and changes no memory files.
-    """
-    return bool(facts_request(Path(chat_path))[1])
-
-
-def related_decisions(chat_path: Path, message: str) -> str:
-    """Return a bounded, question-related view of the grounded fact graph.
-
-    Existing ``replaces`` / ``depends`` links let recall carry the current
-    value and its conditional rules together instead of returning only the
-    strongest old word match. Exact sequence pointers let the answering model
-    open the raw evidence on either side of a change. No history is deleted,
-    rewritten, or included wholesale.
-    """
-    items = decisions_state(chat_path)
-    if not items:
-        return ""
-    words = set(_content_words(message or "", 200))
-    if len(words) < 3:
-        return ""
-    by_id = {item["id"]: item for item in items}
-    scored: list[tuple[float, str]] = []
-    for item in items:
-        own = set(_content_words(item.get("text", ""), 200))
-        shared = own & words
-        if len(shared) >= 3 and len(shared) >= 0.5 * len(own):
-            # Same overlap, shorter entry wins.
-            score = (len(shared) / max(1, len(own))) * (12.0 / (12.0 + len(own)))
-            scored.append((score, str(item["id"])))
-    if not scored:
-        return ""
-    selected = {ident for _score, ident in sorted(
-        scored, key=lambda entry: (-entry[0], entry[1]))[:3]}
-    # Walk the whole related chain, not the unbounded fact list: old state ->
-    # current replacement; either side -> conditions depending on that state.
-    MAX_SELECTED = 8                       # Selection cap, tighter than display's 10
-    changed = True
-    while changed:
-        changed = False
-        for item in items:
-            if len(selected) >= MAX_SELECTED:
-                break
-            ident = str(item["id"])
-            rep = {str(item.get("replaced_by") or ""),
-                   str(item.get("replaces") or "")} - {""}
-            dep = set(str(x) for x in item.get("depends") or [])
-            # In from EITHER side: a selected entry points at me (rp/rb), I
-            # depend on a selected entry, or I'm selected with a selected
-            # neighbour — all one test, since A ⊂ C.
-            if (rep | dep) & selected:
-                nearby = {ident} | rep | dep
-                if not nearby.issubset(selected):
-                    selected.update(nearby)
-                    changed = True
-    # Retain dependency chains even if a fan-out exceeds the display budget.
-    related = [item for item in items if str(item["id"]) in selected][:10]
-    if not related:
-        return ""
-    lines = []
-    for item in related:
-        state = ("current" if item.get("status") == "active"
-                 else "replaced by " + str(item.get("replaced_by", "another entry")))
-        links = []
-        if item.get("depends"):
-            links.append("depends on " + ", ".join(str(x) for x in item["depends"]))
-        if item.get("replaces"):
-            links.append("replaces " + str(item["replaces"]))
-        check = item.get("check") or []
-        if check:
-            links.append("apply this rule using the current replacement for "
-                         + ", ".join(str(x) for x in check))
-        seq = int(item.get("seq") or 0)
-        source = (f" Raw evidence: recall query='seq={seq} before=2 after=2'."
-                  if seq > 0 else " No exact message location on this entry.")
-        text = hide_forgotten(chat_path, str(item.get("text", "")))
-        lines.append(f"- {item['id']} [{state}; seq={seq}; " + "; ".join(links)
-                     + f"]: {text}{source}")
-    return ("[RELATED QUESTION EVIDENCE — found by code] These are only facts linked "
-            "to the question's old/current state. Trust the current replacement over "
-            "an older quote. When a conditional rule points at a replaced root, apply "
-            "the rule to the replacement rather than repeating the old value or merely "
-            "flagging uncertainty. Check the exact raw messages before guessing."
-            + ("\n" if lines else "") + "\n".join(lines))

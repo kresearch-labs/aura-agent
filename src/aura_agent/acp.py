@@ -21,7 +21,7 @@ MODES = [
     {"id": "plan", "name": "Plan", "description": "reads and plans, changes nothing"},
     {"id": "discuss", "name": "Discuss", "description": "talks it through, starts nothing"},
 ]
-_KIND = {"read_file": "read", "list_files": "read", "locate": "search", "recall": "read", "decisions": "think", "view_image": "read", "notes": "read",
+_KIND = {"read_file": "read", "list_files": "read", "locate": "search", "recall": "read", "decisions": "think", "date_calc": "think", "view_image": "read", "notes": "read",
          "search_files": "search", "notebook_edit": "edit", "code_nav": "search", "history_search": "search",
          "symbols": "search", "write_file": "edit", "edit_file": "edit",
          "run_command": "execute", "run_code": "execute", "process_start": "execute",

@@ -111,7 +111,7 @@ def _exchanges(chat_path: Path, rows: list[dict]) -> dict[int, dict]:
     p = Path(chat_path)
     spans = sorted((int(r.get("from") or 0), int(r.get("to") or 0)) for r in rows)
     starts = [a for a, _b in spans]
-    out: dict[int, dict] = {a: {"user": [], "answer": "", "tools": [], "ts": 0.0}
+    out: dict[int, dict] = {a: {"user": [], "typed": [], "answer": "", "tools": [], "ts": 0.0}
                             for a, _b in spans}
     if not spans:
         return out
@@ -126,7 +126,12 @@ def _exchanges(chat_path: Path, rows: list[dict]) -> dict[int, dict]:
                 continue
             x = out[spans[i][0]]
             if is_users_words(rec):
-                x["user"].append(str(users_words(rec) or ""))
+                words = str(users_words(rec) or "")
+                x["user"].append(words)
+                typed = words
+                for chunk in rec.get("pasted") or []:      # Pasted, not typed
+                    typed = typed.replace(str(chunk), " ")
+                x["typed"].append(typed)
                 x["ts"] = x["ts"] or float(rec.get("ts") or 0)
             elif rec.get("role") == "assistant":
                 for c in rec.get("tool_calls") or []:
@@ -245,7 +250,7 @@ def apply(chat_path: Path, rows: list[dict], exs: dict[int, dict], lines: dict[i
         if c["n"] not in want or ex is None:
             done["refused"] += 1
             continue
-        person = " ".join(ex["user"])
+        person = " ".join(ex.get("typed", ex["user"]))   # Typed words only, not pastes
         if not _said_ok(c["said"], person):
             done["refused"] += 1            # Not the person's own words (forget too)
             continue

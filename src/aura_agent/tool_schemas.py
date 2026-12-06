@@ -541,6 +541,23 @@ SCHEMAS["recall"] = {"type": "function", "function": {
         "window": {"type": "integer", "description": "messages around seq (default 6)"}},
         "required": []}}}
 
+SCHEMAS["date_calc"] = {"type": "function", "function": {
+    "name": "date_calc",
+    "description": (
+        "Date maths done exactly, by code — use it instead of working dates out yourself: "
+        "days between two dates, a date plus or minus days/weeks/months/years, the weekday "
+        "of a date, a time moved from one UTC offset to another, or today's date on this "
+        "computer. Dates as YYYY-MM-DD (or YYYY-MM-DD HH:MM), always with the year."),
+    "parameters": {"type": "object", "properties": {
+        "op": {"type": "string", "enum": ["between", "add", "weekday", "convert", "today"]},
+        "date": {"type": "string", "description": "YYYY-MM-DD or YYYY-MM-DD HH:MM"},
+        "date2": {"type": "string", "description": "the second date (op between)"},
+        "amount": {"type": "integer", "description": "how many units to add (negative goes back)"},
+        "unit": {"type": "string", "enum": ["days", "weeks", "months", "years", "hours"]},
+        "from_tz": {"type": "string", "description": "UTC offset of date, e.g. +05:30 (op convert)"},
+        "to_tz": {"type": "string", "description": "UTC offset to convert to, e.g. -08:00"}},
+        "required": ["op"]}}}
+
 SCHEMAS["decisions"] = {"type": "function", "function": {
     "name": "decisions",
     "description": (
@@ -897,6 +914,7 @@ MAIN_AGENT_TOOLS: list[str] = ['delegate',
  'notebook_edit',
  'recall',
  'decisions',
+ 'date_calc',
  'code_nav',
  'history_search',
  'read_file',

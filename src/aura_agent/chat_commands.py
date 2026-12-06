@@ -950,9 +950,13 @@ def _context(ctx, parts, line):
 def _compact(ctx, parts, line):
     focus = " ".join(parts[1:])
     r = ctx.loop.compact_now(ctx.session, focus=focus)
-    ui.success(f"compacted: {r['dropped']} turns summarized"
-               + (f", {r['pruned']} tool outputs trimmed" if r.get("pruned") else "")
-               + (f" · focus: {focus}" if focus else ""))
+    if not r.get("dropped") and not r.get("pruned"):
+        ui.info("nothing to trim — the chat in view is under 20% of the model's window")
+    else:
+        ui.success(f"{r['dropped']} older messages left the view (still in the chat files, "
+                   "word for word — nothing summarized)"
+                   + (f", {r['pruned']} old tool outputs trimmed" if r.get("pruned") else "")
+                   + (f" · kept for: {focus}" if focus else ""))
     ctx.show_context()
 
 

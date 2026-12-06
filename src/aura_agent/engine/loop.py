@@ -358,6 +358,12 @@ _MAKE_VERB = re.compile(
 
 WRITE_EARLY_STEPS = 8          # A named file still missing by now → a note
 GOAL_REMINDER_FROM = 6         # Intent anchoring: from this step on (when switched on)
+# The order of the chat and what wins, said once just before the question
+TIME_ORDER_LINE = (
+    "The chat above is in time order: oldest first, newest last; earlier messages that "
+    "memory found are older than all of it. If two things the user said disagree, the "
+    "newer one is true now. Before using an older fact, check whether the user said "
+    "something later that changed it.")
 
 
 def _parse_deliverable_names(task: str) -> list[str]:
@@ -650,73 +656,38 @@ class AgentLoop:
             log_swallowed("loop.ledger_supersede", _swallowed)
 
     def compact_now(self, session, focus: str = "") -> dict:
-        """Manual compact [focus]: LLM-driven summary when the provider is
-        reachable, heuristic fallback otherwise. Persists either way.
-        """
-        msgs = list(session.messages)
-        n_pruned = 0
-        if self.governor:
-            msgs, n_pruned = self.governor.prune(msgs)
-            if n_pruned:
-                session.messages = msgs
-        summary_text, by = "", ""
-        try:                                    # LLM structured summary
-            old = [m for m in msgs if m["role"] != "system"]
-            old = old[:max(0, len(old) - self.governor.keep_recent)] \
-                if self.governor else old
-            if old:
-                blob = "\n".join(f"[{m['role']}] {str(m.get('content', ''))[:400]}"
-                                 for m in old)
-                # The helper model writes it when one is set and passed its
-                # check; otherwise the main model
-                from ..helper import client as _helper_client
-                _hl, by = _helper_client(self.llm)
-                res = self._side_chat(
-                    _hl, "Summarize this agent conversation segment for "
-                    "handoff. Preserve verbatim: decisions, file paths, "
-                    "identifiers, URLs, error messages and stack "
-                    "traces, test names. Never copy secrets, keys or "
-                    "passwords. Drop noise. Max 20 lines.", blob[:16000])
-                summary_text = res.content or ""
-        except Exception:
-            summary_text = ""                   # Heuristic fallback below
-        _parts = self._parts_on()
-        c = (self.governor.compact_with_summary(
-                 msgs, summary_text, focus=focus,
-                 state=self._parts_state(session) if _parts else "",
-                 carry_earlier=not _parts)
-             if self.governor else None)
-        if c is None:
-            return {"pruned": n_pruned, "dropped": 0, "llm": False}
-        self.session_persist_compact(session, c)
-        if summary_text and getattr(self, "_receipt", None) is not None:
-            self._receipt.note(f"summary written by {by}")
-        return {"pruned": n_pruned, "dropped": c.dropped,
-                "verbatim": len(c.verbatim_lines), "llm": bool(summary_text),
-                "by": by if summary_text else ""}
+        """Manual /compact [focus]: the same trim as when the context fills,
+        run now — the index call first, then the newest 20% of the window
+        stays (plus the exchanges the task needs; `focus` words count as the
+        task) and the oldest part leaves the view. Nothing is summarized: it
+        stays in the chat files, word for word, and a list says what left."""
+        if not self.governor:
+            return {"pruned": 0, "dropped": 0}
+        msgs, n_pruned = self.governor.prune(list(session.messages))
+        c = self._compose_prune(session, focus or (getattr(self, "_task_text", "") or ""), msgs)
+        if c.dropped:
+            self.session_persist_compact(session, c)
+        return {"pruned": n_pruned, "dropped": c.dropped}
 
     # ------------------------------------------- 0.1: context-overflow recovery
     _OVERFLOW_CLIP_CHARS = (32_000, 8_000)   # (normal, tight)
 
     def _overflow_compact(self, session, messages: list[dict],
                           tight: bool) -> list[dict]:
-        """Shrink the context after the provider rejected it as too long.
-        normal: prune + compact + clip any message over 32k chars. tight: keep
-        only the last 4 messages and clip at 8k. Clipping matters even in the
-        normal pass: one giant RECENT tool output (the default preset allows
-        1 MB inline) survives compaction untouched. The session tape is
-        compacted too, so the next turn starts small."""
+        """Shrink the context after the provider rejected it as too long: the
+        same trim as when the context fills — nothing summarized; the oldest
+        part leaves the view, stays in the chat files, and a list says what
+        left. normal: the newest 20% of the window stays (plus what the task
+        needs) and any message over 32k chars is clipped. tight (the server
+        refused again): only the newest 5% stays, clip at 8k, so the chat
+        never gets stuck. Clipping matters: one giant RECENT tool output (the
+        default preset allows 1 MB inline) would survive the trim untouched."""
         g = self.governor
-        saved = g.keep_recent
-        try:
-            if tight:
-                g.keep_recent = min(saved, 4)
-            msgs, _ = g.prune(list(messages))
-            out = Governor.as_messages(g.compact(msgs))
-            tape, _ = g.prune(list(session.messages))
-            self.session_persist_compact(session, g.compact(tape))
-        finally:
-            g.keep_recent = saved
+        msgs, _ = g.prune(list(messages))
+        c = self._compose_prune(session, getattr(self, "_task_text", "") or "", msgs,
+                                keep_floor=0.05 if tight else 0.20)
+        out = Governor.as_messages(c)
+        self.session_persist_compact(session, c)
         limit = self._OVERFLOW_CLIP_CHARS[1 if tight else 0]
         out = [Governor.clip_message(m, limit) for m in out]
         session.messages = [Governor.clip_message(m, limit)
@@ -1279,14 +1250,14 @@ class AgentLoop:
         Returns (what to leave out, kind). ({}, "task") = as before: send
         everything, do the work (a helper's run, the check off or failed)."""
         self._about = []                         # This message's topics (below)
-        self._needs_memory = None                # Does the answer depend on memory?
+        self._msg_kind = "task"                  # Task / question / chat (below)
         if not self._check_on():
             return {}, "task"
         from .. import task_view as TV
         segs = TV.segments(session.messages)
         earlier = segs[:-1]
         if TV.greeting(task):                    # "hi": no earlier task, no call
-            self._needs_memory = False
+            self._msg_kind = "chat"
             return {}, "chat"
         shown = earlier[-TV.MAX_SHOWN:]          # Older tasks: not needed
         base = len(earlier) - len(shown)
@@ -1305,9 +1276,7 @@ class AgentLoop:
         # too, so a question can reach an exchange worded differently — no
         # extra call, the classifier already read it
         self._about = TV.about_of(said)
-        # and whether a good answer depends on what the person said before:
-        # that, not keyword matches, decides holding + the final check
-        self._needs_memory = TV.memory_of(said)
+        self._msg_kind = kind                    # Chat only ("thanks", "ok"): no check
         related = TV.parse(said, len(shown)) if earlier else set()
         if related is None or not earlier:
             return {}, kind
@@ -1801,16 +1770,6 @@ class AgentLoop:
         self._teams_finish(rec)
         return rec
 
-    def _memory_needed(self) -> bool:
-        """Does this answer depend on what the person said before? The first
-        call says so by meaning (<memory>); when it couldn't tell (no call, or
-        no answer), the answer counts as depending on memory only if memory
-        search found something for it."""
-        said = getattr(self, "_needs_memory", None)
-        if said is not None:
-            return bool(said)
-        return bool(getattr(self, "_found_text", "") or getattr(self, "_cheat_text", ""))
-
     def _recent_user_words(self, session) -> str:
         """The person's own recent words in this chat's open part, in order,
         bounded — for the final check. The question being answered and anything
@@ -1862,11 +1821,8 @@ class AgentLoop:
         return False
 
     def _parts_on(self) -> bool:
-        try:
-            from ..options import get as _opt
-            return bool(_opt("memory.parts"))
-        except Exception:                            # noqa: BLE001
-            return True
+        """Chat files are the memory: always on (no setting turns them off)."""
+        return True
 
     def _after_exchange(self, session, from_seq: int, stopped: bool = False) -> None:
         """The exchange is over: its one index line is written (by code), and a
@@ -1925,12 +1881,6 @@ class AgentLoop:
         # the sheet may have changed: the memory lines are worked out again
         # (a mid-task trim indexes too — the task must see what it learned)
         self._mem_task_for = None
-
-    def wait_facts(self, timeout: float = 180.0) -> None:
-        """A fact pass still running finishes before the next run reads the list."""
-        t = getattr(self, "_facts_job", None)
-        if t is not None and t.is_alive():
-            t.join(timeout)
 
     def _parts_state(self, session) -> str:
         """After a squash: this part's latest index lines (code-written, exact
@@ -2239,7 +2189,7 @@ class AgentLoop:
     def _start_run(self, session, task: str, work_dir) -> None:
         """Per-run state: workspace, rules folder, skill-pack limits, resets, receipt."""
         self._later = []          # Messages typed mid-task that run after it
-        self.wait_facts()         # The list this run reads is complete
+        self._msg_kind = "task"   # Until the first call says otherwise
         # Fresh turn-end discipline per run (2.1: bounced at most once/step)
         self._notdone_step = None
         self._empty_retries = 0
@@ -2495,7 +2445,8 @@ class AgentLoop:
             self._journal_from = 0                 # A new chat: the project's journal as it is
             from ..legend import with_legend
             session.append("system", content=self.cfg.system_prompt or with_legend(DEFAULT_SYSTEM))
-            session.append("user", content=_user, by="user", **({"talk": True} if talk else {}))
+            session.append("user", content=_user, by="user", **({"talk": True} if talk else {}),
+                           **self._pasted_in(_user))
             if not talk:
                 _v, kind = self._task_view(session, task)
             # Priority-context: mark the CURRENT message as the authoritative
@@ -2539,7 +2490,8 @@ class AgentLoop:
                     self._loopwatch, self._ladder = _lw, _ld
                     if _lw is not None:
                         _lw.stop_reason = ""     # A new turn may try again once
-            session.append("user", content=_user, by="user", **({"talk": True} if talk else {}))
+            session.append("user", content=_user, by="user", **({"talk": True} if talk else {}),
+                           **self._pasted_in(_user))
             if talk:
                 self._view = {}
             elif not self._reply:
@@ -2883,7 +2835,7 @@ class AgentLoop:
                 log_swallowed("loop.process_notes", _swallowed)
         return messages
 
-    def _compose_prune(self, session, task: str, messages: list):
+    def _compose_prune(self, session, task: str, messages: list, keep_floor: float = 0.20):
         """One prune, composed: a newest floor of 20% plus the exchanges the task
         needs, mined from the chat's index with ONE small model call for
         accuracy. Failure of anything here falls back to the plain recent-floor
@@ -2895,7 +2847,6 @@ class AgentLoop:
         # it is still all on disk) — also when a smaller model came in
         if self._parts_on() and getattr(session, "path", None):
             self._index_pass(Path(session.path), "older messages leaving view")
-        keep_floor = 0.20
         needed: tuple = ()
         try:
             needed = self._needed_exchanges(session, task, messages)
@@ -3007,8 +2958,8 @@ class AgentLoop:
                         "only the lines you need (read_file with offset/limit, or "
                         "search_files) instead of the whole file.")}]
             self._thrash_told = told
-        # Governor gate — compact when over 60% of ctx window
-        if self.governor and self._parts_on() and \
+        # The view is full: the oldest part leaves it (nothing summarized)
+        if self.governor and \
                 self.governor.count(messages) > int(self.governor._usable() * 0.95):
             c = self._compose_prune(session, task, messages)
             messages = Governor.as_messages(c)
@@ -3026,21 +2977,7 @@ class AgentLoop:
             self.on_event("notice", {"text": (
                 "continued — older parts are in the chat files, ask me to "
                 "recall anything")})
-        elif self.governor and not self._parts_on() and self.governor.needs_compaction(messages):
-            _parts = self._parts_on()
-            _state = self._task_state(task, messages)
-            if _parts:
-                _ps = self._parts_state(session)
-                _state = (_state + "\n" + _ps) if _state and _ps else (_state or _ps)
-            c = self.governor.compact(messages, state=_state, carry_earlier=not _parts)
-            messages = Governor.as_messages(c)
-            self._reads_seen = {}          # Earlier outputs are gone now
-            # Persist compaction so replay doesn't resurrect turns
-            self.session_persist_compact(session, c)
-            self.on_event("compaction",
-                          {"step": step, "dropped": c.dropped,
-                           "verbatim_kept": len(c.verbatim_lines)})
-            # 2.9: the operator's compact hooks (notice only; can't block)
+            # the operator's compact hooks (notice only; can't block)
             if getattr(self.m, "hooks_root", None) is not None:
                 try:
                     from ..cronops import run_hooks
@@ -3048,8 +2985,6 @@ class AgentLoop:
                               {"step": step, "dropped": c.dropped})
                 except Exception as _swallowed:
                     log_swallowed("loop.compact_hook", _swallowed)
-            self.on_event("phase", {"name": "compaction",
-                                    "detail": f"{c.dropped} turns summarized at 60% ctx"})
         # Tools found after the list was fixed — described at the end of the
         # call (the tail never breaks the server's cache)
         _tl = getattr(self, "tool_list", None)
@@ -3217,6 +3152,10 @@ class AgentLoop:
         if project_part:
             at = 1 if messages and messages[0].get("role") == "system" else 0
             messages = messages[:at] + project_part + messages[at:]
+        # How to read the chat in time: the same words on every call, just before
+        # the question, in any chat that has earlier messages
+        if self._check_due(session):
+            task_part.append({"role": "system", "content": TIME_ORDER_LINE})
         if task_part:
             # before the newest user message: the chat in front stays byte-identical
             # from message to message (cached), and within this task's steps the
@@ -3574,12 +3513,26 @@ class AgentLoop:
                 "again (your chat file still has it)")})
         return _CPf.hide_forgotten(p, clean) if p.name else clean
 
+    @staticmethod
+    def _pasted_in(text) -> dict:
+        """The parts of this message the person pasted (not typed), saved with
+        it so the memory never takes them as the person's own words."""
+        try:
+            from ..pblocks import PASTED
+            got = [c for c in PASTED if c and len(c) >= 12 and c in str(text or "")]
+            return {"pasted": got} if got else {}
+        except Exception:                              # noqa: BLE001
+            return {}
+
     def _check_due(self, session) -> bool:
         """Is this answer checked before it is shown? Every answer is, in a chat
         that has earlier messages — the same on every model and server. Not a
-        helper's run, and not the first message of a new chat (nothing said
-        before it can make it wrong)."""
+        helper's run, not the first message of a new chat (nothing said before
+        it can make it wrong), and not a message the first call found to be
+        only chat ("thanks", "ok")."""
         if session is None or getattr(self, "parent_run", "") or self.llm is None:
+            return False
+        if getattr(self, "_msg_kind", "task") == "chat":
             return False
         if not self._parts_on():
             return False

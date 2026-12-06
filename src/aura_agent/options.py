@@ -528,15 +528,6 @@ def _options() -> list[Option]:
                       "how many background processes (servers, watchers) may run "
                       "at the same time", "int", 8, lo=1, hi=32, getter=g, setter=s,
                       words=("server", "processes", "limit", "background")))
-    g, s = _plain("memory.parts")
-    out.append(Option("memory.parts", "Memory", "keep long chats in indexed parts",
-                      "a long chat is kept as a chain of parts: each full part is put away "
-                      "unchanged and indexed, Aura works from the newest part and looks "
-                      "older ones up word for word — instead of squashing summaries into "
-                      "summaries; plus a list of the chat's decisions where the newest wins",
-                      "bool", True, getter=g, setter=s,
-                      words=("memory", "long chat", "parts", "index", "compaction", "summary",
-                             "decisions", "forget", "remember")))
     g, s = _plain("memory.files")
     out.append(Option("memory.files", "Memory", "MEMORY.md and USER.md notes",
                       "the older note files: MEMORY.md (about the project) and USER.md "

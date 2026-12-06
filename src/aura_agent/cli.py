@@ -291,6 +291,9 @@ def build_agent(eng: Path, profile_name: str | None):
     register_locate(m, m._fs, workspace)
     from .chat_parts import register as register_parts
     register_parts(m, m._fs)
+    # Date maths by code (durations, weekdays, adding months, UTC offsets)
+    from .tools.date_calc import register as register_date_calc
+    register_date_calc(m, m._fs)
     # Past chats (history_search)
     from .history import register as register_history
     register_history(m, eng, m._fs)

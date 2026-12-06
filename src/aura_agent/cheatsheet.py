@@ -20,6 +20,7 @@ line that mentions it.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -71,6 +72,12 @@ def subject_key(subject: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", _norm(subject)).strip("_")[:60]
 
 
+def _fp(text: str) -> str:
+    """A fingerprint of a value: tells "the same value again" without keeping
+    the words (the list keeps only what is true now)."""
+    return hashlib.sha1(_norm(text).encode("utf-8")).hexdigest()[:12]
+
+
 def _order(ev: dict) -> tuple:
     """Newest = latest message time; a tie inside one chat: the higher number."""
     return (float(ev.get("ts") or 0), int(ev.get("seq") or 0))
@@ -101,6 +108,18 @@ def record(op: str, subject: str, value: str, *, ts: float, chat: str, seq: int,
         pat = hide_pattern([w]) if float(ts or 0) <= fts else None
         if pat is not None and (pat.search(str(value or "")) or pat.search(str(subject or ""))):
             return None
+    # a value this subject already had and lost (replaced or ended) comes back
+    # only as UNCLEAR: a quote, a paste or a passing mention must not quietly
+    # make it current again; the chat itself still has the newest words
+    if op in ("add", "change"):
+        s = state().get(key)
+        was = s and (any(_norm(o.get("value")) == _norm(value) for o in s["old"])
+                     or any(g.get("h") == _fp(value) for g in s["gone"]))
+        if was and not any(_norm(n.get("value")) == _norm(value) for n in s["now"]):
+            newest = max((_order(e) for e in s["now"] + s["old"] + s["gone"]
+                          + [x for x in (s.get("closed"),) if x]), default=(0, 0))
+            if (float(ts or 0), int(seq or 0)) > newest:
+                op, value = "unclear", "said again: " + " ".join(str(value).split())[:200]
     ev = {"op": op, "v": 2, "subject": key, "label": " ".join(str(subject).split())[:60],
           "value": " ".join(str(value or "").split())[:240],
           "dim": dim if dim in DIMS else "thing", "many": bool(many),
@@ -181,12 +200,23 @@ def _compact() -> None:
                 # the value it ended is gone; only "older is not current" stays
                 keep.append({"op": "mark", "subject": key, "label": b.get("label", key),
                              "ts": b.get("ts"), "seq": b.get("seq"), "chat": b.get("chat", "")})
+        keep += s["gone"]
+        for o in s["old"]:
+            ended = o.get("closed_ts")
+            if ended is None:
+                later = [n for n in s["now"] + s["old"] if _order(n) > _order(o)]
+                ended = min((n["ts"] for n in later), default=o.get("ts"))
+            keep.append({"op": "gone", "subject": key, "label": s["label"],
+                         "h": _fp(o.get("value", "")),
+                         "nh": [_fp(n) for n in _names_in(o.get("value", ""))],
+                         "said_ts": o.get("ts"), "ts": ended})
         keep += s["now"]
         keep += [p for p in s["partial"] if b is None or _order(p) > _order(b)]
         if s["unclear"] is not None:
             keep.append(s["unclear"])
-    if len(keep) == len(evs):
-        return
+    if [json.dumps(e, sort_keys=True) for e in keep] == \
+            [json.dumps(e, sort_keys=True) for e in evs]:
+        return                            # Nothing to rewrite
     p = path()
     tmp = p.with_suffix(".tmp")
     tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in keep),
@@ -224,6 +254,13 @@ def forget(subject_or_words: str, *, ts: float, chat: str = "", seq: int = 0,
             hide += _names_in(ev.get("value", ""))
             continue
         keep.append(ev)
+    # a forgotten value leaves no fingerprint either (of what was just removed,
+    # or of the words the person asked to forget)
+    fps = {_fp(h) for h in hide} | {_fp(w) for w in (hide_also or [])}
+    if by_words:
+        fps.add(_fp(want))
+    keep = [e for e in keep if not (e.get("op") == "gone" and (
+        e.get("h") in fps or any(n in fps for n in e.get("nh") or [])))]
     marker = {"op": "forget", "subject": key, "ts": round(float(ts or 0), 3),
               "chat": chat, "seq": int(seq or 0), "at": round(time.time(), 3),
               "hide": list(dict.fromkeys(hide))[:40]}
@@ -265,12 +302,15 @@ def _replay(evs: list[dict]) -> dict[str, dict]:
         s = out.setdefault(key, {"label": ev.get("label") or key, "dim": ev.get("dim"),
                                  "many": bool(ev.get("many")), "now": [], "old": [],
                                  "closed": None, "unclear": None, "barrier": None,
-                                 "partial": []})
+                                 "partial": [], "gone": []})
         s["label"] = ev.get("label") or s["label"]
         op = ev.get("op")
         if op == "add" and not ev.get("v") and not ev.get("many"):
             op = "change"
         same = [n for n in s["now"] if _norm(n["value"]) == _norm(ev.get("value"))]
+        if op == "gone":                  # A replaced value's fingerprint (no words)
+            s["gone"].append(ev)
+            continue
         if op == "mark":
             s["now"] = [n for n in s["now"] if _order(n) > _order(ev)]
             s["barrier"] = ev
@@ -454,6 +494,39 @@ def everything(max_chars: int | None = None) -> str:
     if max_chars and len(body) > max_chars:
         body = body[:max_chars].rsplit("\n", 1)[0] + "\n… (more: ask about a subject)"
     return (_head(st) + "\n" + body) if body else ""
+
+
+def changed_since(text: str, ts: float) -> str:
+    """For an older message quoted to the model: if it mentions a value this
+    list has since replaced or ended (after the message was said), the code-
+    made label saying so — "CHANGED later: now <subject>: <value> (since <date>)". "" when nothing it mentions has changed since."""
+    low = " " + " ".join(str(text or "").lower().split()) + " "
+    words = _words(text)
+    tokens = {_fp(t) for t in re.findall(r"[A-Za-z0-9][\w\-']{2,}", str(text or ""))}
+    out = []
+    for key, s in state().items():
+        olds = [(o.get("ts"), _names_in(o.get("value", "")), o.get("value", "")) for o in s["old"]]
+        olds += [(g.get("said_ts"), g.get("nh") or [], None) for g in s["gone"]]
+        for said_ts, names, value in olds:
+            if float(said_ts or 0) > float(ts or 0) + 86400:
+                continue                  # Said after this message: not what it mentions
+            if value is None:             # Only its fingerprint is kept: names by hash
+                hit = bool(names) and all(h in tokens for h in names)
+            else:
+                vw = _words(value)
+                hit = (all(f" {n.lower()}" in low or f"{n.lower()} " in low for n in names)
+                       if names else (len(vw) >= 2 and vw <= words))
+            if not hit:
+                continue
+            if s["now"]:
+                n = max(s["now"], key=_order)
+                if float(n.get("ts") or 0) > float(ts or 0):
+                    out.append(f"CHANGED later: now {s['label']}: {n['value']} "
+                               f"(since {_date(n['ts'])})")
+            elif s["closed"] is not None and float(s["closed"].get("ts") or 0) > float(ts or 0):
+                out.append(f"NO LONGER: {s['label']} (ended {_date(s['closed']['ts'])})")
+            break
+    return "; ".join(dict.fromkeys(out[:2]))
 
 
 def forgotten_block() -> str:

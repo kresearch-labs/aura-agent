@@ -167,7 +167,11 @@ stop it with Esc, and shows approvals as cards with the change previewed.
 - **How you like to work** (short answers, your usual tools) is learned by
   your personal Persona, one habit at a time; each new habit is shown
   with an undo (`/persona forget <id>`).
-- Options: `memory.parts`, `memory.part_tokens`, `memory.facts`,
+- **When the view is full, or you type `/compact`**, the oldest part of the
+  chat leaves the model's view: the newest 20% of the window stays, plus
+  what the current task needs. Nothing is summarized — it stays in the chat
+  files, word for word, and the model gets a list of what left.
+- Options: `memory.part_tokens`, `memory.facts`,
   `memory.auto_recall` and `memory.files` (the older MEMORY.md / USER.md
   notes, off by default).
 
