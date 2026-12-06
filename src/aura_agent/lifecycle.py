@@ -10,6 +10,7 @@ deleted and what it kept.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -67,20 +68,77 @@ def _uv_env(lay: dict) -> dict:
     return {k: v for k, v in env.items() if v != ""}
 
 
+def running_for_update() -> tuple[list[dict], bool]:
+    """Every other running piece of Aura (chats, services) and whether the team
+    hub is up — all of it closes before an update installs."""
+    from . import running as R
+    rows = R.entries(include_self=False)
+    hub_up = False
+    try:
+        from . import teams_server as TS
+        hub_up = TS.running() and not any(r.get("kind") == "hub" for r in rows)
+    except Exception:                                    # noqa: BLE001
+        pass
+    return rows, hub_up
+
+
+def describe_running(rows: list[dict], hub_up: bool) -> list[str]:
+    from . import running as R
+    return [R.describe(r) for r in rows] + (["team hub"] if hub_up else [])
+
+
+def close_for_update(rows: list[dict], hub_up: bool, out=print) -> None:
+    """Close every other piece of Aura (open chats save and close; services
+    stop) and note the services, to start them again after the update."""
+    from . import running as R
+    from .updater import restart_file
+    again = [{k: v for k, v in r.items() if k != "pid"} for r in rows if r.get("kind") != "chat"]
+    if hub_up:
+        again.append({"kind": "hub"})
+    restart_file().write_text(json.dumps(again), encoding="utf-8")
+    if not rows and not hub_up:
+        return
+    for r in rows:
+        R.ask_stop(int(r["pid"]))
+    if any(r.get("kind") == "chat" for r in rows):
+        out("  asking the open chats to save and close…")
+    left = R.wait_gone([int(r["pid"]) for r in rows], timeout=30.0)
+    for pid in left:
+        R.force_stop(pid)
+    if left:
+        out(f"  {len(left)} didn't close in time and were stopped")
+    if hub_up:
+        try:
+            from . import teams_server as TS
+            TS.stop()
+        except Exception:                                # noqa: BLE001
+            pass
+    out("  ✓ everything else of Aura is closed")
+
+
 def cmd_update(from_dir: str | None = None, check_only: bool = False,
-               rollback: bool = False, assume_yes: bool = False, ask=input) -> int:
+               rollback: bool = False, assume_yes: bool = False, ask=input,
+               finish: bool = False) -> int:
     """`aura update` (the same steps run when you ask Aura in the chat).
 
     From a release (installed by the installer from GitHub): read the
     release's SHA256SUMS, say what's new, and only on a yes download the
     package, check its SHA-256, install it. --check only looks;
     --rollback goes back to the newest kept older package. --from FOLDER
-    or a git checkout install that folder. Windows: a helper finishes the
-    install once Aura has closed — nothing for you to run. Your data and
-    settings stay (settings files only hold what you changed)."""
+    or a git checkout install that folder. Nothing installs while Aura runs:
+    every other open chat and service is listed and closes first, on a yes.
+    The new version is started once to check it; if it doesn't start, the
+    version from before is put back by itself; then the services start again.
+    Windows: that happens the moment this Aura exits. Your data and settings
+    stay (settings files only hold what you changed). --finish (used by the
+    Windows helper): start again the services closed for the update."""
     import sys
     from . import __version__
     from . import updater as U
+    if finish:
+        for line in U.finish_restart():
+            print("  " + line)
+        return 0
     lay = layout()
     print()
     if not lay or lay.get("method") != "uv-tool":
@@ -99,9 +157,22 @@ def cmd_update(from_dir: str | None = None, check_only: bool = False,
         except (EOFError, KeyboardInterrupt):
             return False
 
-    def finish(res: dict) -> int:
+    def done(res: dict) -> int:
         print(("  ✓ " if res["ok"] else "  ✗ ") + res["message"])
         return 0 if res["ok"] else 1
+
+    def make_room() -> bool:
+        """Everything else of Aura closes before anything installs — on a yes."""
+        rows, hub_up = running_for_update()
+        if rows or hub_up:
+            print("  to update, these close first:")
+            for line in describe_running(rows, hub_up):
+                print("    " + line)
+            if not yes("  close all of them and update? (open chats save first) [y/N] "):
+                print("nothing changed — nothing was closed or installed.")
+                return False
+        close_for_update(rows, hub_up)
+        return True
 
     if rollback:
         t = U.rollback_target()
@@ -113,7 +184,9 @@ def cmd_update(from_dir: str | None = None, check_only: bool = False,
         if not yes(f"go back to {v}? [y/N] "):
             print("nothing changed.")
             return 1
-        return finish(U.install(wheel, v, lay, verb="went back"))
+        if not make_room():
+            return 1
+        return done(U.install(wheel, v, lay, verb="went back"))
 
     if from_dir or lay.get("kind") in ("folder", None, "") and not os.environ.get("AURA_RELEASE_URL"):
         src = Path(from_dir or lay.get("source", "")).expanduser().resolve()
@@ -133,6 +206,8 @@ def cmd_update(from_dir: str | None = None, check_only: bool = False,
             if check_only:
                 print(f"update : installed from the folder {src}")
                 return 0
+            if not make_room():
+                return 1
             print(f"→ installing Aura from {src} ...")
             res = U.install(src, "the folder's version", lay)
             if res["ok"] and from_dir:
@@ -140,7 +215,7 @@ def cmd_update(from_dir: str | None = None, check_only: bool = False,
                 lay2 = layout() or lay
                 lay2.update({"kind": "folder", "source": str(src)})
                 (_aura_home() / "install.json").write_text(json.dumps(lay2, indent=1), encoding="utf-8")
-            return finish(res)
+            return done(res)
 
     info = U.check(lay)
     if not info["ok"]:
@@ -164,7 +239,9 @@ def cmd_update(from_dir: str | None = None, check_only: bool = False,
         print(f"  ✗ {e}")
         return 1
     print(f"  ✓ checked (SHA-256): {wheel.name}")
-    return finish(U.install(wheel, info["latest"], lay))
+    if not make_room():
+        return 1
+    return done(U.install(wheel, info["latest"], lay))
 
 
 def _remove_after_exit(paths: list[Path], detach=None) -> None:

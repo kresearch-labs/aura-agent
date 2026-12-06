@@ -50,6 +50,35 @@ def _claimed(rx: re.Pattern, text: str) -> list[str]:
     return out
 
 
+# "I've created three files", "the files have been saved" — a claim of making
+# files that names none (_CHANGED only catches named files)
+_MADE_FILES = re.compile(
+    r"\bi(?:'ve|\s+have)?\s+(?:now\s+|just\s+|also\s+|successfully\s+|already\s+)?"
+    r"(?:created|written|wrote|saved|made|generated|added)\b[^.\n]{0,50}?\bfiles?\b"
+    r"|\bfiles?\s+(?:have|has)\s+(?:now\s+)?been\s+(?:created|written|saved|made|added)\b"
+    r"|\b(?:files?\s+(?:were|was)\s+(?:created|written|saved))\b", re.I)
+# "I ran it", "I've executed the script"
+_RAN = re.compile(r"\bi(?:'ve|\s+have)?\s+(?:now\s+|just\s+|also\s+|successfully\s+)?"
+                  r"(?:ran|run|executed)\b", re.I)
+
+
+def unbacked_actions(answer: str, facts: dict) -> list[str]:
+    """Things the answer says Aura DID that nothing in this task did: files
+    made when no file was written (and nothing ran that could have written
+    one), something run when nothing ran. Plain findings; empty when the
+    answer only says what it did."""
+    out: list[str] = []
+    wrote = bool(facts.get("changed"))
+    ran = bool(facts.get("ran_anything"))
+    made = _claimed(_MADE_FILES, answer)
+    if made and not wrote and not ran:
+        out.append(f"the answer says '{made[0]}', but no file was written in this task")
+    did_run = _claimed(_RAN, answer)
+    if did_run and not ran:
+        out.append(f"the answer says '{did_run[0]}', but nothing was run in this task")
+    return out
+
+
 def _base(p: str) -> str:
     return str(p).replace("\\", "/").rsplit("/", 1)[-1].lower()
 

@@ -17,6 +17,7 @@ from .style import Style
 from .text import cut, width, wrap, wrap_text
 
 BLAST_ROLE = {"read": "tool_read", "write": "tool_write", "execute": "tool_exec"}
+DIFF_LINES = 6                   # Lines of a change shown in the chat (Ctrl+O: all)
 # read_file's line prefix: `12|` or, with line tags on, `12:a3|`
 _LINE_NO = re.compile(r"^\d+(?::[0-9a-f]{2})?\|")
 
@@ -150,7 +151,10 @@ def action_head(s: Style, kind: str, verb: str, target: str, w: int, ok: bool = 
                 status: str = "ok", timing: str = "") -> str:
     """One action line: icon (its kind's colour, or ✗/▲ when it failed or was
     refused), the action padded so details line up, the detail in gray."""
-    if ok:
+    if getattr(s, "reader", False):                # Screen reader: a word, not a symbol
+        icon = "action:" if ok else ("waiting:" if status in ("refused", "blocked",
+                                                              "awaiting_approval") else "failed:")
+    elif ok:
         icon = s(KIND_ROLE.get(kind, "tool_read"),
                  s.g({"explored": "explored", "changed": "changed", "ran": "ran"}.get(kind, "bullet")))
     elif status in ("refused", "blocked", "awaiting_approval"):
@@ -208,13 +212,58 @@ def _looks_json(text: str) -> bool:
 
 
 # ------------------------------------------------------------------- cells --
-def user_cell(text: str, s: Style, w: int) -> list[str]:
-    mark = s("user", s.g("arrow") + " ", bold=True)
-    body = wrap_text(text, w - 2, indent="  ", first_indent="")
-    out = [""]
-    for i, ln in enumerate(body):
-        out.append((mark if i == 0 else "  ") + s("strong", ln) if ln else "")
+def turn_rule(s: Style, w: int, label: str, when: str = "") -> str:
+    """The line that starts a part of a turn — `── you · 20:41 ─────` —
+    so your message, the work and the answer never run together. In
+    screen-reader mode a plain label instead (no drawing characters)."""
+    if getattr(s, "reader", False):
+        return label + ":"
+    r = s.g("rule")
+    head = f"{r}{r} {label}" + (f" {s.g('dot')} {when}" if when else "") + " "
+    return s("faint", head + r * max(0, w - width(head) - 1))
+
+
+def user_cell(text: str, s: Style, w: int, when: str = "") -> list[str]:
+    """Your message: a `you · time` line, then your words."""
+    body = wrap_text(text, w - 2, indent="  ", first_indent="  ")
+    return ["", turn_rule(s, w, "you", when)] + [s("strong", ln) if ln.strip() else ""
+                                                for ln in body]
+
+
+NOTE_LINES = 3                   # A working note shows this many lines (Ctrl+O: all)
+
+
+def note_cell(text: str, s: Style, w: int, full: bool = False) -> list[str]:
+    """What the model wrote on its way to an action ("I'll read the file
+    first…"): dim, small, marked as a note — never mistaken for the answer."""
+    lines = [ln for ln in wrap_text(" ".join(text.split()), max(20, w - 4),
+                                    indent="", first_indent="") if ln.strip()]
+    if not lines:
+        return []
+    more = 0 if full else max(0, len(lines) - NOTE_LINES)
+    keep = lines if full else lines[:NOTE_LINES]
+    if getattr(s, "reader", False):
+        return ["note: " + " ".join(keep) + (" …" if more else "")]
+    bar = s("faint", s.g("note")) + " "
+    out = [bar + s("dim", ln, italic=True) for ln in keep]
+    if more:
+        out[-1] += s("faint", " …")
     return out
+
+
+def answer_head(s: Style, w: int) -> list[str]:
+    """Where the answer starts — the only part that reads as the reply."""
+    return [turn_rule(s, w, "answer")]
+
+
+def checked_line(s: Style, changed: bool) -> str:
+    """What the final check did to this answer, in one quiet line."""
+    if getattr(s, "reader", False):
+        return ("checked: revised after checking it against what you said" if changed
+                else "checked: matches what you said")
+    if changed:
+        return "  " + s("warn", s.g("warn") + " revised after checking it against what you said")
+    return "  " + s("faint", s.g("tick") + " checked against what you said")
 
 
 def tool_cell(ev: dict, s: Style, w: int, verbose: bool = False,
@@ -334,26 +383,27 @@ def tool_cell(ev: dict, s: Style, w: int, verbose: bool = False,
                 before_txt = after.replace(new, old, 1)
                 a, r = stats(before_txt, after)
                 lines = render_diff(before_txt, after, path, s, w - 4,
-                                    max_lines=None if verbose else 14)
+                                    max_lines=None if verbose else DIFF_LINES)
             else:
                 a, r = stats(old, new)
                 lines = render_diff(old, new, path, s, w - 4,
-                                    max_lines=None if verbose else 14)
+                                    max_lines=None if verbose else DIFF_LINES)
         else:
             new = str(args.get("content", ""))
             if before is None:
                 n = new.count("\n") + (0 if new.endswith("\n") else 1)
                 detail([s("dim", f"new file · {n} line{'s' if n != 1 else ''}")])
                 lang = lang_for_path(path)
-                preview = new.splitlines()[:(40 if verbose else 6)]
+                preview = new.splitlines()[:(40 if verbose else 3)]
                 for ln in highlight("\n".join(preview), lang, s):
                     out.append(pad + cut(ln, w - 6))
                 if len(new.splitlines()) > len(preview):
-                    out.append(pad + s("faint", f"… {len(new.splitlines()) - len(preview)} more lines"))
+                    out.append(pad + s("faint", f"… {len(new.splitlines()) - len(preview)} more "
+                                                "lines (Ctrl+O)"))
                 return out
             a, r = stats(before, new)
             lines = render_diff(before, new, path, s, w - 4,
-                                max_lines=None if verbose else 14)
+                                max_lines=None if verbose else DIFF_LINES)
         detail([diff_summary(a, r, s) + ("" if "[fuzzy-match]" not in result
                                           else s("faint", "  (matched loosely)"))])
         out.extend(pad + l for l in lines)

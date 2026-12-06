@@ -995,6 +995,8 @@ class SelfTest:
                 # Seatbelt / Landlock / Docker stand in for bubblewrap — those
                 # go on to the containment probes below; with none, the note
                 # must say so plainly (Windows: a job object only)
+                if "windows process container" in note:
+                    return self._windows_box_probe(sandbox, run_sandboxed)
                 if not any(e in note for e in ("docker", "landlock", "seatbelt")):
                     assert proc.returncode == 0 and ("UNSANDBOXED" in note or "sandbox: none" in note), note
                     return "no OS sandbox here — honest fallback verified"
@@ -1048,6 +1050,35 @@ class SelfTest:
             return f"fs+net containment verified via {engine} in sandbox root"
         finally:
             _sh.rmtree(sandbox, ignore_errors=True)
+
+    @staticmethod
+    def _windows_box_probe(sandbox, run_sandboxed) -> str:
+        """Windows' process container: the project folder and the temp folder
+        are writable by design (sandbox_win), so the outside write is probed in
+        the home folder; the network must be off unless asked for."""
+        import secrets as _sec
+        import sys as _sys
+        from pathlib import Path as _P
+        proc, note = run_sandboxed("echo inside > inside.txt && type inside.txt",
+                                   sandbox, cwd=str(sandbox), timeout=30)
+        assert proc.returncode == 0 and "inside" in (proc.stdout or ""), note
+        outside = _P.home() / f"aura-box-probe-{_sec.token_hex(4)}.txt"
+        try:
+            proc, _ = run_sandboxed(f'echo pwned > "{outside}"', sandbox,
+                                    cwd=str(sandbox), timeout=30)
+            assert proc.returncode != 0 or not outside.exists(), (
+                "sandbox leak: write to the home folder succeeded")
+        finally:
+            if outside.exists():
+                outside.unlink()
+        dial = (f'"{_sys.executable}" -c "import socket; '
+                "socket.create_connection(('1.1.1.1', 53), 5)\"")
+        proc, _ = run_sandboxed(dial, sandbox, cwd=str(sandbox), timeout=30, network=False)
+        assert proc.returncode != 0, "sandbox leak: network reachable with network off"
+        proc, note_on = run_sandboxed("echo ok", sandbox, cwd=str(sandbox), timeout=30,
+                                      network=True)
+        assert proc.returncode == 0 and "network=on" in note_on, note_on
+        return "fs+net containment verified via the Windows process container"
 
     def _keybroker_wave3(self) -> str:
         """BUILD 6: keybroker custody rules — notebook metadata map holds NO

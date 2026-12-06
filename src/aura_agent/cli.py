@@ -1009,7 +1009,8 @@ def cmd_update(args) -> int:
     folder (--from); lifecycle.cmd_update / updater.py do the work."""
     from .lifecycle import cmd_update as _u
     return _u(getattr(args, "from_dir", None), check_only=getattr(args, "check", False),
-              rollback=getattr(args, "rollback", False), assume_yes=getattr(args, "yes", False))
+              rollback=getattr(args, "rollback", False), assume_yes=getattr(args, "yes", False),
+              finish=getattr(args, "finish", False))
 
 
 def cmd_uninstall(args) -> int:
@@ -2849,6 +2850,7 @@ def build_parser() -> argparse.ArgumentParser:
     upd.add_argument("--yes", "-y", action="store_true", help="don't ask (scripts)")
     upd.add_argument("--from", dest="from_dir", metavar="FOLDER",
                      help="install an unzipped Aura folder instead")
+    upd.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)
     upd.set_defaults(fn=cmd_update)
     au = sub.add_parser("auth",
                         help="show credentials: env keys + per-profile key "

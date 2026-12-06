@@ -34,7 +34,7 @@ _SCROLL_KEYS = ("pageup", "pagedown", "ctrl+home", "ctrl+end", "wheel_up", "whee
 from .markdown import MarkdownStream
 from .style import Style, detect_depth, guess_light_background, luminance_light
 from .term import Terminal
-from .text import cut, pad, width, wrap
+from .text import cut, pad, width, wrap, wrap_text
 
 RUNNING_OK = {"/status", "/context", "/todos", "/usage", "/help", "/keys",
               "/kill", "/steer", "/theme", "/debug", "/tools", "/memory", "/display",
@@ -103,6 +103,7 @@ class ChatApp:
         except Exception:      # noqa: BLE001
             pass
         self.s = Style(self._initial_theme(), depth, unicode)
+        self.s.reader = not unicode            # Screen-reader mode: plain labels, no drawings
         self.region = LiveRegion(self.term)
         self.fullscreen = False           # Tui fullscreen (full.py)
         self.editor = Editor(history=history.load(self.eng))
@@ -117,8 +118,7 @@ class ChatApp:
         self.chat_cost: float | None = None   # Dollars, when the model has a price (aura model price)
         self.activity = ""
         self.reasoning = ""
-        self.stream: MarkdownStream | None = None
-        self.answer_started = False
+        self.pend_text = ""                   # What the model is writing now: a note or the answer
         self.last_answer = ""
         self.last_tool_ev: dict | None = None
         self.before: dict = {}
@@ -347,6 +347,8 @@ class ChatApp:
         self.quit = True
 
     def _wire(self) -> None:
+        self.loop.defer_offers = True          # Offers come after the answer is on screen
+        self.loop.sink_buffers = True          # This screen holds the text until it knows what it is
         prev = getattr(self.loop, "on_event", None)
         log = None
         try:
@@ -709,15 +711,18 @@ class ChatApp:
             self._shell_done(*ev[1:])
 
     def _on_stream(self, kind: str, text) -> None:
+        """What the model writes waits in the live area (dim) until it is
+        known what it is: followed by an action it is a working note; the
+        text at the end of the turn is the answer."""
         if kind != "reasoning":
             self._end_thinking()
+        if kind == "restart":                  # The reply starts over: the half one goes
+            self.pend_text = ""
+            return
         if kind == "content" and text:
-            if self.stream is None:
-                self.stream = MarkdownStream(self.s, lambda: self.cw - 3)
             self.reasoning = ""
             self.activity = "writing"
-            self.last_answer += text
-            self._emit_answer(self.stream.feed(text))
+            self.pend_text += text
         elif kind == "reasoning" and text:
             if self.think_t0 is None:
                 self.think_t0 = time.monotonic()
@@ -726,6 +731,7 @@ class ChatApp:
             self.think_all = (self.think_all + text)[-20000:]
             self.activity = "thinking"
         elif kind == "tool_call" and isinstance(text, dict):
+            self._flush_answer()               # Written before an action: a note
             verb, _ = cells.tool_title(text.get("name", ""), {})
             self.activity = f"preparing {verb.lower()}"
 
@@ -745,11 +751,20 @@ class ChatApp:
                             italic=True)])
             return
         self._flush_answer()
-        from .text import wrap_text
         lines = wrap_text(" ".join(text.split()), max(20, self.cw - 4), indent="",
                           first_indent="")
         full = self.verbose or self.display == "everything"
-        keep = lines if full else _think_lines(text, max(20, self.cw - 4), 6)
+        if not full:
+            took = f"thought for {cells.fmt_secs(secs)}" if secs >= 2 else "thought"
+            if getattr(s, "reader", False):
+                self.say(self._gap() + [f"thinking: {took}"])
+                return
+            gist = " ".join(text.split())
+            self.say(self._gap() + [s("faint", f"{s.g('think')} {took}", italic=True)
+                                    + s("faint", f" {s.g('dot')} ")
+                                    + s("dim", cut(gist, max(10, self.cw - 30)), italic=True)])
+            return
+        keep = lines
         head = s("accent", s.g("think")) + " " + s("dim", "Thinking", italic=True) + (
             s("faint", f"  {cells.fmt_secs(secs)}") if secs >= 2 else "")
         out = self._gap() + [head]
@@ -758,31 +773,33 @@ class ChatApp:
         out += [s("faint", s.g("bar")) + " " + s("dim", ln, italic=True) for ln in keep]
         self.say(out + [""])
 
-    def _emit_answer(self, lines: list[str]) -> None:
-        if not lines:
-            return
-        out = []
-        for ln in lines:
-            if not self.answer_started and ln.strip():
-                out += self._gap()
-                out.append(self.s("assistant", self.s.g("bullet")) + " " + ln)
-                self.answer_started = True
-            else:
-                out.append("  " + ln if ln else "")
-        self.say(out)
-
     def _flush_answer(self) -> None:
-        if self.stream is not None:
-            self._emit_answer(self.stream.finish())
-            self.stream = None
-            if self.answer_started:
-                self.say([""])
-            self.answer_started = False
+        """What the model wrote before an action (or before anything else
+        that comes in between) is a working note: dim, short, marked."""
+        text, self.pend_text = self.pend_text, ""
+        if text.strip():
+            full = self.verbose or self.display == "everything"
+            self.say(self._gap() + cells.note_cell(text, self.s, self.cw, full=full))
+
+    def _show_answer(self, text: str) -> None:
+        """The answer: its own `answer` line, then the reply in full."""
+        if not text.strip():
+            return
+        stream = MarkdownStream(self.s, lambda: self.cw - 3)
+        body = stream.feed(text) + stream.finish()
+        self.last_answer = text
+        out = self._gap() + cells.answer_head(self.s, self.cw)
+        checked, self.checked = getattr(self, "checked", None), None
+        if checked is not None:                # The final check ran: say what it did
+            out.append(cells.checked_line(self.s, bool(checked)))
+        out += [("  " + ln) if ln else "" for ln in body]
+        self.say(out + [""])
 
     def _on_agent_event(self, kind: str, d: dict) -> None:
         s, w = self.s, self.cw
         if kind == "llm_start":
             self.turn_steps += 1
+            self._flush_answer()               # Text from a call that ended without the answer
         if kind == "tool_start":
             self._unacted = []                 # The model acted after reading them
             self._end_thinking()
@@ -853,9 +870,10 @@ class ChatApp:
                     _before >= 4000 and self.ctx_used < 0.7 * _before:
                 why = getattr(self, "_ctx_why", "") or "older parts left out of this call"
                 self._ctx_why = ""
-                self.say(cells.notice_cell(
-                    f"context {cells.fmt_tokens(_before)} → {cells.fmt_tokens(self.ctx_used)} "
-                    f"— {why}", s, w, "info"))
+                if self.verbose or self.state.get("debug_raw"):    # The meter shows it
+                    self.say(cells.notice_cell(
+                        f"context {cells.fmt_tokens(_before)} → {cells.fmt_tokens(self.ctx_used)} "
+                        f"— {why}", s, w, "info"))
             self.ctx_marks = (int(d.get("trim_at") or 0), int(d.get("compact_at") or 0))
             gov = getattr(self.loop, "governor", None)
             at = self.ctx_marks[1]
@@ -863,9 +881,10 @@ class ChatApp:
                 if not self.ctx_warned:
                     self.ctx_warned = True
                     self.say(cells.notice_cell(
-                        f"context {100 * self.ctx_used // gov.ctx}% — Aura summarizes older "
-                        f"messages at {100 * at // gov.ctx}% ({cells.fmt_tokens(at)}) on its "
-                        "own; /compact does it now, /new starts fresh", s, w, "warn"))
+                        f"context {100 * self.ctx_used // gov.ctx}% — at {100 * at // gov.ctx}% "
+                        f"({cells.fmt_tokens(at)}) Aura leaves the oldest part out of the model's "
+                        "view on its own (nothing is summarized; it stays in the chat's files); "
+                        "/compact does it now, /new starts fresh", s, w, "warn"))
             elif self.ctx_used < 0.7 * (at or gov.ctx if gov else 1):
                 self.ctx_warned = False            # After a summary: warn again next time
         elif kind == "steer":
@@ -884,14 +903,17 @@ class ChatApp:
                 else:
                     what = " sent to the task: "
                 self.say(["  " + s("faint", s.g("queue") + what) + s("dim", cut(txt, w - 46))])
+        elif kind == "answer_checked":
+            self.checked = bool(d.get("changed"))
+        elif kind == "notice" and d.get("status"):
+            # a passing state ("checking the answer…"): the activity line, not the chat
+            self.activity = str(d.get("text", "")).strip().rstrip("…").strip()
         elif kind == "notice":
-            self._flush_answer()
             if str(d.get("text", "")).startswith("new task —"):
                 self._ctx_why = "earlier tasks in this chat left out (not needed for this one)"
             self.say(cells.notice_cell(str(d.get("text", "")), s, w,
                                        "info" if d.get("calm") else "warn"))
         elif kind == "team":                   # Teams: a team card
-            self._flush_answer()
             self.say(cells.team_cell(d, s, w))
             if d.get("kind") in ("started", "done", "collision", "blocked"):
                 self.team_state = (d.get("kind"), bool(d.get("queued")))
@@ -912,9 +934,10 @@ class ChatApp:
                     s, w, "info"))
                 self._ctx_why = "oldest part of the chat left the model's view"
             else:
-                self.say(cells.notice_cell("older messages summarized to make room "
-                                           "(your rules are kept word for word)", s, w, "info"))
-                self._ctx_why = "older messages summarized"
+                self.say(cells.notice_cell(
+                    "the oldest part of this chat left the model's view to make room (nothing "
+                    "summarized; it's all in the chat's files, found when needed)", s, w, "info"))
+                self._ctx_why = "oldest part of the chat left the model's view"
             self.ctx_used = 0                  # Re-measured now, not at the next reply
         elif kind == "reviewer_error":
             self.say(cells.notice_cell("the second-opinion reviewer failed: "
@@ -930,6 +953,9 @@ class ChatApp:
             self.say(cells.notice_cell(f"{d.get('count', '?')} reads run at once", s, w, "info"))
         elif kind == "intent_drift" and not (self.verbose or self.state.get("debug_raw")):
             pass                     # The drift check is noisy; Ctrl+O shows it
+        elif kind in ("loopwatch", "reviewer_ran") and not (self.verbose
+                                                          or self.state.get("debug_raw")):
+            pass                     # Aura's own guards: Ctrl+O shows them
         elif kind in ("loopwatch", "reviewer_ran", "intent_drift", "result_recorded"):
             try:
                 from ..run_narrator import watch_note
@@ -1043,7 +1069,7 @@ class ChatApp:
                 text = expand_mentions(text, self.workspace)
             except Exception:      # noqa: BLE001
                 pass
-        self.say(cells.user_cell(shown, self.s, self.cw))
+        self.say(cells.user_cell(shown, self.s, self.cw, time.strftime("%H:%M")))
         # images: a dragged-in file path, or one taken with /image (pending)
         try:
             from ..image_paste import image_paths, vision_note
@@ -1086,8 +1112,8 @@ class ChatApp:
         self.activity = "thinking"
         self.reasoning = ""
         self.last_answer = ""
-        self.stream = None
-        self.answer_started = False
+        self.pend_text = ""
+        self.checked = None                     # The final check: None = not run, else changed?
         self._title(busy=True)
         session = self.ctx.session
         threading.Thread(target=self._turn_thread, args=(session, text),
@@ -1223,9 +1249,7 @@ class ChatApp:
             self.say(cells.notice_cell(f"review of {res['label']} — "
                                        f"{cells.fmt_secs(time.monotonic() - self.turn_t0)}",
                                        self.s, self.cw, "info"))
-        self.stream = MarkdownStream(self.s, lambda: self.cw - 3)
-        self._emit_answer(self.stream.feed(res.get("report") or ""))
-        self._flush_answer()
+        self._show_answer(res.get("report") or "")
         from .. import review as RV
         if RV.found_problems(res.get("report") or ""):
             report = res["report"]
@@ -1328,14 +1352,16 @@ class ChatApp:
 
     def _turn_done(self, rec, err) -> None:
         s, w = self.s, self.cw
-        self._flush_answer()
+        final = str(getattr(rec, "content", "") or "") if rec is not None else ""
+        stopped_now = bool(err) or self.cancel.is_set() or bool(self.state.get("killed"))
+        if stopped_now or not (final.strip() or self.pend_text.strip()):
+            self._flush_answer()               # Stopped part-way: what was written is a note
+        else:
+            # the answer as it came out of the final check (it may differ from
+            # what streamed); what streamed was its draft
+            text, self.pend_text = (final if final.strip() else self.pend_text), ""
+            self._show_answer(text)
         self._title_later()
-        if rec is not None and not self.last_answer and getattr(rec, "content", ""):
-            # nothing streamed (a server without streaming): show it now
-            self.stream = MarkdownStream(s, lambda: self.cw - 3)
-            self.last_answer = rec.content
-            self._emit_answer(self.stream.feed(rec.content))
-            self._flush_answer()
         elapsed = time.monotonic() - self.turn_t0
         stopped = bool(self.state.get("killed")) or self.cancel.is_set()
         problem = err or (getattr(rec, "error", None) if rec is not None else None)
@@ -1412,6 +1438,11 @@ class ChatApp:
         cmds, self.later_cmds = self.later_cmds, []
         for c in cmds:
             self.run_command(c)
+        if getattr(self.loop, "_lsp_later", None):
+            # an offer this task brought up (an error checker to install):
+            # now, below the answer — its card waits for you like any other
+            threading.Thread(target=self.loop._offer_checker_now,
+                             kwargs={"stopped": stopped}, daemon=True).start()
         if self.pending and not self.running:
             self.start_turn(self.pending.pop(0))
 
@@ -1931,8 +1962,10 @@ class ChatApp:
         s = self.s
         q = str(ov["q"])
         team = q.startswith("[team] ")
+        body = wrap_text(q[len("[team] "):] if team else q, max(20, self.cw - 8),
+                         indent="    ", first_indent="")
         lines = ["  " + s("accent", "▌TEAM" if team else "?", bold=True) + " "
-                 + s("strong", q[len("[team] "):] if team else q)]
+                 + s("strong", body[0] if body else "")] + [s("strong", b) for b in body[1:]]
         lines.append("    " + (s("user", s.g("arrow") + " " + answer) if answer
                                else s("faint", "(no answer — Aura continues on its own)")))
         self.say(lines)
@@ -2591,15 +2624,11 @@ class ChatApp:
         s, w = self.s, self.w
         out: list[str] = []
         # 1. what is being written right now
-        if self.running and self.stream is not None:
-            pend = self.stream.pending()
-            if pend:
-                body = pend[-12:]
-                for i, ln in enumerate(body):
-                    if i == 0 and not self.answer_started and ln.strip():
-                        out.append(s("assistant", s.g("bullet")) + " " + ln)
-                    else:
-                        out.append("  " + ln if ln else "")
+        if self.running and self.pend_text.strip():
+            tail = wrap_text(" ".join(self.pend_text.split()), max(20, w - 6), indent="",
+                             first_indent="")[-6:]
+            for ln in tail:
+                out.append("  " + s("faint", s.g("note")) + " " + s("dim", ln))
         # 2. activity
         if self.running:
             spin = s.g("spin")
@@ -3063,7 +3092,9 @@ class ChatApp:
             out.append("    " + s("warn", "what should Aura do instead? ")
                        + s("faint", "type it in the box below · Enter sends · Esc back"))
         else:
-            out.append("    " + s("faint", "↑↓ Enter · 1-3 · y/a/n · Esc = no"))
+            opts = self._approval_options(req)
+            keys = "y/a/n" if any(o[0] == "always" for o in opts) else "y/n"
+            out.append("    " + s("faint", f"↑↓ Enter · 1-{len(opts)} · {keys} · Esc = no"))
         return out
 
     def _filtered(self, ov) -> list:

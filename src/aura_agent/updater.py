@@ -171,37 +171,105 @@ def result_file() -> Path:
     return _home() / "update-result.json"
 
 
+def restart_file() -> Path:
+    """The background pieces closed for an update, started again after it."""
+    return _home() / "update-restart.json"
+
+
+def previous_package() -> tuple[str, Path] | None:
+    """The package of the version running now (to go back to if the new one
+    doesn't start), else the newest older one kept."""
+    for v, w in kept():
+        if v == __version__:
+            return v, w
+    return rollback_target()
+
+
+def _exe(lay: dict) -> Path:
+    return Path(lay.get("bin_dir", "")) / ("aura.exe" if os.name == "nt" else "aura")
+
+
+def _starts(lay: dict, version: str) -> tuple[bool, str]:
+    """Does the installed aura command start, and is it the version wanted?"""
+    try:
+        v = subprocess.run([str(_exe(lay)), "--version"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+    out = ((v.stdout or "") + (v.stderr or "")).strip()
+    exact = bool(re.match(r"^\d", version or ""))       # A folder install has no number here
+    return v.returncode == 0 and (not exact or version in out), out[:200]
+
+
+def finish_restart() -> list[str]:
+    """Start again the background pieces that were closed for the update (the
+    team hub, the scheduled-jobs watcher…), with whatever version is now
+    installed. Lines saying what happened."""
+    from . import running as R
+    f = restart_file()
+    try:
+        recs = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    f.unlink(missing_ok=True)
+    out = []
+    for r in recs:
+        ok = R.start_again(r)
+        out.append(f"{'started again' if ok else 'could not start again'}: "
+                   f"{R.KINDS.get(r.get('kind'), r.get('kind'))}")
+    return out
+
+
 def install(wheel: Path, version: str, lay: dict | None = None, verb: str = "updated") -> dict:
-    """Install a checked package. {ok, now: bool, message}.
+    """Install a checked package, once everything of Aura is closed. {ok,
+    now: bool, message}. The new aura command is started once to check it;
+    if it doesn't start (or isn't that version) the version from before is
+    put back by itself. Then the background pieces closed for it start again.
     Windows can't replace the Python Aura is running from, so there a small
-    helper waits for Aura to close, installs, and leaves update-result.json
-    (told at the next start). Elsewhere it is installed now."""
+    helper does all of it the moment this Aura exits, and leaves
+    update-result.json (told at the next start)."""
     from .lifecycle import _uv_env
     lay = lay if lay is not None else (layout() or {})
     if lay.get("method") != "uv-tool" or not Path(lay.get("uv", "")).exists():
         return {"ok": False, "now": True,
                 "message": "this Aura wasn't installed by Aura's installer, so it can't update itself"}
+    prev = previous_package()
     if os.name == "nt":
-        _install_after_exit(lay, wheel, version)
+        _install_after_exit(lay, wheel, version, prev)
         return {"ok": True, "now": False,
-                "message": f"Aura {version} is checked and ready — it goes in as soon as Aura closes "
-                           "(nothing to run; the next start says how it went)"}
+                "message": f"Aura {version} is checked — it goes in the moment this Aura closes; the "
+                           "next start says how it went (the version from before comes back by "
+                           "itself if the new one doesn't start)"}
     r = subprocess.run(_uv_argv(lay, wheel), env=_uv_env(lay), capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if r.returncode != 0:
-        return {"ok": False, "now": True,
-                "message": "the install failed: " + (r.stderr or r.stdout).strip()[-400:]}
-    exe = Path(lay.get("bin_dir", "")) / "aura"
-    v = subprocess.run([str(exe), "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if v.returncode != 0:
-        return {"ok": False, "now": True, "message": "the new aura command doesn't run: "
-                + (v.stderr or "").strip()[:200]}
-    _record(lay, wheel, version)
-    return {"ok": True, "now": True, "message": f"{verb} {__version__} → {version} — restart Aura to use it"}
+    good, detail = (r.returncode == 0, (r.stderr or r.stdout).strip()[-400:])
+    if good:
+        good, detail = _starts(lay, version)
+    if good:
+        _record(lay, wheel, version)
+        lines = finish_restart()
+        return {"ok": True, "now": True,
+                "message": f"{verb} {__version__} → {version}; the new Aura starts and runs"
+                           + ("; " + "; ".join(lines) if lines else "")
+                           + " — open Aura again to use it"}
+    back = ""
+    if prev:
+        pv, pw = prev
+        rb = subprocess.run(_uv_argv(lay, pw), env=_uv_env(lay), capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
+        back = (f" — went back to {pv}" if rb.returncode == 0 and _starts(lay, pv)[0]
+                else f" — and going back to {pv} failed too: aura update --rollback")
+    lines = finish_restart()
+    return {"ok": False, "now": True,
+            "message": f"Aura {version} didn't start ({detail[:200]}){back}"
+                       + ("; " + "; ".join(lines) if lines else "")}
 
 
-def _install_after_exit(lay: dict, wheel: Path, version: str) -> None:
-    """Windows: a hidden helper waits for this Aura to exit, then installs
-    the checked package and writes update-result.json."""
+def _install_after_exit(lay: dict, wheel: Path, version: str,
+                        prev: tuple[str, Path] | None = None) -> None:
+    """Windows: a hidden helper waits for this Aura to exit, installs the
+    checked package, checks the new aura command starts as that version (else
+    puts the one from before back), starts the closed background pieces again
+    and writes update-result.json."""
     from .lifecycle import _uv_env
     import tempfile
     home = _home()
@@ -211,7 +279,8 @@ def _install_after_exit(lay: dict, wheel: Path, version: str) -> None:
                                                   if k.startswith("UV_")},
             "pid": os.getpid(), "from": __version__, "to": version, "wheel": str(wheel),
             "exe": str(Path(lay.get("bin_dir", "")) / "aura.exe"), "result": str(res),
-            "layout": str(home / "install.json")}
+            "layout": str(home / "install.json"),
+            "back_argv": _uv_argv(lay, prev[1]) if prev else [], "back_to": prev[0] if prev else ""}
     pf = Path(tempfile.gettempdir()) / f"aura-update-{os.getpid()}.json"
     pf.write_text(json.dumps(plan), encoding="utf-8")
     # the helper runs on the uv-managed Python? no — that is the one being
@@ -226,13 +295,20 @@ $out = & $a[0] $a[1..($a.Count - 1)] 2>&1 | Out-String
 $ok = ($LASTEXITCODE -eq 0)
 $ver = ""
 if ($ok) { try { $ver = (& $p.exe --version 2>$null | Out-String).Trim() } catch { $ok = $false } }
-if ($ok -and $ver) {
+$ok = [bool]($ok -and $ver -and ($ver -like ("*" + $p.to + "*") -or $p.to -notmatch '^\d'))
+$back = ""
+if ($ok) {
   $l = Get-Content -Raw -Path $p.layout | ConvertFrom-Json
   $l | Add-Member -Force kind "release"; $l | Add-Member -Force source $p.wheel
   $l | Add-Member -Force version $p.to
   $l | ConvertTo-Json | Set-Content -Path $p.layout -Encoding UTF8
+} elseif ($p.back_argv.Count -gt 0) {
+  $b = @($p.back_argv)
+  $null = & $b[0] $b[1..($b.Count - 1)] 2>&1 | Out-String
+  $back = $p.back_to
 }
-$r = [ordered]@{ ok = [bool]($ok -and $ver); from = $p.from; to = $p.to; version = $ver
+try { $null = & $p.exe update --finish 2>&1 | Out-String } catch { }
+$r = [ordered]@{ ok = $ok; from = $p.from; to = $p.to; version = $ver; went_back = $back
                  detail = $out.Substring([Math]::Max(0, $out.Length - 600)); at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 $r | ConvertTo-Json | Set-Content -Path $p.result -Encoding UTF8
 Remove-Item -Force $args[0] -ErrorAction SilentlyContinue
@@ -314,5 +390,9 @@ def last_result() -> str | None:
         pass
     if r.get("ok"):
         return f"updated {r.get('from')} → {r.get('to')} ✓"
+    if r.get("went_back"):
+        return (f"Aura {r.get('to')} didn't start after installing, so {r.get('went_back')} was put "
+                f"back — this is the version running now. "
+                f"({str(r.get('detail') or '').strip()[-200:]})")
     return (f"the update to {r.get('to')} didn't finish — Aura {r.get('from')} is still installed. "
             f"Ask to update again. ({str(r.get('detail') or '').strip()[-200:]})")

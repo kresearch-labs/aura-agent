@@ -1588,14 +1588,10 @@ class AgentLoop:
                         if _rep:
                             raw = raw + "\n" + _rep
                         # No checker for this language here: a card offers it
-                        # once
-                        from ..lsp_offer import maybe_offer
-                        _off = maybe_offer(
-                            str(args["path"]), Path(getattr(self, "work_dir", None) or self.root),
-                            getattr(self.m, "asker", None),
-                            lambda t: self.on_event("notice", {"text": t, "calm": True}))
-                        if _off:
-                            raw = raw + "\n" + _off
+                        # once — after the answer, never in the middle of the work
+                        if not getattr(self, "_lsp_later", None):
+                            self._lsp_later = (str(args["path"]),
+                                               Path(getattr(self, "work_dir", None) or self.root))
                 except Exception as _swallowed:      # noqa: BLE001
                     log_swallowed("loop.lsp", _swallowed)
             data = (raw if isinstance(raw, bytes)
@@ -1768,7 +1764,23 @@ class AgentLoop:
         self._after_exchange(session, _from_seq, stopped=bool(kill_check()))
         self._skills_outcome(rec)
         self._teams_finish(rec)
+        if not getattr(self, "defer_offers", False):  # The chat screen offers after it shows the answer
+            self._offer_checker_now(stopped=bool(kill_check()))
         return rec
+
+    def _offer_checker_now(self, stopped: bool = False) -> None:
+        """The error-checker offer for a language this run wrote (lsp_offer),
+        made once the answer is there — a card in the middle of the work
+        breaks it up."""
+        later, self._lsp_later = getattr(self, "_lsp_later", None), None
+        if not later or stopped or getattr(self, "parent_run", ""):
+            return
+        try:
+            from ..lsp_offer import maybe_offer
+            maybe_offer(later[0], later[1], getattr(self.m, "asker", None),
+                        lambda t: self.on_event("notice", {"text": t, "calm": True}))
+        except Exception as _swallowed:                # noqa: BLE001
+            log_swallowed("loop.lsp_offer", _swallowed)
 
     def _recent_user_words(self, session) -> str:
         """The person's own recent words in this chat's open part, in order,
@@ -2349,6 +2361,7 @@ class AgentLoop:
         self._changed_files = []
         self._tests_edited = []
         self._added, self._ran_anything = [], False     # claim_check: per task
+        self._unbacked_sent_back = False
         self._reached_outside = False
         self._task_text = task
         self._dont_touch = dont_touch(task)
@@ -3398,6 +3411,34 @@ class AgentLoop:
             usage=res.usage or None)
         return res, messages
 
+    def _unbacked_check(self, session, res, step: int) -> bool:
+        """Code only, no model call. True = a note was added and the run goes
+        on one more step (once per task); the second time the person is told."""
+        if getattr(self, "parent_run", "") or not (res.content or "").strip():
+            return False
+        try:
+            from ..claim_check import unbacked_actions
+            found = unbacked_actions(res.content or "", {
+                "changed": list(getattr(self, "_changed_files", []) or []),
+                "ran_anything": bool(getattr(self, "_ran_anything", False))})
+        except Exception as _swallowed:                   # noqa: BLE001
+            log_swallowed("loop.unbacked_check", _swallowed)
+            return False
+        if not found:
+            return False
+        if not getattr(self, "_unbacked_sent_back", False):
+            self._unbacked_sent_back = True
+            from ..notes import aura_note
+            session.note(aura_note(
+                "Your answer was not shown. It says: " + "; ".join(found) + ". If the work "
+                "needs it, do it now with the tools (write the files, run the command). If "
+                "not, answer again and say plainly what you did and what you did not do."),
+                step=step)
+            return True
+        for f in found:
+            self.on_event("notice", {"text": f})
+        return False
+
     def _find_way_check(self, session, task: str, res, step: int) -> bool:
         """find_way.py layer 3: only with the toggle on, only when the answer
         has can't-words (most answers cost nothing), once per run, one small
@@ -3426,8 +3467,8 @@ class AgentLoop:
         return True
 
     # The final check's one question: is the answer CORRECT for what was asked?
-    # It changes an answer only with proof from the chat — never because it
-    # cannot see something.
+    # It changes an answer only with proof from the chat — never
+    # because it cannot see something.
     CHECK_ASK = (
         "Check the draft answer to the user's last message before it is shown. Is it "
         "CORRECT for what they asked, given everything here?\n"
@@ -3453,6 +3494,34 @@ class AgentLoop:
         "If all of it is right, reply exactly OK. If not, reply with the corrected answer "
         "only. Respect a question about the past. Never replace an answer with a "
         "question. No tools.")
+
+    @staticmethod
+    def _verdict_of(text: str) -> str:
+        """What follows the last VERDICT: line. The ASSUMES notes before it are
+        never shown: notes with no VERDICT keep the draft (OK). A reply in
+        neither form (only OK, or only the corrected answer) is read as it is."""
+        text = text or ""
+        found = list(re.finditer(r"(?im)^[\W_]*VERDICT[\W_]*:", text))
+        if found:
+            return text[found[-1].end():].strip()
+        if re.search(r"(?im)^[\W_]*ASSUMES[\W_]*:", text):
+            return "OK"                         # Notes and no verdict: the draft stays
+        first = next((ln for ln in text.splitlines() if ln.strip()), "")
+        if re.match(r"^[\W_]*(OK|NO_CONTRADICTION)\b", first, re.I):
+            return "OK"                         # "OK" and then its reasons: still OK
+        return text.strip()
+
+    @staticmethod
+    def _log_check(row: dict) -> None:
+        """Test runs only (AURA_CHECK_LOG = a file): what each check did."""
+        path = os.environ.get("AURA_CHECK_LOG", "").strip()
+        if not path:
+            return
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     def _check_in_chat(self, draft: str, evidence: str):
         """The final check: a second look at the SAME chat the answer was written
@@ -3563,7 +3632,7 @@ class AgentLoop:
         try:
             recent = self._recent_user_words(session)
             self._checked_for = (task, res.content)
-            self.on_event("notice", {"calm": True,
+            self.on_event("notice", {"calm": True, "status": True,
                                      "text": "checking the answer against what you said…"})
             checked = self._check_in_chat(res.content or "", recent)
         except Exception as _swallowed:                # noqa: BLE001
@@ -3571,19 +3640,25 @@ class AgentLoop:
             return res
         if checked is None:
             return res
-        answer = (getattr(checked, "content", "") or "").strip()
+        reply = (getattr(checked, "content", "") or "").strip()
+        answer = self._verdict_of(reply)
         # a forget request earlier in the chat that was never acted on: the
         # check found it — the same code as the answer's own forget line acts on
         # it (the person's words checked; hidden from then on)
-        if "[forget:" in answer.lower():
+        if "[forget:" in reply.lower():
             try:
-                answer = self._apply_forget_lines(session, answer)
+                if "[forget:" in answer.lower():
+                    answer = self._apply_forget_lines(session, answer)
+                else:                                  # The line came before VERDICT
+                    self._apply_forget_lines(session, reply)
             except Exception as _swallowed:            # noqa: BLE001
                 log_swallowed("loop.check_forget_line", _swallowed)
         from ..habit_line import strip_lines as _strip
         answer = _strip(answer).strip()
+        draft_was = res.content or ""
         if answer and not re.match(r"^\W*(OK|NO_CONTRADICTION)\W*$", answer, re.I):
-            if not getattr(self, "_held_answer", False):
+            self.on_event("answer_checked", {"changed": True})
+            if not getattr(self, "_held_answer", False) and not getattr(self, "sink_buffers", False):
                 # the draft already streamed (nothing related was known when it
                 # started): say plainly that this answer replaces it
                 self.on_event("notice", {"text": (
@@ -3596,8 +3671,13 @@ class AgentLoop:
                     self._delta_printer_raw()("content", "\n\n" + answer)
                 except Exception as _swallowed:    # noqa: BLE001
                     log_swallowed("loop.show_revised", _swallowed)
+            self._log_check({"changed": True, "question": task[:300], "draft": draft_was[:2000],
+                             "check": reply[:4000]})
             res.content = answer
             self._checked_for = (task, res.content)
+            return res
+        self.on_event("answer_checked", {"changed": False})
+        self._log_check({"changed": False, "question": task[:300], "check": reply[:4000]})
         return res
 
     def _finish_or_resume(self, session, messages: list, res, step: int,
@@ -3636,6 +3716,12 @@ class AgentLoop:
         # find_way.py (the user's /findaway): an answer that gives up because
         # something is missing gets one note and one more step
         if self._find_way_check(session, task, res, step):
+            return None, list(session.messages)
+
+        # The answer says it made files or ran something that nothing in this
+        # task did (claim_check): sent back once to do it or say so; still so
+        # after that → the person is told plainly, above the answer
+        if self._unbacked_check(session, res, step):
             return None, list(session.messages)
 
         # At a clean exit, check the named files on disk; if any are missing
@@ -4419,8 +4505,12 @@ class AgentLoop:
         box = {"h": StreamHider(lambda t: fn("content", t))}
 
         # an answer that will be checked is held until the check is done, then
-        # shown whole (the chat UI shows a reply that didn't stream at the end)
-        self._held_answer = self._check_due(getattr(self, "_session_ref", None))
+        # shown whole (the chat UI shows a reply that didn't stream at the end).
+        # A screen that holds the text itself until it knows what it is
+        # (sink_buffers: the chat screen) gets it as it comes — its notes show
+        # live — and shows the checked answer at the end.
+        self._held_answer = (self._check_due(getattr(self, "_session_ref", None))
+                             and not getattr(self, "sink_buffers", False))
 
         def hide(kind, text):
             if kind == "content":
