@@ -1459,36 +1459,32 @@ def _todos(ctx, parts, line):
 
 @command("/memory")
 def _memory(ctx, parts, line):
-    """What Aura knows about you (shared by your chats), what you asked it to
-    forget, and — only with the option memory.files on — the MEMORY.md /
-    USER.md notes."""
-    from . import cheatsheet as CS
+    """How Aura remembers (your chat files, indexed as the chat goes), what you
+    asked it to forget, and — only with the option memory.files on — the
+    MEMORY.md / USER.md notes."""
+    from . import forget_list as FL
     from .options import get as _opt
     files_on = bool(_opt("memory.files"))
     sub = parts[1].lower() if len(parts) > 1 else ""
     if sub in ("forget", "rm", "remove"):
         what = " ".join(parts[2:]).strip()
         if not what:
-            ui.info("usage: /memory forget <words of the fact or topic>")
+            ui.info("usage: /memory forget <the words to forget>")
             return Result()
         sess = getattr(ctx, "session", None)
         chat = Path(getattr(sess, "path", "") or "").stem
-        gone = CS.forget(what, ts=time.time(), chat=chat,
-                         seq=int(getattr(sess, "seq", 0) or 0), topic=what)
+        FL.forget(what, ts=time.time(), chat=chat, seq=int(getattr(sess, "seq", 0) or 0),
+                  hide_also=[what], chat_id=str(getattr(sess, "id", "") or ""))
         if files_on:
             from .memory_store import forget as _files_forget
             _files_forget(ctx.eng, what)
-        ui.success(f"forgotten: {what} — Aura won't see or use it again (your chat files "
-                   "still have it)" + ("" if gone else " · nothing in what Aura knows "
-                                       "matched; it is kept out from now on"))
+        ui.success(f"forgotten: {what} — Aura won't see or use it again in this chat "
+                   "(your chat file still has it)")
         return Result()
-    text = CS.everything(max_chars=6000)
-    gone_list = CS.forgotten_block()
-    if text:
-        print(ui.muted(text))
-    else:
-        ui.info("Aura knows nothing about you yet — it notes lasting facts from your own "
-                "words when a chat file fills up")
+    ui.info("Aura remembers through your chats themselves: every message is kept word for "
+            "word and indexed as the chat goes; before an answer it finds what bears on it "
+            "and shows it with its date, next to anything you said later that changed it")
+    gone_list = FL.forgotten_block(getattr(getattr(ctx, "session", None), "path", None) or "")
     if gone_list:
         print(ui.muted("forgotten at your request:\n"
                        + "\n".join(gone_list.splitlines()[1:])))

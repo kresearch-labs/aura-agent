@@ -132,7 +132,7 @@ TOOLSETS: tuple[Toolset, ...] = (
              "investigate"),
             big_model=True),
     Toolset("memory", "remember facts and your preferences between chats",
-            ("memory_write", "memory_forget", "history_search", "recall", "decisions",
+            ("memory_write", "memory_forget", "history_search", "recall",
              "date_calc"),
             ("remember", "always", "never", "prefer", "preference",
              "from now on", "next time", "in future", "don't forget",

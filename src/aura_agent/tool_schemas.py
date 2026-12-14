@@ -558,17 +558,6 @@ SCHEMAS["date_calc"] = {"type": "function", "function": {
         "to_tz": {"type": "string", "description": "UTC offset to convert to, e.g. -08:00"}},
         "required": ["op"]}}}
 
-SCHEMAS["decisions"] = {"type": "function", "function": {
-    "name": "decisions",
-    "description": (
-        "Read-only: facts about the person from their OTHER chats, kept by Aura "
-        "automatically (you never add to it). Use it ONLY when this chat has nothing "
-        "about what you need, or when they ask what you know about them. Anything said "
-        "in this chat is newer and wins over it."),
-    "parameters": {"type": "object", "properties": {
-        "action": {"type": "string", "enum": ["list"]}},
-        "required": []}}}
-
 SCHEMAS["notebook_edit"] = {"type": "function", "function": {
     "name": "notebook_edit",
     "description": (
@@ -913,7 +902,6 @@ MAIN_AGENT_TOOLS: list[str] = ['delegate',
  'locate',
  'notebook_edit',
  'recall',
- 'decisions',
  'date_calc',
  'code_nav',
  'history_search',

@@ -144,25 +144,35 @@ stop it with Esc, and shows approvals as cards with the change previewed.
 
 - **A chat keeps everything you said.** A long chat is stored as a chain
   of chat files (`memory.part_tokens`, 100k tokens each); a full file is
-  put away unchanged and every exchange in it gets one index line. The
-  model keeps as much of the chat in view as its context allows.
-- **When an answer depends on what you said before**, Aura searches this
-  chat first and shows the model the earlier messages it found, with
-  their dates. Only when this chat has nothing on the topic does it use
-  what it knows from your other chats.
-- **What Aura knows** is one short list shared by your chats: lasting
-  facts in your own words, each as true now, no longer true, or unclear,
-  with the date you said it. It is written when a chat file is put away
-  (`memory.facts`), never from Aura's own guesses. `/memory` shows it.
+  put away unchanged. The model keeps as much of the chat in view as its
+  context allows.
+- **Every exchange is indexed as the chat goes**: one line with your exact
+  words and what was done (files changed, commands and tests that failed
+  or passed), written by code at once; then, in the background while you
+  read the answer, the model adds what it was about and whether it changes
+  something you said earlier ("I gave my old laptop to my sister" changes
+  "my backups run on the old laptop"). In a long run the line is updated as
+  the work goes. A new work stretch starts after a break of over an hour.
+- **When an answer depends on what you said before**, Aura reads the
+  chat's map (one line per work stretch, the current stretch in full),
+  searches every exchange of this chat, and shows the model the earlier
+  messages it found, with their dates — each next to any later message
+  that changes it, marked "later … changes #N" — also when that later
+  message was in another of your chats. Aura keeps no separate list of
+  facts about you: the chats themselves are the memory. Before the answer,
+  one short call reads what was found and works out what is true now (what
+  it was, what it is now, and what that means for your message). `/memory`
+  explains this and lists what you asked to forget in this chat.
 - **Every answer is checked before you see it** (in a chat with earlier
   messages): one more call reads the answer against the same chat it was
-  written from and your own recent words — newest wins, no false premise,
+  written from and what changed what — newest wins, no false premise,
   nothing you asked to forget. It changes the answer only when the chat
   proves it wrong. While it runs you see "checking the answer against what
   you said…". The same on every model.
-- **Forget**: say "forget …" in any chat, or `/memory forget <words>`.
-  Aura stops seeing and using it from then on, in every chat; only the
-  topic is kept, so it isn't learned again. Your chat files keep the
+- **Forget**: say "forget …" in a chat, or `/memory forget <words>`.
+  Aura stops seeing and using it from then on in that chat (and in copies
+  of it); other chats are not affected. Only the topic is kept, so it isn't
+  learned again. Your chat files keep the
   words — delete the chat to remove them.
 - **How you like to work** (short answers, your usual tools) is learned by
   your personal Persona, one habit at a time; each new habit is shown
@@ -171,8 +181,7 @@ stop it with Esc, and shows approvals as cards with the change previewed.
   chat leaves the model's view: the newest 20% of the window stays, plus
   what the current task needs. Nothing is summarized — it stays in the chat
   files, word for word, and the model gets a list of what left.
-- Options: `memory.part_tokens`, `memory.facts`,
-  `memory.auto_recall` and `memory.files` (the older MEMORY.md / USER.md
+- Options: `memory.part_tokens`, `memory.auto_recall` and `memory.files` (the older MEMORY.md / USER.md
   notes, off by default).
 
 ## What's on disk
@@ -244,9 +253,8 @@ Wikimedia asks of API clients.
   never be pre-approved by a saved permission. The agent can propose
   adding or removing one of your standing rules (`constraints.md`), but
   that **always** asks you — at every level, never pre-approvable — and a
-  "no" isn't asked again that session. **Memory** notes only lasting
-  facts from your own words (see "How Aura remembers"); anything phrased
-  as an order to the agent is never stored as a fact. Saving a
+  "no" isn't asked again that session. **Memory** is your chats
+  themselves, kept word for word (see "How Aura remembers"). Saving a
   **skill** always asks. Runs with nobody to ask (scheduled, piped)
   refuse instead of waiting. When the same kind of question has been
   answered three times in one session, Aura nudges the model to propose

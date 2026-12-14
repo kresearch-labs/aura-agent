@@ -542,21 +542,12 @@ def _options() -> list[Option]:
                       "only how the chat is stored; what the model sees never changes there",
                       "int", 100000, lo=8000, hi=1000000, getter=g, setter=s,
                       words=("memory", "parts", "size", "tokens", "long chat")))
-    g, s = _plain("memory.facts")
-    out.append(Option("memory.facts", "Memory", "note what is true about you",
-                      "when a chat file is put away and indexed, the same model call notes "
-                      "lasting facts from your own words in 'what Aura knows' (shared by "
-                      "your chats): new ones added, changed ones replaced, ended ones "
-                      "closed. Off: nothing new is noted. Asking Aura to forget something "
-                      "always works",
-                      "bool", True, getter=g, setter=s,
-                      words=("memory", "facts", "changes", "stale", "outdated", "forget", "long chat")))
     g, s = _plain("memory.auto_recall")
     out.append(Option("memory.auto_recall", "Memory", "show earlier matching chat",
-                      "in a long chat, before each answer Aura quotes the few earlier "
-                      "exchanges (from closed parts) that share the most specific words with "
-                      "your message, so the model sees them without having to search — "
-                      "found by code, about 1k tokens",
+                      "before each answer Aura quotes the earlier messages of this chat that "
+                      "bear on it — found by its search and the message check — each with "
+                      "its date and next to any later message that changed it, so the "
+                      "model sees them without having to search",
                       "bool", True, getter=g, setter=s,
                       words=("memory", "recall", "earlier", "long chat", "remember")))
     g, s = _plain("background.wake")

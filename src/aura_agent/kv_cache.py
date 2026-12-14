@@ -87,12 +87,16 @@ def _static_first(msgs: list[dict]) -> list[dict]:
     of the prompt reusable without it, 15% with it) and notes lost their place
     ("the last message wins" became "the first"). Now only the first system
     message is moved, and only if something precedes it; every other message
-    keeps its position.
+    keeps its position. A block or note (it opens with a [LABEL] — memory,
+    task, environment…) is never moved: in a chat with no prompt in view the
+    memory block was moved to the very top, where models read rules. The loop
+    puts Aura's prompt first itself, so this is a backstop.
     """
     if not msgs or msgs[0].get("role") == "system":
         return msgs
     first = next((i for i, m in enumerate(msgs)
-                  if m.get("role") == "system"), None)
+                  if m.get("role") == "system"
+                  and not str(m.get("content", "")).lstrip().startswith("[")), None)
     if first is None:
         return msgs
     return [msgs[first]] + msgs[:first] + msgs[first + 1:]

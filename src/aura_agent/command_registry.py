@@ -149,7 +149,7 @@ COMMANDS: list[CommandSpec] = [
                 group="project"),
     CommandSpec("/skills", "list installed skill packs",
                 "usage: /skills", group="project"),
-    CommandSpec("/memory", "what Aura knows about you — and forget something",
+    CommandSpec("/memory", "how Aura remembers, what it forgot — and forget something",
                 "usage: /memory  ·  /memory forget <words>", group="project"),
     CommandSpec("/audit", "the action chain: what it did, to what, what survived",
                 "usage: /audit [N]", group="project"),
