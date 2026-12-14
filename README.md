@@ -12,9 +12,10 @@
 [![Python](https://img.shields.io/badge/python-3.11%2B-2a6f97?style=for-the-badge)](pyproject.toml)
 [![Platforms](https://img.shields.io/badge/Windows%20·%20macOS%20·%20Linux%20·%20Docker-2a6f97?style=for-the-badge)](#-quick-start)
 [![SWE-bench Verified](https://img.shields.io/badge/SWE--bench%20Verified-89.0%25-3fb950?style=for-the-badge)](#-proof-not-promises)
-[![Paper DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24145734.svg)](https://doi.org/10.5281/zenodo.24145734)
+[![Persona paper DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24145734.svg)](https://doi.org/10.5281/zenodo.24145734)
+[![Logbook paper DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25215222.svg)](https://doi.org/10.5281/zenodo.25215222)
 
-[**Quick start**](#-quick-start) · [**Why Aura**](#-why-aura) · [**What it can do**](#-what-it-can-do) · [**Teams**](#-aura-teams) · [**Guide**](docs/simple/GUIDE.md) · [**Persona**](https://github.com/kresearch-labs/Persona) · [**Paper**](https://doi.org/10.5281/zenodo.24145734)
+[**Quick start**](#-quick-start) · [**Why Aura**](#-why-aura) · [**What it can do**](#-what-it-can-do) · [**Teams**](#-aura-teams) · [**Guide**](docs/simple/GUIDE.md) · [**Persona**](https://github.com/kresearch-labs/Persona) · [**Persona paper**](https://doi.org/10.5281/zenodo.24145734) · [**Logbook paper**](https://doi.org/10.5281/zenodo.25215222)
 
 <br>
 
@@ -65,6 +66,7 @@ One command, every platform. The installer brings its own Python, refuses any pa
 | Secrets | Pasted into context | OS keychain or AES-256 vault; tool output scrubbed before the model sees it; receipts keep names, never values |
 | Your model | Theirs | Yours — any OpenAI-compatible endpoint, swap any day |
 | Yesterday's lesson | Gone | Kept — Persona remembers what you confirm |
+| A long chat | Summarised away; old facts creep back | Kept word for word — Logbook links each change to what it changes, so the answer uses the newest fact |
 
 ## 🧰 What it can do
 
@@ -93,7 +95,7 @@ Three autonomy levels, from "ask before every write" to "never ask". Approvals a
 <td valign="top">
 
 ### 🧠 Remembers what it learns
-With [Persona](https://github.com/kresearch-labs/Persona) inside, Aura briefs each task with what worked and what failed before, cites the cases, and learns from outcomes you confirm — kept as plain data you can read and correct, even when you switch models.
+With [Persona](https://github.com/kresearch-labs/Persona) inside, Aura briefs each task with what worked and what failed before, cites the cases, and learns from outcomes you confirm — kept as plain data you can read and correct, even when you switch models. Its memory of your chats is Logbook: every exchange kept word for word, each change linked to what it changes, and what is true now worked out before it answers.
 
 </td>
 </tr>
@@ -149,6 +151,7 @@ Measured on one consumer PC with a low-cost flash model (GLM-5.3 Flash), with ev
 
 - **SWE-bench Verified: 89.0%** (445/500) — Aura, a general-purpose agent used unchanged, with Persona inside; 88.0% without it. With Persona it finished in fewer steps with ~12% less compute.
 - **1,000 paired runs**, 24 official grade reports, every receipt and session tape: [persona-evidence](https://github.com/kresearch-labs/persona-evidence). `python recompute_swe_totals.py` reproduces the headline. The paper: [https://doi.org/10.5281/zenodo.24145734](https://doi.org/10.5281/zenodo.24145734).
+- **Long-term memory (Logbook):** STALE **70.75%** (1,200 questions), MEME **78.85%** (100 episodes), LongMemEval-S **90.40%** (500 questions) — one configuration, graded by Kimi-K3 (not the graders the benchmark papers used). Every answer, every step of every question and scripts that recompute every number: [aura-memory-evidence](https://github.com/kresearch-labs/aura-memory-evidence). The paper: [https://doi.org/10.5281/zenodo.25215222](https://doi.org/10.5281/zenodo.25215222).
 
 ## ⌨️ Daily commands
 
@@ -162,6 +165,7 @@ Measured on one consumer PC with a low-cost flash model (GLM-5.3 Flash), with ev
 | `/findings` | recorded results and their proof status |
 | `/sandbox` | the command box: on/off, auto-allow — what it may reach |
 | `/storage` | what Aura's own files take up; opt-in sweep, preview first |
+| `/memory` | how Aura remembers this chat; `/memory forget <words>` to forget something |
 | `/persona` | the pblocks helping in this chat |
 | `/exit` | save a checkpoint and leave |
 
@@ -183,7 +187,7 @@ Bug reports, fixes and ideas are welcome — see [CONTRIBUTING.md](CONTRIBUTING.
 
 ## 📝 Cite
 
-The paper: *Persona: A Growable Personality Layer That Turns Any Agent Into a Companion That Learns You* — [https://doi.org/10.5281/zenodo.24145734](https://doi.org/10.5281/zenodo.24145734)
+The papers: *Persona: A Growable Personality Layer That Turns Any Agent Into a Companion That Learns You* — [https://doi.org/10.5281/zenodo.24145734](https://doi.org/10.5281/zenodo.24145734) · *Logbook: Long-Term Agent Memory Built on the Conversation Itself* — [https://doi.org/10.5281/zenodo.25215222](https://doi.org/10.5281/zenodo.25215222)
 
 ```bibtex
 @misc{king2026persona,
@@ -193,6 +197,15 @@ The paper: *Persona: A Growable Personality Layer That Turns Any Agent Into a Co
   publisher = {Zenodo},
   doi       = {10.5281/zenodo.24145734},
   url       = {https://doi.org/10.5281/zenodo.24145734}
+}
+
+@misc{king2026logbook,
+  title     = {Logbook: Long-Term Agent Memory Built on the Conversation Itself},
+  author    = {King},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.25215222},
+  url       = {https://doi.org/10.5281/zenodo.25215222}
 }
 ```
 
