@@ -3678,7 +3678,11 @@ class AgentLoop:
         text = text or ""
         found = list(re.finditer(r"(?im)^[\W_]*VERDICT[\W_]*:", text))
         if found:
-            return text[found[-1].end():].strip()
+            verdict = text[found[-1].end():].strip()
+            first = next((ln for ln in verdict.splitlines() if ln.strip()), "")
+            if re.match(r"^[\W_]*(OK|NO_CONTRADICTION)\b", first, re.I):
+                return "OK"                     # "VERDICT: OK" and then notes: the draft stays
+            return verdict
         if re.search(r"(?im)^[\W_]*ASSUMES[\W_]*:", text):
             return "OK"                         # Notes and no verdict: the draft stays
         first = next((ln for ln in text.splitlines() if ln.strip()), "")
