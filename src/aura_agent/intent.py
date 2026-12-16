@@ -156,7 +156,43 @@ def contract_block(contract: IntentContract) -> str:
 
 
 # ----------------------------------------------------- reviewer drift audit --
-def audit_calls(calls: list[dict], contract: IntentContract) -> list[str]:
+_CODE_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,4}$")
+_TEST_NAME = re.compile(r"^(?:tests?_)?(.+?)(?:[._-](?:test|tests|spec))?$")
+
+
+def _stem(path: str) -> str:
+    """'src/calc.py' -> 'calc'."""
+    return _CODE_SUFFIX.sub("", str(path).replace("\\", "/").rsplit("/", 1)[-1]).lower()
+
+
+def _related(path: str, targets: list[str], root=None) -> bool:
+    """A file is on target when it is a named target's subject or test
+    (test_calc.py <-> calc.py, calc.spec.js <-> calc.js), or when a named
+    target file mentions its module name (an import of it)."""
+    stem = _stem(path)
+    if not stem:
+        return False
+    subject = _TEST_NAME.match(stem).group(1)
+    for t in targets:
+        if not _CODE_SUFFIX.search(t):
+            continue
+        ts = _stem(t)
+        if ts and _TEST_NAME.match(ts).group(1) == subject:
+            return True
+        if root is not None and len(stem) >= 3:
+            try:
+                from pathlib import Path as _P
+                f = _P(root) / t
+                if f.is_file() and f.stat().st_size <= 200_000:
+                    text = f.read_text(encoding="utf-8", errors="replace")
+                    if re.search(r"(?<![\w])" + re.escape(stem) + r"(?![\w])", text):
+                        return True
+            except OSError:
+                pass
+    return False
+
+
+def audit_calls(calls: list[dict], contract: IntentContract, root=None) -> list[str]:
     """Out-of-Band drift audit: calls = [{'name', 'args'}] executed so far
     this turn. Deterministic heuristics; never blocks — the REVIEWER decides
     what to do with findings. Aligned = empty list."""
@@ -168,6 +204,8 @@ def audit_calls(calls: list[dict], contract: IntentContract) -> list[str]:
         blob = json.dumps(args, default=str).lower()
         if contract.targets:
             hit = any(t in blob for t in targets_l)
+            if not hit and name.startswith(("write_", "edit_")) and args.get("path"):
+                hit = _related(str(args.get("path")), contract.targets, root)
             if not hit and name.startswith(("write_", "edit_", "run_")):
                 findings.append(
                     f"drift: {name} acts outside contract targets "

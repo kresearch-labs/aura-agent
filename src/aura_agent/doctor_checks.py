@@ -17,8 +17,9 @@ from .profile_store import _profiles_file, list_profiles, active_name
 
 
 def _check(name: str, ok: bool, detail: str,
-           fixable: bool = False) -> dict:
-    return dict(name=name, ok=ok, detail=detail, fixable=fixable)
+           fixable: bool = False, note: bool = False) -> dict:
+    """note: worth knowing but not a fault (shown with '!', not counted)."""
+    return dict(name=name, ok=ok, detail=detail, fixable=fixable, note=note)
 
 
 def _fix_profile_url(url: str) -> str:
@@ -132,7 +133,9 @@ def run_checks(fix: bool = False) -> tuple[list[dict], list[str]]:
     try:
         from .sandbox_os import describe
         _sb = describe()
-        checks.append(_check("command sandbox", not _sb.startswith(("none", "a Windows job")), _sb))
+        _weak = _sb.startswith(("none", "a Windows job"))
+        # a weaker sandbox is how this machine is, not a fault: a note, not an issue
+        checks.append(_check("command sandbox", True, _sb, note=_weak))
     except Exception:                                    # noqa: BLE001
         pass
     # the required parts (pyproject.toml) — keyring missing went unnoticed:
@@ -152,7 +155,7 @@ def render(checks: list[dict], fixed: list[str]) -> str:
     lines = []
     bad = 0
     for c in checks:
-        mark = "✓" if c["ok"] else "✗"
+        mark = ("!" if c.get("note") else "✓") if c["ok"] else "✗"
         if not c["ok"]:
             bad += 1
         suffix = "  (fixable: aura doctor --fix)" if (
@@ -164,8 +167,10 @@ def render(checks: list[dict], fixed: list[str]) -> str:
         for f in fixed:
             lines.append(f"    • {f}")
     lines.append("")
+    notes = sum(1 for c in checks if c["ok"] and c.get("note"))
     if bad == 0:
-        lines.append("  verdict: OK — all checks passed")
+        lines.append("  verdict: OK — all checks passed"
+                     + (f" ({notes} note{'s' if notes != 1 else ''} marked !)" if notes else ""))
     else:
         lines.append(f"  verdict: {bad} issue(s) — see ✗ above")
     return "\n".join(lines)

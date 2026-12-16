@@ -175,9 +175,13 @@ class RunNarrator:
             self._warn("  team: " + str(data.get("text", ""))
                        + "".join("\n    · " + str(x) for x in data.get("lines") or []))
         elif kind == "notice" and isinstance(data, dict):
-            # full-length operator notice (carries a command to run)
+            # full-length operator notice (carries a command to run); a calm
+            # notice is information, not a warning
             self.flush_batch()
-            self._warn("  " + str(data.get("text", "")))
+            if data.get("calm"):
+                self._out("  " + ui.dim("· " + str(data.get("text", ""))))
+            else:
+                self._warn("  " + str(data.get("text", "")))
         elif kind == "approval_needed" and isinstance(data, dict):
             self.flush_batch()
             self._warn(f"  · {data.get('tool', 'call')} needs your "

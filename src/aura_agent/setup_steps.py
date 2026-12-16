@@ -2592,6 +2592,8 @@ def _one_step(i, st, steps, styled, ctx, answers, interactive, dry_run, plan, sa
         if st.run is not None:
             if not interactive or dry_run:
                 say("  (kept as it is — set it with: " + st.later + ")")
+                if not dry_run:
+                    plan.append((st, {}))       # Still checked and counted at the end
                 return
             st.run(ctx)
             plan.append((st, {}))

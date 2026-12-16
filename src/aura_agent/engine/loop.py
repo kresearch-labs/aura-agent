@@ -3372,7 +3372,8 @@ class AgentLoop:
         if self.intent_contract is not None and self.intent_calls \
                 and step > 1 and "drift_check" in self._features:
             from ..intent import audit_calls
-            drift = audit_calls(self.intent_calls, self.intent_contract)
+            drift = audit_calls(self.intent_calls, self.intent_contract,
+                                getattr(self, "work_dir", None) or self.root)
             # Each finding once per run.
             seen = getattr(self, "_drift_seen", set())
             new = [d for d in drift if d not in seen]
@@ -4741,7 +4742,11 @@ class AgentLoop:
             log_swallowed("loop.tool_use_save", _swallowed)
         _bad = self._not_right(rec)
         if _bad:
-            self.on_event("notice", {"text": "run report — " + " · ".join(_bad)})
+            # only good news (changed, tests passed, proven): information, not a warning
+            _good = all(b.startswith(("changed: ", "checked: tests passed", "proven: "))
+                        for b in _bad)
+            self.on_event("notice", {"text": "run report — " + " · ".join(_bad),
+                                     "calm": _good})
         if self._receipt is None:
             return
         if _bad:
