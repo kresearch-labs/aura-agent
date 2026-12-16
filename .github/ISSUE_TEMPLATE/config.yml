@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 💡 An idea or a suggestion
+    url: https://github.com/kresearch-labs/aura-agent/discussions/categories/ideas
+    about: Share what Aura should do better or do next — every idea is read.
+  - name: ❓ A question
+    url: https://github.com/kresearch-labs/aura-agent/discussions/categories/q-a
+    about: Ask how to do something with Aura.
+  - name: 🔒 A security problem
+    url: https://github.com/kresearch-labs/aura-agent/blob/main/SECURITY.md
+    about: Please report security problems privately, as SECURITY.md describes.

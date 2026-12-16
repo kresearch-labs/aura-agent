@@ -1,0 +1,47 @@
+name: 🐞 Bug report
+description: Something in Aura doesn't work as it should.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what Aura did, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      placeholder: |
+        1. …
+        2. …
+  - type: input
+    id: version
+    attributes:
+      label: Aura version
+      description: The output of `aura --version`.
+      placeholder: Aura v0.3.8
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: System
+      options: [Windows, macOS, Linux, WSL, Docker, Other]
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model and server
+      description: For example "qwen3 on Ollama" or "a cloud API".
+  - type: textarea
+    id: doctor
+    attributes:
+      label: aura doctor
+      description: The output of `aura doctor` (it shows no keys).
+      render: text
+  - type: markdown
+    attributes:
+      value: Inside Aura you can also type `/feedback <what happened>` — it fills this in for you and removes paths and secrets first.
