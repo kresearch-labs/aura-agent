@@ -27,7 +27,7 @@ dependencies = [
     # Persona (pblocks): the frozen MiniLM eyes + the stores' math
     "numpy>=1.26",
     "onnxruntime>=1.17",
-    "tokenizers>=0.15",
+    "tokenizers>=0.15,<1",
     # Persona: pblock templates are YAML
     "pyyaml>=6.0",
 ]
