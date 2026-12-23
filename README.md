@@ -51,7 +51,7 @@ irm https://github.com/kresearch-labs/aura-agent/releases/latest/download/instal
 cd my-project && aura chat
 ```
 
-One command, every platform. The installer brings its own Python, refuses any package that doesn't match the release's checksums, touches nothing outside `~/.aura`, and ends in `aura setup` — point Aura at Ollama, vLLM, LM Studio, llama.cpp or any OpenAI-compatible API and you're working. From a clone, Docker, `pip`, updates and uninstall: [Guide → Install](docs/simple/GUIDE.md#-install-in-detail).
+One command, every platform. The installer brings its own Python, refuses any package that doesn't match the release's checksums, and changes nothing outside `~/.aura` except the `aura` command in `~/.local/bin` (and, if that folder isn't on PATH yet, adds it: your user PATH on Windows, your shell's start-up file elsewhere). It ends in `aura setup` — point Aura at Ollama, vLLM, LM Studio, llama.cpp or any OpenAI-compatible API and you're working. From a clone, Docker, `pip`, updates and uninstall: [Guide → Install](docs/simple/GUIDE.md#-install-in-detail).
 
 ## 🏆 Why Aura
 
@@ -149,7 +149,7 @@ One computer on your network hosts the team's hub; everyone opens it in a browse
 
 Measured on one consumer PC with a low-cost flash model (GLM-5.3 Flash), with everything released:
 
-- **SWE-bench Verified: 89.0%** (445/500) — Aura, a general-purpose agent used unchanged, with Persona inside; 88.0% without it. With Persona it finished in fewer steps with ~12% less compute.
+- **SWE-bench Verified: 89.0%** (445/500) — Aura, a general-purpose agent used unchanged, with Persona inside; 88.0% without it. With Persona it took 7.8% fewer steps and used 11.5% fewer tokens (424 paired tasks); the accuracy difference is not significant.
 - **1,000 paired runs**, 24 official grade reports, every receipt and session tape: [persona-evidence](https://github.com/kresearch-labs/persona-evidence). `python recompute_swe_totals.py` reproduces the headline. The paper: [https://doi.org/10.5281/zenodo.24145734](https://doi.org/10.5281/zenodo.24145734).
 - **Long-term memory (Logbook):** STALE **70.75%** (1,200 questions), MEME **78.85%** (100 episodes), LongMemEval-S **90.40%** (500 questions) — one configuration, graded by Kimi-K3 (not the graders the benchmark papers used). Every answer, every step of every question and scripts that recompute every number: [aura-memory-evidence](https://github.com/kresearch-labs/aura-memory-evidence). The paper: [https://doi.org/10.5281/zenodo.25215222](https://doi.org/10.5281/zenodo.25215222).
 
@@ -177,7 +177,7 @@ Type `/` for the menu; TAB completes. Something failed? `aura doctor`.
 
 **Which models work?** Any OpenAI-compatible endpoint: Ollama, vLLM, LM Studio, llama.cpp, or a cloud API. Switch mid-chat with `/model`.
 
-**Can it break things?** Every write is snapshotted for `/undo`, it can't reach outside your project, and anything irreversible waits for your yes.
+**Can it break things?** Every write is snapshotted for `/undo`, its file tools can't reach outside your project, and anything irreversible waits for your yes. Shell commands run in a sandbox: on macOS and Linux they can write only to your project and temp folders, with the network off unless you allow it (on Linux this uses bubblewrap or the kernel's Landlock, whichever the system has); on Windows the boundary is weaker unless you add Microsoft's process container or Docker. `aura doctor` says what you have.
 
 **Where are the details?** In the [Guide](docs/simple/GUIDE.md) (or [the full text](docs/GUIDE.md)): profiles, keys, network scope, research sources, the trust architecture, scheduling, skills and measuring.
 
