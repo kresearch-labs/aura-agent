@@ -113,7 +113,7 @@ def _scan_record(st: dict, r: dict) -> None:
             st["tasks"].append(said)
     for c in r.get("tool_calls") or []:
         fn = (c or {}).get("function") or {}
-        if fn.get("name") in ("write_file", "edit_file"):
+        if fn.get("name") in ("write_file", "edit_file", "make_office_file"):
             try:
                 path = str(json.loads(fn.get("arguments") or "{}").get("path") or "")
             except (json.JSONDecodeError, AttributeError):

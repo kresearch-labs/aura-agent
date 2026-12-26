@@ -573,6 +573,41 @@ SCHEMAS["notebook_edit"] = {"type": "function", "function": {
         "cell_type": {"type": "string", "enum": ["code", "markdown"]}},
         "required": ["path", "cell"]}}}
 
+SCHEMAS["make_office_file"] = {"type": "function", "function": {
+    "name": "make_office_file",
+    "description": (
+        "Make a Word (.docx), Excel (.xlsx) or PowerPoint (.pptx) file. Nothing needs "
+        "installing — use this instead of a script or a library. It makes the whole file; "
+        "to change one it made, call it again with everything in it.\n"
+        "Word: text in markdown (# headings, lists, | tables |, **bold**, links). A new line "
+        "stays a new line, an empty line starts a paragraph.\n"
+        "PowerPoint: text in markdown; every '# Title' line starts a slide, under it a few "
+        "short bullets or a table. The first slide with only a line or two is the cover.\n"
+        "Excel: sheets. A cell starting with = is a live formula (English names, commas); use "
+        "formulas for every total so it changes with the numbers. The answer gives what the "
+        "formulas work out to — check them."),
+    "parameters": {"type": "object", "properties": {
+        "path": {"type": "string", "description": "file name ending in .docx, .xlsx or .pptx"},
+        "text": {"type": "string", "description": "Word and PowerPoint: the content, in markdown"},
+        "sheets": {"type": "array", "description": "Excel: the sheets", "items": {
+            "type": "object", "properties": {
+                "name": {"type": "string"},
+                "rows": {"type": "array", "description": "rows of cells, the first row is the headings: "
+                         "[[\"Item\",\"Cost\"],[\"Rent\",820],[\"Total\",\"=SUM(B2:B2)\"]]",
+                         "items": {"type": "array", "items": {}}},
+                "from_csv": {"type": "string", "description": "take the rows from this .csv file "
+                             "instead of typing them again (rows then go below them)"},
+                "cells": {"type": "object", "description": "single cells by address, e.g. "
+                          "{\"F2\": \"=SUMIF(C:C,E2,D:D)\"}"},
+                "formats": {"type": "object", "description": "by column letter: money, whole, percent, "
+                            "date, text or an Excel format, e.g. {\"D\": \"money\"}"},
+                "bold_rows": {"type": "array", "items": {"type": "integer"},
+                              "description": "row numbers to make bold, e.g. the total"}}}},
+        "paper": {"type": "string", "enum": ["a4", "letter"], "description": "Word: page size"},
+        "replace": {"type": "boolean", "description": "true only when the user wants an existing "
+                    "file replaced"}},
+        "required": ["path"]}}}
+
 SCHEMAS["locate"] = {"type": "function", "function": {
     "name": "locate",
     "description": (
@@ -909,6 +944,7 @@ MAIN_AGENT_TOOLS: list[str] = ['delegate',
  'view_image',
  'write_file',
  'edit_file',
+ 'make_office_file',
  'notes',
  'run_command',
  'run_code',

@@ -22,12 +22,17 @@ from .working_state import HashEmbedder, MiniLMEmbedder, make_embedder, WorkingS
 # `precedence: <int>` (lower = outranks). Undeclared personas rank after all
 # declared ones; ties break alphabetically so merges stay deterministic.
 # Domain law is unchanged: security > correctness > style.
-def _clean_lesson(h: str) -> tuple[str, str, set[str]]:
+def _clean_lesson(h: str, outcome_words: dict | None = None) -> tuple[str, str, set[str]]:
     """Pure-knowledge rendering of a precedent line: drop the [id], the
     archetype-tag chain, the sim number; translate the outcome to
     worked/failed. Returns (clean_text, worked|failed, word-set for dedupe)."""
     fr = re.sub(r"^\[[0-9a-f]+\]\s*", "", h)
     ok = "worked" if re.search(r"outcome: 1\.0", fr) or "outcome: ok" in fr else "failed"
+    if outcome_words and outcome_words.get("yes") and outcome_words.get("no"):
+        if re.search(r"outcome: 1\.0", fr):
+            ok = outcome_words["yes"]
+        elif re.search(r"outcome: 0\.0", fr):
+            ok = outcome_words["no"]
     fr = re.sub(r"\s*\(outcome: [^)]*\)", "", fr)
     fr = re.sub(r"^[a-z0-9][a-z0-9\-/]*(?:\.[a-z0-9\-/]+)*:\s*", "", fr)
     fr = re.sub(r"^[^:\n]+/[^:\n]+:\s+", "", fr)   # Slash-chain tags (spaces/caps ok)
@@ -99,6 +104,21 @@ class PromptDiary:
 
 
 
+def _template(name: str, root: str, art: str) -> dict:
+    """The pblock's own .yml, beside its store or its weights ({} without one)."""
+    up = os.path.dirname(os.path.dirname(art))
+    for f in (os.path.join(root, f"{name}.yml"), os.path.join(up, f"{name}.yml")):
+        if os.path.exists(f):
+            try:
+                import yaml
+                with open(f, encoding="utf-8") as fh:
+                    t = yaml.safe_load(fh)
+                return t if isinstance(t, dict) else {}
+            except Exception:                            # noqa: BLE001
+                return {}
+    return {}
+
+
 class Persona:
     BG = ["zebra migration patterns in kenya",
           "sourdough starter feeding schedule",
@@ -110,9 +130,6 @@ class Persona:
         self.name = name
         self.embedder = embedder
         self.store = PersonaStore(name, root, frame_embedder=embedder)
-        # the seat's declared floors (from its trained artifact's gates) —
-        # fallback to module defaults when no artifact is present yet
-        gates = {}
         art = os.path.join(root, "aura_engine", "persona", "weights", f"{name}_heads.json")
         if not os.path.exists(art):
             art = os.path.join(root, "weights", f"{name}_heads.json")
@@ -136,6 +153,9 @@ class Persona:
                                "new-pblocks", name, "weights", f"{name}_heads.json")
             if os.path.exists(npb):
                 art = npb
+        # the seat's declared floors (from its trained artifact's gates) —
+        # fallback to module defaults when no artifact is present yet
+        gates = {}
         if os.path.exists(art):
             try:
                 gates = _json.load(open(art, encoding="utf-8")).get("gates") or {}
@@ -144,10 +164,15 @@ class Persona:
         self.judge = V0Judge(name, embedder, self.store,
                              min_train_cases=gates.get("min_cases"),
                              min_positives_per_label=gates.get("min_positives_per_label"))
-        # trained judgment: load the seat's fitted head weights so ask_noul
-        # consults the trained artifact instead of abstaining forever
-        if os.path.exists(art):
-            self.judge.load_artifact(art)
+        tpl = _template(name, root, art)
+        # The heads read MiniLM embeddings; on the hash fallback they stay silent
+        if os.path.exists(art) and isinstance(embedder, MiniLMEmbedder):
+            self.judge.load_artifact(art, tpl.get("structural"))
+        # What "1" and "0" mean in this pblock's cases (a guard's 1 is a
+        # harmful request, not something that worked), and which to say aloud
+        o = tpl.get("outcome") if isinstance(tpl.get("outcome"), dict) else {}
+        self.outcome = {"yes": str(o.get(1) or ""), "no": str(o.get(0) or ""),
+                        "say": {1: "yes", 0: "no"}.get(o.get("say"), "")}
         self.state = WorkingState(embedder)
         self.state.calibrate_background(self.BG)
 
@@ -204,8 +229,9 @@ class Orchestrator:
             # wider net so warning/done-signal framings survive to the
             # compile split (guard A); compile shapes the final slots.
             preced = p.store.retrieve(e, k=8)
-            # grounded judgment: does precedent support acting on this?
-            j = p.judge.ask_noul(f"{name}_should_act", e, preced)
+            # grounded judgment: the trained outcome head and the precedents
+            seen = p.judge.verdict(situation, e, preced)
+            j = seen["judgment"] if seen else p.judge.ask_noul("outcome", e, preced, situation)
             enhancements = [
                 f"[{c['id']}] {_lesson_text(c)} (outcome: {c['outcome']})"
                 for c, _ in preced[:5]
@@ -219,11 +245,18 @@ class Orchestrator:
                         f"{p.judge.min_train_cases} confirmed cases — the persona is "
                         f"still learning; precedents above are applied, the "
                         f"fitted verdict waits for the full gate")
+            words, said = p.outcome, ""
+            if seen and seen["verdict"] == words["say"] and words[words["say"]]:
+                w = words[words["say"]]
+                k = seen["agree"] if words["say"] == "yes" else seen["near"] - seen["agree"]
+                said = (f"Judgment of this request: {w} — {k} of its {seen['near']} closest "
+                        f"cases were {w}, and the trained judge agrees. It can be wrong: "
+                        "look at what is asked.")
             input_side.append(PersonaInputVerdict(
                 persona=name, verdict=verdict if verdict != "sideways" or conf > 0.5
                 else "on_task",  # Relevance gate, refine in harness
                 confidence=float(max(conf, j["confidence"])),
-                enhancements=enhancements, note=note))
+                enhancements=enhancements, note=note, said=said, words=words))
         # resolve conflicts by precedence
         if len(input_side) > 1:
             ordered = sorted(input_side,
@@ -288,7 +321,7 @@ class Orchestrator:
             for h in v["enhancements"]:
                 if _emitted >= _budget:
                     break
-                fr, ok, ws = _clean_lesson(h)
+                fr, ok, ws = _clean_lesson(h, v.get("words"))
                 if _is_dupe(ws, _kept_ws):
                     continue  # An idea already written is never rewritten
                 _emitted += 1
@@ -303,6 +336,8 @@ class Orchestrator:
             if not (pats or warns or dones):
                 continue  # A seat with nothing left to say gets no empty section
             lines.append(f"### GROUND FROM {v['persona'].upper()} PERSONA")
+            if v["said"]:
+                lines.append(v["said"])
             lines += [f"- {h}" for h in pats]
             if warns:
                 lines.append("### WARNINGS (from failed runs)")
@@ -332,7 +367,7 @@ class Orchestrator:
                 instance_id=instance_id, attempt=attempt,
                 situation=task_summary[:300],
                 framing_ids=framing_ids,
-                judgment_ids=[f'{v["persona"]}_should_act'
+                judgment_ids=[f'{v["persona"]}_outcome'
                               for v in verdicts["input_side"]],
                 personas=[v["persona"] for v in verdicts["input_side"]])
         return "\n".join(lines), verdicts, stamp

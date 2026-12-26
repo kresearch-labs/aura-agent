@@ -1,5 +1,5 @@
-"""get_tool.py — `get`: find a way to something that is missing here. Only with
-the toggle on (/findaway).
+"""get_tool.py — `get`: find a way to something that is missing here. Unless
+the user switched it off (/findaway off).
 
   1. what is known costs nothing: already installed? the sandbox state? the
      model's measured abilities (a model that can't see images is a limit,

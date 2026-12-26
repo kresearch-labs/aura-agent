@@ -8,6 +8,11 @@ corpus:
   path: corpus.jsonl          # relative to this template file
   format: jsonl               # records: {situation: str, outcome: 0.0|1.0}
 
+outcome:                       # what 1 and 0 mean in the corpus
+  1: solved
+  0: not solved
+  say: 0                       # the verdict the judge mentions in the briefing (1, 0, or leave out)
+
 labels:                        # declarative judgment heads (keyword rules)
   component_named:
     any_of: [component named, names the failing component, failing component]

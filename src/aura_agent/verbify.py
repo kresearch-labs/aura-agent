@@ -38,6 +38,8 @@ def sentence(tc: dict) -> str:
         return f"writing {_short(a.get('path', 'a file'))}"
     if tool == EDIT_FILE:
         return f"editing {_short(a.get('path', 'a file'))}"
+    if tool == "make_office_file":
+        return f"making {_short(a.get('path', 'a file'))}"
     if tool == "shell":
         return f"running {_short(a.get('command', 'a command'), 48)}"
     if tool == WEB_CRAWL:

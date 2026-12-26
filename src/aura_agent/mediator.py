@@ -174,6 +174,7 @@ class Mediator:
         self.root = engagement_root.resolve()
         self.tools: dict[str, ToolSpec] = {}
         self.mode = "act"          # 'plan' restricts to plan-safe tools
+        self.no_way_back = ""      # Why this call's files could not come back ("" = they can)
         self.assist = "L2"         # L1 every write · L2 risky (G3) only · L3 never
         self.grade_overrides: dict[str, str] = {}   # e.g. MCP hints
         # Set by an interactive surface (chat, `aura run` on a TTY):
@@ -399,6 +400,9 @@ class Mediator:
             if name in _TAINT_GATED:
                 ask_why = ("outside text in this task tried to give instructions — "
                            "check this is what you asked for")
+        # a delete or overwrite that no saved copy can bring back (loop.py)
+        if not ask_why and self.assist != "L3" and self.no_way_back:
+            ask_why = self.no_way_back
         if ask_why:
             if not self._ask(name, spec, args, None, ask_why,
                              allow_always=False,
@@ -471,7 +475,8 @@ class Mediator:
             # anything that could change files (a write, a command): the
             # counter run_checks compares to skip an identical re-run
             self._changes = getattr(self, "_changes", 0) + 1
-            if name in ("write_file", "edit_file", "multi_edit", "apply_patch") \
+            if name in ("write_file", "edit_file", "multi_edit", "apply_patch",
+                        "make_office_file") \
                     and isinstance(args.get("path"), str):
                 # the files this run changed: run_checks picks their tests
                 if not hasattr(self, "_changed_paths"):
@@ -562,7 +567,8 @@ class Mediator:
             allowed = names if allowed is None else allowed & names
         return sorted(allowed or ())
 
-    _PATH_TOOLS = ("list_files", "read_file", "write_file", "edit_file", "search_files")
+    _PATH_TOOLS = ("list_files", "read_file", "write_file", "edit_file", "search_files",
+                   "make_office_file")
 
     def _outside(self, name: str, args: dict):
         """(folder, path) when this file-tool call reaches outside the project
@@ -606,7 +612,7 @@ class Mediator:
             # In the no-project notebook even an INSIDE-root write picks the
             # work folder once — the card suggests it, and the write is redone
             # under the chosen folder.
-            if self.notebook and name in ("write_file", "edit_file"):
+            if self.notebook and name in ("write_file", "edit_file", "make_office_file"):
                 if self.suggest_dir is not None:
                     return Path(self.suggest_dir), p
                 from .work_folder import suggest as _suggest

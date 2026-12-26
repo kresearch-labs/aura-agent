@@ -156,7 +156,8 @@ def delete(name: str) -> list[str]:
     for f in list(d.glob(f"{name}_store.jsonl*")) + [d / f"{name}.yml",
                                                       d / f"{name}_heads.json", d / "weights" / f"{name}_heads.json",
                                                       d / f"{name}_embeddings.npy",
-                                                      d / f"{name}_meta.jsonl"]:
+                                                      d / f"{name}_meta.jsonl",
+                                                      d / "store_events" / f"{name}_events.jsonl"]:
         if f.exists() and f.is_file():
             f.unlink()
             gone.append(f.name)
@@ -328,6 +329,7 @@ def apply_request(path: str) -> dict:
     for c in st.cases:
         if c.get("id") in ids and c.get("status") != "retired":
             c["status"] = "retired"
+            st.mark(c, "retired by the user")
             retired += 1
     added = 0
     if note:
@@ -546,11 +548,12 @@ def learn_step(session, work_dir, step: int, task: str) -> int:
         return 0
 
 
-def close_run(answer: str, task: str, ok: bool, instance_id: str,
+def close_run(answer: str, task: str, ok: bool | None, instance_id: str,
               on_event) -> None:
     """Run-end loop closure: the
     output audit on the answer, then verdict linking (diary joins, weights,
-    scars on failure). Loads only the scoped seats (AURA_PBSEATS) — loading
+    scars on failure). ok: True when a check showed the work is right, False
+    when the run failed, None when nothing checked it (no trust changes). Loads only the scoped seats (AURA_PBSEATS) — loading
     every store at every exit costs minutes + GB (measured)."""
     if not available():
         return

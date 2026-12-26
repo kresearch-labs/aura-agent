@@ -83,6 +83,7 @@ def apply_weights(store, tallies: dict) -> list:
                                   c["confidence"] - CONF_STEP * t["fail"])
         c["attributed_ok"] = c.get("attributed_ok", 0) + t["ok"]
         c["attributed_fail"] = c.get("attributed_fail", 0) + t["fail"]
+        store.mark(c, "outcome of a run")
         changed.append(c["id"])
     if changed:
         store.save()
@@ -117,6 +118,7 @@ def apply_scars(store, tallies: dict, failed_situation_emb: dict) -> list:
                 sim_ok = sim >= SUPERSEDE_SIM
             c.setdefault("strong_fail_instances", []).append(
                 {"instance_id": iid, "sim_ok": sim_ok})
+            store.mark(c, "failed in a run")
             dirty = True
         distinct_strong = {f["instance_id"]
                            for f in c.get("strong_fail_instances", [])
@@ -132,6 +134,7 @@ def apply_scars(store, tallies: dict, failed_situation_emb: dict) -> list:
                           task_summary=c.get("task_summary", ""))
             nc["embedding"] = c.get("embedding")
             store.cases.append(nc)
+            store.log_event("add", {"case": nc})
             store.supersede(c["id"], nc["id"])
             dirty = True
             actions.append({"superseded": c["id"], "trap": nc["id"],

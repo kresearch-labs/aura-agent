@@ -362,8 +362,15 @@ def _options() -> list[Option]:
                       "offers to find a way — it asks before any searching or installing; off = "
                       "it says what is missing and what you can do. Known limits (what the model "
                       "itself can't do) are always said plainly — /settings findaway switches it",
-                      "bool", False, getter=g, setter=s,
+                      "bool", True, getter=g, setter=s,
                       words=("find a way", "can't", "missing", "install", "sandbox", "workaround")))
+    g, s = _plain("skills.everyday")
+    out.append(Option("skills.everyday", "Assist", "skills for everyday work",
+                      "on = for a letter, budget, presentation, trip, CV, comparison of offers, "
+                      "meeting notes or tidying files, Aura uses its own short skill by itself and "
+                      "says so in one line; off = only skills you pick — /skills everyday switches it",
+                      "bool", True, getter=g, setter=s,
+                      words=("skill", "everyday", "letter", "budget", "slides", "trip", "cv")))
     g, s = _plain("pblocks.on")
     out.append(Option("pblocks.on", "Assist", "Persona: learns how you work",
                       "on = the pblocks in this chat's panel (your personal one and any you chose "

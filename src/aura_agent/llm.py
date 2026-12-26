@@ -344,6 +344,11 @@ class LLMClient:
             self.last_cache = None
 
         attempt, backoff = 0, 2.0
+        # Nothing was listening a moment ago (a side call just used up all its
+        # tries): try once more, don't make the person wait through them again.
+        down = getattr(self, "_refused", None)
+        if down and down[0] == self.p.base_url and time.monotonic() - down[1] < 3.0:
+            attempt = max_retries
         pool = self._key_pool()
         kidx = 0
         # a retry after part of the reply was already shown starts the reply
@@ -457,6 +462,8 @@ class LLMClient:
                         body["model"] = fb_profile.model
                         attempt = 0        # Fresh retry budget on fallback
                         continue
+                    if isinstance(getattr(e, "reason", e), ConnectionRefusedError):
+                        self._refused = (self.p.base_url, time.monotonic())
                     # plain words: what happened, the code, what to try
                     raise RuntimeError(unreachable_message(
                         e, self.p, max_retries + 1)) from e

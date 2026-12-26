@@ -271,7 +271,9 @@ Wikimedia asks of API clients.
 - **The box (sandbox)** — `/sandbox`: two switches, **box on/off**
   (commands run inside an OS sandbox that can only touch your project and
   says what it can reach) and **auto-allow** (boxed commands run without
-  asking — the box IS the permission). Installs work inside the box: a
+  asking — the box IS the permission; where the computer has no box strong
+  enough to trust, such as Linux with only Landlock, commands still ask).
+  Installs work inside the box: a
   shared build cache keeps tools' drawers writable and package registries
   stay reachable, so `pip install` and friends succeed on the first try.
   When something is refused, the card tells the truth — what was blocked,
@@ -279,6 +281,9 @@ Wikimedia asks of API clients.
   outside once). A model server that isn't listening gets a card offering
   to start it or switch models. Unattended runs (cron, pipes) flip to the
   strictest box automatically and turn questions into honest failures.
+- **Deletes can be undone, or Aura asks** — before a command that can
+  delete or overwrite files, Aura saves a copy of the project. When the
+  folder is too big to copy, it asks you first (not at the never-ask level).
 - **Agent self-defense** — tool outputs are secret-scrubbed before they
   enter context, and the scrub fails closed (if it crashes, the output is
   withheld rather than shown raw); output from web pages, files, commands
@@ -647,3 +652,8 @@ are allowing.
 Skills you write yourself load from the profile (`~/.aura/profiles/
 <profile>/skills/`) or, for one project only, from its notebook
 (`aura skills install --local`).
+
+Eight everyday skills ship with Aura and are used by themselves: a formal
+letter, a budget, a CV, a presentation, a trip plan, meeting notes, comparing
+offers and tidying files. One line says when. `/skills everyday off` stops
+that; a skill of yours with the same name is used instead.

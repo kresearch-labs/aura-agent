@@ -248,6 +248,9 @@ def build_agent(eng: Path, profile_name: str | None):
     m.work_dir = workspace
     m.same_folder = workspace == Path(eng).resolve()
     register_fs(m, workspace, shadow=eng / ".shadow")
+    # Word, Excel and PowerPoint files, made by Aura itself
+    from .tools.office import register as register_office
+    register_office(m, workspace, m._fs, eng / ".shadow")
     from .outside import addable as _addable
     for _d in _ADD_DIRS:
         _why = _addable(Path(_d).expanduser())

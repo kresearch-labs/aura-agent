@@ -16,6 +16,7 @@ import json
 
 import numpy as np
 
+from .features import head_input, structural_row
 from .schemas import Judgment, JudgeDecision
 from .store import PersonaStore
 from .working_state import HashEmbedder, cosine
@@ -44,29 +45,34 @@ class V0Judge:
         self.min_train_cases = int(min_train_cases) if min_train_cases is not None else DEFAULT_MIN_TRAIN_CASES
         self.min_positives_per_label = int(min_positives_per_label) if min_positives_per_label is not None else DEFAULT_MIN_POSITIVES_PER_LABEL
 
-    def load_artifact(self, path: str) -> int:
-        """Load trained head weights from a train_pblock artifact. The runtime
-        complement of fit_question: the heads the trainer wrote are the ones
-        this judge consults. Missing T fields default to 1.0 (uncalibrated).
-        Returns the number of heads loaded. Never raises."""
+    def load_artifact(self, path: str, structural: dict | None = None) -> int:
+        """Load the heads train_pblock wrote. structural: the template's
+        feature declaration (an artifact that carries its own wins). A head
+        whose size does not match the input it would get is not loaded — the
+        judge then says nothing instead of failing. Returns how many loaded.
+        Never raises."""
         try:
-            art = json.load(open(path, encoding="utf-8"))
-        except Exception:
+            with open(path, encoding="utf-8") as f:
+                art = json.load(f)
+            st = art["structural"] if "structural" in art else structural
+            norm = art.get("feature_norm")
+            width = 384 + len(structural_row("", "", st))
+            n = 0
+            for qid, head in (art.get("heads") or {}).items():
+                if not isinstance(head, dict) or head.get("untrained") or not head.get("w"):
+                    continue
+                if len(head["w"]) != width or len((norm or {}).get("mu") or []) != width - 384:
+                    continue
+                self._models[qid] = {
+                    "w": np.asarray(head["w"], dtype=np.float32), "b": float(head["b"]),
+                    "T": head.get("T", 1.0), "ece": head.get("ece"),
+                    "acc": head.get("acc"), "pos_rate": head.get("pos_rate"),
+                    "structural": st, "norm": norm,
+                }
+                n += 1
+            return n
+        except Exception:                                # noqa: BLE001
             return 0
-        heads = art.get("heads") or {}
-        n = 0
-        for qid, head in heads.items():
-            if not isinstance(head, dict) or "w" not in head or "b" not in head:
-                continue
-            if head.get("untrained"):
-                continue  # Label was starved at train time -- abstain, don't fake it
-            self._models[qid] = {
-                "w": head["w"], "b": head["b"],
-                "T": head.get("T", 1.0), "ece": head.get("ece"),
-                "acc": head.get("acc"), "pos_rate": head.get("pos_rate"),
-            }
-            n += 1
-        return n
 
     # -- feature building -----------------------------------------------------
 
@@ -174,7 +180,7 @@ class V0Judge:
     EDGE_SIM = 0.12   # MiniLM-calibrated: unrelated bg ~0.02, related ~0.57
 
     def ask_noul(self, question_id: str, situation_emb: list[float],
-                 precedents: list[tuple[dict, float]]) -> JudgeDecision:
+                 precedents: list[tuple[dict, float]], situation: str = "") -> JudgeDecision:
         m = self._models.get(question_id)
         if m is None:
             # no trained head: honest abstention (this IS the anti-hallucination
@@ -186,7 +192,10 @@ class V0Judge:
                 escalation=True, escalation_reason=(
                     f"head untrained (<{self.min_train_cases} confirmed cases "
                     f"or <{self.min_positives_per_label} minority per label)"))
-        x = np.asarray(self._features(situation_emb, precedents), dtype=np.float32)
+        # a head is asked with the input it was trained on: the trainer's for a
+        # loaded one, _features for one fitted here
+        x = head_input(situation_emb, situation, m["structural"], m["norm"]) if "norm" in m \
+            else np.asarray(self._features(situation_emb, precedents), dtype=np.float32)
         # conformal check: out-of-region inputs escalate regardless of head output
         top_sim = float(precedents[0][1]) if precedents else 0.0
         if top_sim < self.EDGE_SIM:
@@ -201,19 +210,49 @@ class V0Judge:
         p = 1.0 / (1.0 + np.exp(-z / m.get("T", 1.0)))   # Temperature-calibrated
         cited = precedents[0][0]["id"] if precedents else None
         # calibrated confidence: distance from 0.5 shrunk by head's ECE
-        conf = max(0.0, min(1.0, (abs(p - 0.5) * 2) * (1.0 - m.get("ece", 0.1))))
+        conf = max(0.0, min(1.0, (abs(p - 0.5) * 2) * (1.0 - (m["ece"] if m.get("ece") is not None else 0.1))))
         return JudgeDecision(
             question_id=question_id, qtype="noul", value=p,
             probabilities={"yes": p, "no": 1 - p}, confidence=conf,
             persona=self.persona, cited_precedent=cited,
             escalation=False, escalation_reason="")
 
+    # -- the verdict ----------------------------------------------------------
+
+    YES_AT, NO_AT = 0.62, 0.38      # The outcome head's sure-yes / sure-no
+    NEAR, NEAR_YES, NEAR_NO = 5, 0.6, 0.4   # Share of the closest cases
+
+    def verdict(self, situation: str, situation_emb: list[float],
+                precedents: list[tuple[dict, float]]) -> dict | None:
+        """What the trained outcome head and the closest cases say together.
+        "yes" / "no" only when both agree, else "unsure"; None when this
+        pblock has no trained outcome head."""
+        if "norm" not in self._models.get("outcome", {}):
+            return None
+        j = self.ask_noul("outcome", situation_emb, precedents, situation)
+        head = float(j["value"])
+        near = []
+        for c, _ in precedents:
+            try:
+                near.append(float(c["outcome"]) >= 0.5)
+            except (TypeError, ValueError):
+                continue                    # A lived lesson has no yes/no outcome
+        near = near[:self.NEAR]
+        share = sum(near) / len(near) if near else 0.5
+        v = "unsure"
+        if len(near) == self.NEAR and not j["escalation"]:
+            if head >= self.YES_AT and share >= self.NEAR_YES:
+                v = "yes"
+            elif head <= self.NO_AT and share <= self.NEAR_NO:
+                v = "no"
+        return {"verdict": v, "head": head, "agree": sum(near), "near": len(near), "judgment": j}
+
     def trained_questions(self) -> list[str]:
         return list(self._models.keys())
 
     def head_stats(self) -> dict[str, dict]:
         """Per-head calibration stats (ECE monitoring for live-ops)."""
-        return {q: {"ece": round(m.get("ece", 0.0), 3),
+        return {q: {"ece": round(m.get("ece") or 0.0, 3),
                     "T": round(m.get("T", 1.0), 3),
                     "n_train": m.get("n_train", 0),
                     "n_cal": m.get("n_cal", 0)}

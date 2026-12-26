@@ -202,8 +202,9 @@ def users_handover(messages: list) -> str:
     rules = standing_rules(messages)
     if not goal and not rules:
         return ""
-    out = ["[FROM THE USER — their own words; the task above is the main "
-           "agent's reading of them. If the two disagree, the user's words win.]"]
+    out = ["[FROM THE USER — their own words, as background. Do ONLY the task above: "
+           "it is your part of this request, and the main agent does the rest. Where "
+           "these words say how your task should be done, they win over its wording.]"]
     if goal:
         out.append("The user's request: " + goal[:HANDOVER_CAP // 2])
     room = HANDOVER_CAP - sum(len(x) for x in out)

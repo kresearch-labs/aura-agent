@@ -88,19 +88,9 @@ def structural(cases, tpl):
        structural.keywords:[..] -> one 0/1 hit feature per keyword
     (The SWE trainer's code-diff parsing lives on in the project archive;
     here features are declarative so any domain can define its own.)"""
-    st = tpl.get("structural") or {}
-    kw = [k.lower() for k in st.get("keywords", [])]
-    use_counts = st.get("counts", True)
-    feats = []
-    for c in cases:
-        low = (c["situation"] + " " + c["framing"]).lower()
-        v = []
-        if use_counts:
-            v.append(min(len(c["situation"]), 2000) / 100.0)
-            v.append(min(len(c["situation"].split()), 400) / 20.0)
-        v.extend(1.0 if k in low else 0.0 for k in kw)
-        feats.append(v)
-    return np.asarray(feats, dtype=np.float32)
+    from .features import structural_row
+    return np.asarray([structural_row(c["situation"], c["framing"], tpl.get("structural"))
+                       for c in cases], dtype=np.float32)
 
 
 def labels_for(cases, tpl):
@@ -252,6 +242,8 @@ def main():
     # honesty fields: 5-fold CV per head; final heads trained on all data
     art = {"persona": name, "keys": list(Y), "heads": {},
            "feature_norm": {"mu": mu.tolist(), "sd": sd.tolist()},
+           # the judge builds its input from the same declaration
+           "structural": tpl.get("structural") or {},
            "corpus": os.path.abspath(corpus_path), "n_cases": len(cases),
            "embedding": "MiniLM-L6-int8 384d + structural",
            "template": os.path.abspath(args.template),
@@ -286,16 +278,26 @@ def main():
     # representative evenly-spaced sample when the corpus is huge — the
     # store is working memory (retrieval), the corpus file is the archive.
     # Sample = stride across the corpus so every era stays represented.
+    # A pblock already in use is retrained where it lives: Aura keeps its
+    # stores beside weights/, a standalone pblock under stores/.
+    #
+    # Everything is built in a work folder and swapped in at the end: a run
+    # that is stopped or fails its gates leaves the old pblock as it was. The
+    # seed cases are made new from the corpus; what the pblock learned in use
+    # (every case that is not a seed) is carried over.
+    import shutil
+    import tempfile
     from .store import PersonaStore
-    store_root = os.path.join(args.out_dir, "stores")
-    # a retrain RE-SEEDS the store from the corpus (the corpus file is the
-    # archive; runtime growth after training happens via writeback). Without
-    # this, repeated training runs accumulate stale rows (found live: three
-    # debug runs produced a 21k-line, 194MB store).
-    store_file = os.path.join(store_root, f"{name}_store.jsonl")
-    if os.path.exists(store_file):
-        os.remove(store_file)
-    st = PersonaStore(name, root=store_root)
+    flat = any(os.path.exists(os.path.join(args.out_dir, name + x))
+               for x in ("_store.jsonl", "_meta.jsonl"))
+    store_root = args.out_dir if flat else os.path.join(args.out_dir, "stores")
+    os.makedirs(store_root, exist_ok=True)
+    old = PersonaStore(name, root=store_root)
+    learned = [c for c in old.cases if c.get("origin") != "seed"]
+    had_old, was_packed = bool(old.cases), old._packed
+    work = tempfile.mkdtemp(prefix=f".train-{name}-", dir=store_root)
+    st = PersonaStore(name, root=work)
+    st.log_event = lambda *a, **k: None      # Seed cases are not in the event log
     # NO STORE CAP (design law: "no cap is limiting
     # our work"): the store seeds EVERY corpus row. The corpus file stays the
     # archive; the store is its full working-memory image. Retrain still
@@ -311,6 +313,7 @@ def main():
                            origin="seed", embedding=E[i].tolist(), persist=False)
         if c.get("source_ref"):
             case["origin_ref"] = c["source_ref"]
+    st.cases.extend(learned)
     st.save()
 
     # gates: ONLY quality floors (the 500-confirmed abstention floor + the
@@ -323,8 +326,24 @@ def main():
     ok = g_cases and g_var
 
     out_path = os.path.join(args.out_dir, "weights", f"{name}_heads.json")
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    json.dump(art, open(out_path, "w"), indent=1)
+    kept_old = not ok and had_old
+    if not kept_old:
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        with open(out_path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(art, f, indent=1)
+        if was_packed:
+            st.pack()
+        os.replace(st.path, old.path)        # Newest, so it is the store from here on
+        for new_f, old_f in zip(st._packed_paths(), old._packed_paths()):
+            if was_packed:
+                os.replace(new_f, old_f)
+            elif os.path.exists(old_f):
+                os.remove(old_f)             # An older packed copy of the store
+        if was_packed:                       # The packed pair is the store again
+            open(old.path, "w", encoding="utf-8").close()
+            os.utime(old.path, (0, 0))
+        os.replace(out_path + ".tmp", out_path)
+    shutil.rmtree(work, ignore_errors=True)
 
     # Two different "starved" said apart
     _thin = [k for k, h in (art.get("heads") or {}).items() if h.get("untrained")]
@@ -336,9 +355,9 @@ retrieval:   {lat_ms:.1f}ms (no gate — measurement only)
 variety:     {len(starved)} label(s) with no matching rows   {'PASS' if g_var else 'FAIL'}
 heads:       {len(Y) - len(_thin)} trained, {len(_thin)} with too few examples{(' (' + ', '.join(_thin) + ' — the judge abstains on them)') if _thin else ''}
 artifact:    {out_path}
-store:       {st.path}
+store:       {old.path}{f' ({len(learned)} learned lessons kept)' if learned else ''}
 wall time:   {time.time() - t0:.1f}s
-VERDICT: {'PASS' if ok else 'FAIL'}""")
+VERDICT: {'PASS' if ok else 'FAIL'}{' — the old pblock stays in use' if kept_old else ''}""")
     return 0 if ok else 1
 
 

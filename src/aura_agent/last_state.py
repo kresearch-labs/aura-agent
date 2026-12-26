@@ -92,9 +92,8 @@ def resume_honest_limits() -> str:
 
 
 def rewind_honest_limits() -> str:
-    return ("rewind reverts conversation turns and shadow-git file "
-            "snapshots. NOT reverted: shell/bash side-effects outside the "
-            "workspace (installed packages, remote calls).")
+    return ("going back changes only the chat — your files stay as they are. "
+            "/rewind files puts files back to a saved point.")
 
 
 def promotion_hint(session_name: str, n_messages: int,

@@ -201,7 +201,7 @@ The run waits, and what runs is checked to be exactly what you approved.
 - Runs with nobody to ask (scheduled, piped) refuse instead of waiting.
 - When the same kind of question has been answered three times in one session, Aura nudges the model to propose saving the permission instead of asking again next session — you still say yes or no.
 - **First writes climb the folder ladder**: the first time Aura writes outside the project it asks where — for this chat, for the project, or refuse. Saved permissions expire (`chat.allow_ttl_days`): reopen an old chat and its earned allowances come back only after one confirm.
-- **🔘 The box (`/sandbox`)** — commands can run in an OS sandbox that only reaches your project; `auto-allow` lets boxed commands run without asking (the box IS the permission). Installs work inside; refusals name the fix; unattended runs pick the strictest box by themselves.
+- **🔘 The box (`/sandbox`)** — commands can run in an OS sandbox that only reaches your project; `auto-allow` lets boxed commands run without asking (the box IS the permission; without a box strong enough to trust, they still ask). Installs work inside; refusals name the fix; unattended runs pick the strictest box by themselves.
 </details>
 
 ### 🧱 Agent self-defense and proof
@@ -330,6 +330,7 @@ flowchart LR
 | ✍️ | **Signed over every file** | Packs are Ed25519-signed over **every file** and only verify against publisher keys **you** trust (`aura skills trust-key <key>`) — never the key a pack carries. Publishers use `aura skills keygen` and `aura skills sign <pack> --key <file>`. |
 | 📋 | **Limited to what it declares** | Once the agent loads a pack, **every later call in that conversation must fit what the pack's `manifest.json` declares** (`capabilities`) — see below. Nothing declared = reads only. `aura skills trust` prints what you are allowing. |
 | 🏠 | **Your own skills** | load from the profile (`~/.aura/profiles/<profile>/skills/`) or, for one project only, from its notebook (`aura skills install --local`). |
+| 📄 | **Everyday skills** | Eight ship with Aura and are used by themselves: a formal letter, budget, CV, presentation, trip plan, meeting notes, comparing offers, tidying files. One line says when; `/skills everyday off` stops that. |
 
 **What a pack's `capabilities` can declare:**
 

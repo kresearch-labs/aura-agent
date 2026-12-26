@@ -400,6 +400,12 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, UnicodeDecodeError):
                     return None
                 v = data.get(arg)
+                if arg == "room" and v is None and data.get("msg") is not None:
+                    # A reaction names the message, not the room: its room is
+                    # the message's own (an unknown message is refused)
+                    said = conn.execute("SELECT room FROM msgs WHERE id = ?",
+                                        (int(data["msg"]),)).fetchone()
+                    v = said["room"] if said else None
                 # A chat route declares "slot=room" in; a room isn't its own
                 # project — look that row up (the room's project = project
                 # scope for the post; a DM returns None and the handler's own

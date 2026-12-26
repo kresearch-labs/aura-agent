@@ -273,7 +273,8 @@ def history(handler, match, body) -> None:
 def _msg_view(conn, m) -> dict:
     person = conn.execute("SELECT name FROM people WHERE id = ?",
                           (m["person"],)).fetchone()
-    reactions = [{"emoji": x["emoji"], "n": x["n"], "by": x["by"]}
+    reactions = [{"emoji": x["emoji"], "n": x["n"],
+                  "by": [int(p) for p in str(x["by"] or "").split(",") if p]}
                  for x in conn.execute(
         "SELECT emoji, COUNT(*) AS n, GROUP_CONCAT(DISTINCT person) AS by"
         " FROM reactions WHERE msg = ? GROUP BY emoji", (m["id"],)).fetchall()]

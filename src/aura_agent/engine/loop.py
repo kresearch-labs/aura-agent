@@ -439,11 +439,6 @@ def _grade_of_safe(name, spec, args=None, overrides=None):
         return "G2"
 
 
-# BUILD 2: shell commands that can destroy state — auto-checkpoint first
-_DESTRUCTIVE_WORDS = ("rm", "rmdir", "mv", "dd", "mkfs", "truncate",
-                      "shutdown", "reboot", "chmod", "chown")
-
-
 def _postcondition_probe(result: dict, tc: dict) -> str:
     """Verify-before-retry (LOCAL, no LLM, no tokens).
 
@@ -1570,16 +1565,12 @@ class AgentLoop:
         try:
             # BUILD 2: auto-checkpoint before destructive shell commands —
             # the restore point exists BEFORE the agent can break anything.
-            # Skips silently when the tree is too large (guarded inside).
+            # When no copy could be made, the mediator asks the user first.
+            self.m.no_way_back = ""
             if name in (RUN_COMMAND, "process_start") and isinstance(args, dict):
-                _w = str(args.get("cmd", "")).strip().split()[:1]
-                if _w and _w[0] in _DESTRUCTIVE_WORDS:
-                    try:
-                        from ..checkpoints import create as _ckpt_create
-                        _ckpt_create(self.work_dir, label=f"pre-{_w[0]}",
-                                     auto=True, store=self.root)
-                    except Exception as _swallowed:
-                        log_swallowed("loop.auto_checkpoint", _swallowed)  # Checkpointing must never kill the tool path
+                from ..checkpoints import copy_before
+                self.m.no_way_back = copy_before(
+                    str(args.get("cmd", "")), self.work_dir, self.root)
             raw = self.m.execute(name, args, fn)
             # A missing dependency → the right install command, offered (never
             # run by Aura; deps_hint.py)
@@ -1598,7 +1589,8 @@ class AgentLoop:
                 raw = self._prove_finding(raw)
             # After an edit, the installed language server's errors for that
             # file come back in the same result (none installed → nothing)
-            if name in FILE_WRITERS and isinstance(raw, str) and isinstance(args, dict) \
+            if name in FILE_WRITERS and name != "make_office_file" \
+                    and isinstance(raw, str) and isinstance(args, dict) \
                     and args.get("path") and not raw.lower().startswith(("error", "refused")):
                 try:
                     from ..options import get as _oget
@@ -2051,6 +2043,31 @@ class AgentLoop:
         except Exception as e:                       # noqa: BLE001
             log_swallowed("loop.offer_skills", e)
         return messages
+
+    def _everyday_skill(self, session, task: str, messages: list) -> list:
+        """everyday.py: a letter, a budget, a CV … gets Aura's own short skill,
+        once, and one line says so. Never for a helper's run; never stops the
+        work."""
+        if getattr(self, "parent_run", ""):
+            return messages
+        try:
+            from .. import everyday as EV
+            from ..task_view import visible
+            view = getattr(self, "_view", None)
+            hit = EV.for_task(self.root, task, visible(messages, view) if view else messages)
+            if not hit:
+                return messages
+            name, text = hit
+            session.append("system", content=text)
+            self._skills_used.append(name)
+            self._skills_offered = True                # It has its skill: no second offer
+            self.on_event("notice", {"text": (
+                f"using the skill: {name.replace('-', ' ')} (/skills everyday off to stop this)"),
+                "calm": True})
+            return list(session.messages)
+        except Exception as e:                       # noqa: BLE001
+            log_swallowed("loop.everyday_skill", e)
+            return messages
 
     def _skills_outcome(self, rec: StepRecord) -> None:
         """How the picked skills did: the run ended without an error, and
@@ -2648,6 +2665,8 @@ class AgentLoop:
                     self.on_event("pblock_ground", {"lines": len(_pg.splitlines()),
                                                     "seats": _pb.ground_seats(_pg)})
             messages = list(session.messages)
+        if task and not talk:
+            messages = self._everyday_skill(session, task, messages)
         if kind in ("question", "chat") and not self._reply and not talk:
             # answered, nothing changed for it (the user can say "do it")
             self.m.turn_readonly = True
@@ -3017,7 +3036,8 @@ class AgentLoop:
             from .workset import WorkSet
             changed = list(dict.fromkeys(
                 o.res[1] for o in WorkSet.scan(messages)
-                if o.name in ("write_file", "edit_file") and o.res[0] == "file"))
+                if o.name in ("write_file", "edit_file", "make_office_file")
+                and o.res[0] == "file"))
             todos = [i for i in self._plan_items()
                      if i.get("status") not in ("done", "archived")]
         except Exception as _swallowed:      # noqa: BLE001
@@ -4719,7 +4739,13 @@ class AgentLoop:
             # linking, on a run that ended with an answer
             if model_claim:
                 _pb.close_run(model_claim, getattr(self, "_task_text", "") or "",
-                              rec.error is None,
+                              # a failed run counts against its lessons; one
+                              # that ended well counts for them only when the
+                              # project's tests passed — ending without an
+                              # error proves nothing by itself
+                              False if rec.error is not None else
+                              True if (rec.proof or {}).get("status") == "verified"
+                              else None,
                               # the same id the ground's diary stamp used, so
                               # the join finds this run's compile
                               str(getattr(self, "_pb_chat", "") or ""), self.on_event)

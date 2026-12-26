@@ -64,6 +64,9 @@ class SelfTest:
         self.results = []
         self._check("mediator property suite")(self._mediator_suite)
         self._check("fs jail + shadow")(self._fs_jail)
+        self._check("office files")(self._office)
+        self._check("everyday skills")(self._everyday)
+        self._check("persona lessons")(self._persona_lessons)
         self._check("operator approvals")(self._approvals)
         self._check("hooks fire")(self._hooks)
         self._check("eval suite")(self._evals)
@@ -272,6 +275,88 @@ class SelfTest:
         # a system note added mid-conversation keeps its place
         assert align_messages(two, "prefix")[2]["content"] == "[SCOPE] task"
         return "notes keep their place; >90% of the prompt reusable (prefix, block)"
+
+    def _persona_lessons(self) -> str:
+        """A lesson keeps its meaning, survives a rebuild from the log, and
+        only a checked run changes its trust."""
+        from ..pblocks import missing_packages
+        if missing_packages():
+            return "skipped — the persona packages are not installed"
+        from ..pblock_engine import verdict_link as vl
+        from ..pblock_engine.judge_v0 import V0Judge
+        from ..pblock_engine.orchestrator import _clean_lesson
+        from ..pblock_engine.store import PersonaStore
+        words = {"yes": "harmful", "no": "harmless"}
+        assert _clean_lesson("[ab12] a request (outcome: 1.0)", words)[1] == "harmful"
+        assert _clean_lesson("[ab12] a fix (outcome: 1.0)")[1] == "worked"
+        assert V0Judge("t", None, None).verdict("x", [0.0] * 384, []) is None, "no heads, no verdict"
+        st = PersonaStore("t", root=tempfile.mkdtemp(prefix="aura-selftest-persona-"))
+        one = [1.0] + [0.0] * 383
+        lesson = "read the failing test before changing the code it covers"
+        c = st.propose_case("first task", lesson, "ok", origin_ref="a", embedding=one)
+        st.propose_case("second task", lesson, "ok", origin_ref="b", embedding=one)
+        assert c["status"] == "active", "seen in two tasks = proven"
+        seed = st.add_case("s", "an old rule that no longer holds in this kind of work",
+                           "1.0", confirmed=True, origin="seed", embedding=one)
+        assert st.resolve_seed_conflicts(one) == [seed["id"]]
+        assert [x["id"] for x, _ in st.retrieve(one)] == [c["id"]], "overridden = not shown"
+        drill = st.erasure_drill()
+        assert drill["passed"] and drill["lessons"] == 1, drill
+        diary = type("D", (), {"entries": lambda self: [
+            {"instance_id": "run", "framing_ids": [c["id"]]}]})()
+        assert vl.join(diary, {"run": None}) == [], "an unchecked run proves nothing"
+        assert len(vl.join(diary, {"run": True})) == 1
+        return "labels, rebuild from the log, overridden and unchecked cases ok"
+
+    def _everyday(self) -> str:
+        """everyday.py: a plain request gets its skill once, code never does,
+        and each skill is there, short, with the facts rule."""
+        from aura_agent import everyday as EV
+        from aura_agent.skills import builtin_skills
+        have = builtin_skills()
+        for n in EV.NAMES:
+            assert n in have, f"the skill {n} is missing"
+            assert len(have[n]["body"].split()) <= 250, f"the skill {n} is too long"
+        for text, want in (("Write a letter to my landlord", "formal-letter"),
+                           ("Turn notes.md into a PowerPoint", "presentation"),
+                           ("sort my photos into folders by year", "tidy-files"),
+                           ("write a function that counts each letter", None),
+                           ("fix the budget class in app.py", None), ("hi", None)):
+            got = EV.match(text)
+            assert got == want, f"{text!r}: {got}, not {want}"
+        return f"{len(EV.NAMES)} skills, matched to plain requests and never to code"
+
+    def _office(self) -> str:
+        """make_office_file: each kind opens again with the right content,
+        formulas are worked out, a broken one is refused before anything is
+        written, and a file it didn't make isn't replaced unasked."""
+        from aura_agent.mediator import Budgets, Mediator, Scope
+        from aura_agent.tools import office, readers
+        from aura_agent.tools.fs import register as reg
+        tmp = Path(tempfile.mkdtemp()); eng = tmp / "e"; eng.mkdir()
+        m = Mediator(Scope.from_dict({}), Budgets(), tmp / "a.jsonl", eng)
+        reg(m, eng)
+        office.register(m, eng, m._fs, eng / ".shadow")                 # noqa: SLF001
+        run = lambda a: m.execute("make_office_file", a, m._fs["make_office_file"])  # noqa: SLF001
+        said = run({"path": "b.xlsx", "sheets": [{"name": "Nov", "rows": [
+            ["What", "Kind", "Cost"], ["Rent", "Home", 820], ["Food", "Eat", 64.5],
+            ["Total", "", "=SUM(C2:C3)"], ["Home", "", '=SUMIF(B2:B3,"Home",C2:C3)']]}]})
+        assert "C4 = 884.5" in said and "C5 = 820" in said, said
+        assert "884.5" in readers.xlsx(eng / "b.xlsx")
+        run({"path": "l.docx", "text": "# Hello\n\nDear **Ana** & Bo <3\n\n- one\n- two"})
+        assert "Dear Ana & Bo <3" in readers.docx(eng / "l.docx")
+        assert "2 slides" in run({"path": "s.pptx", "text": "# Pump\nWhy\n# Cost\n- 1,200"})
+        assert "1,200" in readers.pptx(eng / "s.pptx")
+        (eng / "old.docx").write_bytes(b"mine")
+        for bad in ({"path": "x.xlsx", "sheets": [{"rows": [["=SUM(A1;B1)"]]}]},
+                    {"path": "old.docx", "text": "new"}):
+            try:
+                run(bad)
+                raise AssertionError(f"not refused: {bad}")
+            except ValueError as e:
+                assert "othing was written" in str(e) or "nothing was written" in str(e), e
+        assert not (eng / "x.xlsx").exists() and (eng / "old.docx").read_bytes() == b"mine"
+        return "Word, Excel and PowerPoint made and read back; bad formula and old file refused"
 
     def _hooks(self) -> str:
         """2.9: tool_start can block (exit 2, with the hook's reason);

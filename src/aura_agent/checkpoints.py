@@ -23,6 +23,7 @@ Test-safety: all checkpoint tests run in synthetic sandbox roots.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import tarfile
@@ -35,6 +36,53 @@ KEEP_LAST = 20                     # Tar pruned to last N; history never pruned
 MAX_TREE_BYTES = 200_000_000      # Auto-snapshot skip guard (~200MB)
 EXCLUDE_PARTS = {".git", ".shadow", "__pycache__", "node_modules",
                  ".venv", "venv", ".aura/checkpoints"}
+
+# Commands that can delete, move or empty files, on every system's shell: Linux
+# and macOS, Windows cmd, PowerShell. A copy is saved before one runs.
+_DESTROYS = re.compile(
+    # where a command can start: the line, after ; & | ( { or a quote, or
+    # handed on by another program
+    r"""(?:^|[;&|(){}\n"'`]|(?:\b(?:sudo|xargs|then|do|else|call)|(?<!\S)(?:/c|/k|-exec|-c|-command))\s)"""
+    r"""\s*(?:-\S+\s+)*(?:\S*[\\/])?"""
+    r"""(rm|rmdir|unlink|shred|mv|dd|mkfs|truncate|shutdown|reboot|chmod|chown"""
+    r"""|del|erase|rd|move|ren|robocopy|format"""
+    r"""|remove-item|ri|move-item|mi|rename-item|clear-content|clc)"""
+    r"""(?:\.exe)?(?=\s|$|[;&|)}"'`/])""", re.I)
+_DESTROYS_TOO = re.compile(
+    r"\bgit\s+(?:-\S+\s+)*(clean|restore|rm)\b|\bgit\s+(?:-\S+\s+)*(reset)\b[^;&|\n]*--hard"
+    r"|\bgit\s+(?:-\S+\s+)*(checkout)\b[^;&|\n]*\s(?:--|\.)(?:\s|$)"
+    r"|\bfind\b[^;&|\n]*\s-(delete)\b"
+    r"|\b(?:os|shutil|fs|Path\([^)]*\))\.(remove|unlink|rmdir|rmtree|rmSync|unlinkSync)\b", re.I)
+
+
+def destroys(cmd: str) -> str:
+    """The word in this command that can delete or overwrite files, else ''."""
+    hit = _DESTROYS.search(cmd or "")
+    if hit is None:
+        hit = _DESTROYS_TOO.search(cmd or "")
+    return next((g.lower() for g in hit.groups() if g), "") if hit else ""
+
+
+# These change no file's contents, so nothing is lost without a copy.
+_KEEPS_FILES = {"chmod", "chown", "shutdown", "reboot"}
+
+
+def copy_before(cmd: str, root: Path, store: Path | None = None) -> str:
+    """Save a copy before a command that can delete or overwrite files. Returns
+    why the files could not be brought back afterwards, else ''."""
+    word = destroys(cmd)
+    if not word:
+        return ""
+    try:
+        rec = create(root, label=f"pre-{word}", auto=True, store=store)
+        why = "this folder is too big to keep a copy" if rec.get("skipped") else ""
+    except Exception as e:                         # noqa: BLE001
+        from .eventlog import log_swallowed
+        log_swallowed("checkpoints.copy_before", e)
+        why = "a copy could not be saved"
+    if not why or word in _KEEPS_FILES:
+        return ""
+    return f"it can delete or overwrite files, and {why}, so they can't be brought back"
 
 
 def _ckpt_root(root: Path) -> Path:

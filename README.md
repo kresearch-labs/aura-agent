@@ -75,7 +75,7 @@ One command, every platform. The installer brings its own Python, refuses any pa
 <td width="50%" valign="top">
 
 ### 🛠️ Real work in your project
-Reads, edits, refactors and tests code in the folder you start it in. A diff for every edit, `/undo` for every write, `/rewind` to any earlier point, checkpoints you can resume exactly as they were.
+Reads, edits, refactors and tests code in the folder you start it in. A diff for every edit, `/undo` for every write, `/rewind` to take the chat back to an earlier point (`/rewind files` for the files), checkpoints you can resume exactly as they were.
 
 </td>
 <td width="50%" valign="top">
@@ -127,6 +127,20 @@ Profiles keep their own models, keys, settings and projects apart. Every chat re
 
 </td>
 </tr>
+<tr>
+<td valign="top">
+
+### 📄 Everyday work, not only code
+Makes Word, Excel and PowerPoint files itself, with nothing to install, and spreadsheet totals are live formulas. For a letter, a budget, a CV, slides, a trip, meeting notes, comparing offers or tidying files it uses its own short skill and says so (`/skills everyday off` stops that).
+
+</td>
+<td valign="top">
+
+### 🧭 Finds a way
+When a program or a part is missing, Aura looks for a way to get it and asks you first, instead of stopping at "I can't". `/findaway off` switches it off.
+
+</td>
+</tr>
 </table>
 
 ## 👥 Aura Teams
@@ -161,7 +175,7 @@ Measured on one consumer PC with a low-cost flash model (GLM-5.3 Flash), with ev
 | `/model` | hot-swap the model (live picker from your endpoint) |
 | `/status` | mode, model, context, spend |
 | `/receipt` · `/audit` | what this run did, and the full action chain |
-| `/undo` · `/rewind` | take back an edit, or go back to an earlier point |
+| `/undo` · `/rewind` | take back an edit, or take the chat back to an earlier point (`/rewind files`: the files) |
 | `/findings` | recorded results and their proof status |
 | `/sandbox` | the command box: on/off, auto-allow — what it may reach |
 | `/storage` | what Aura's own files take up; opt-in sweep, preview first |

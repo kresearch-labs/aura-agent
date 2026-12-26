@@ -119,9 +119,14 @@ def _sandbox_cmd(ctx, parts, line):
             m.sandbox_on = True          # Silence without walls is a lie
         m.remember_chat_state({"sandbox_box": m.sandbox_on,
                                "sandbox_auto": m.sandbox_auto})
-        ui.success("sandbox auto-allow "
-                   + ("on — boxed commands run without asking"
-                      if val else "off — boxed commands still ask"))
+        from .sandbox import will_box
+        if val and not will_box():
+            ui.success("sandbox auto-allow on — but this computer has no sandbox strong "
+                       "enough to trust, so commands still ask first")
+        else:
+            ui.success("sandbox auto-allow "
+                       + ("on — boxed commands run without asking"
+                          if val else "off — boxed commands still ask"))
         return
     if sub == "probe":
         from .sandbox import bwrap_available, docker_available
@@ -610,6 +615,9 @@ def _search_chats(eng, q: str) -> list:
 def _export_chat(ctx, path, fmt: str, dest: str) -> "Result":
     """A chat to a file — md (readable) or jsonl (everything); keys and
     passwords scrubbed (secrets_guard)."""
+    if not Path(path).exists():
+        ui.info("nothing to export yet — this chat is empty")
+        return Result()
     from .session_titles import export_markdown
     try:
         from .secrets_guard import scrub_secrets
@@ -1498,8 +1506,20 @@ def _memory(ctx, parts, line):
 
 @command("/skills")
 def _skills(ctx, parts, line):
+    from .options import get, set_
     from .skills import load_skills
+    if len(parts) > 1:
+        want = {"on": True, "off": False}.get(parts[2].lower() if len(parts) > 2 else "")
+        if parts[1].lower() != "everyday" or want is None:
+            ui.info("usage: /skills · /skills everyday on|off")
+            return Result()
+        set_("skills.everyday", want)
+        ui.success("everyday skills: on — Aura uses its own skill for a letter, budget, CV … and says so"
+                   if want else "everyday skills: off — Aura only uses skills you pick")
+        return Result()
     skills = load_skills(ctx.eng)
+    ui.info("everyday skills (letter, budget, CV …) are used by themselves: "
+            + ("on" if get("skills.everyday") else "off") + " — /skills everyday on|off")
     if skills:
         for name, s in sorted(skills.items()):
             print(f"  {name:24s} [{s['source']}] {s['description'][:60]}")
@@ -1734,7 +1754,7 @@ def _rewind(ctx, parts, line):
         ui.info(rewind_honest_limits())
         return Result()
     snap = ctx.session.restore(int(parts[1]))
-    ui.success(f"rewound to step {parts[1]} — the rest is kept in {Path(snap).name}")
+    ui.success(f"the chat went back to step {parts[1]}; your files were not changed — the rest is kept in {Path(snap).name}")
 
 
 @command("/feedback")

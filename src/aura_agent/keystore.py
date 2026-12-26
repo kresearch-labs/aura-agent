@@ -27,6 +27,8 @@ import os
 import sys
 from pathlib import Path
 
+from . import save_file
+
 MARK = "@keystore"            # What a config file holds where a key was
 BACKENDS = ("keyring", "vault", "file")
 _META = "keystore.json"
@@ -47,15 +49,18 @@ def _pdir() -> Path:
 
 def _meta() -> dict:
     try:
-        return json.loads((_pdir() / _META).read_text(encoding="utf-8"))
+        return json.loads(save_file.read_text(_pdir() / _META))
     except (OSError, ValueError):
         return {}
 
 
 def _save_meta(meta: dict) -> None:
-    p = _pdir() / _META
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    save_file.write_text(_pdir() / _META, json.dumps(meta, indent=1))
+
+
+def _one_at_a_time():
+    """Held while keys change, so two saves at once can't drop each other's."""
+    return save_file.lock(_pdir() / _META)
 
 
 def _owner_only(p: Path) -> None:
@@ -167,22 +172,21 @@ def _vault_write(entries: dict, password: str | None = None) -> None:
         "nonce": base64.b64encode(nonce).decode(),
         "ct": base64.b64encode(ct).decode()}), encoding="utf-8")
     _owner_only(tmp)
-    tmp.replace(p)
+    save_file.replace(tmp, p)
     _KEYS[str(p)] = key
 
 
 # ------------------------------------------------------------- file ------
 def _file_read() -> dict:
     try:
-        return json.loads((_pdir() / _FILE).read_text(encoding="utf-8"))
+        return json.loads(save_file.read_text(_pdir() / _FILE))
     except (OSError, ValueError):
         return {}
 
 
 def _file_write(entries: dict) -> None:
     p = _pdir() / _FILE
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(entries, indent=1), encoding="utf-8")
+    save_file.write_text(p, json.dumps(entries, indent=1))
     _owner_only(p)
 
 
@@ -277,23 +281,33 @@ def get(name: str) -> str | None:
 
 def put(name: str, value: str) -> bool:
     """Store a key and read it back; True only when it is really there."""
-    b = backend()
-    if b == "keyring":
-        import keyring
-        keyring.set_password(_service(), name, value)
-    elif b == "vault":
-        entries = _vault_read()
-        entries[name] = value
-        _vault_write(entries)
-    else:
-        entries = _file_read()
-        entries[name] = value
-        _file_write(entries)
-    _index(name, True)
-    return get(name) == value
+    if backend() == "vault":
+        _vault_read()                 # Asks for the password before holding the lock
+    with _one_at_a_time():
+        b = backend()
+        if b == "keyring":
+            import keyring
+            keyring.set_password(_service(), name, value)
+        elif b == "vault":
+            entries = _vault_read()
+            entries[name] = value
+            _vault_write(entries)
+        else:
+            entries = _file_read()
+            entries[name] = value
+            _file_write(entries)
+        _index(name, True)
+        return get(name) == value
 
 
 def remove(name: str) -> None:
+    if backend() == "vault":
+        _vault_read()
+    with _one_at_a_time():
+        _remove(name)
+
+
+def _remove(name: str) -> None:
     b = backend()
     try:
         if b == "keyring":
@@ -373,6 +387,11 @@ def unseal(obj, prefix: str):
 def move_all(to: str, password: str | None = None) -> int:
     """Move every key to another backend, checking each one arrived
     before removing it from the old place. Returns how many moved."""
+    with _one_at_a_time():
+        return _move_all(to, password)
+
+
+def _move_all(to: str, password: str | None = None) -> int:
     if to not in BACKENDS:
         raise KeyStoreError(f"unknown key store '{to}'")
     src = backend()

@@ -64,8 +64,10 @@ def state_text(goal: str, reply: str, todos: list[dict]) -> str:
 def rank(text: str, skills: dict[str, dict], skip: set[str] = frozenset(),
          limit: int = SHOW) -> list[tuple[str, float]]:
     """Two different words in common at least, so 'the' never picks a skill."""
+    from .everyday import NAMES            # Aura's everyday skills have their own way in
     docs = {n: _words(n.replace("-", " ") + " " + s.get("description", ""))
-            for n, s in skills.items() if n not in skip}
+            for n, s in skills.items() if n not in skip
+            and not (n in NAMES and s.get("source") == "built-in")}
     if not docs:
         return []
     q = set(_words(text))

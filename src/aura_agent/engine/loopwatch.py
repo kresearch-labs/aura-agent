@@ -27,7 +27,7 @@ IGNORED_AFTER = 4       # More loop calls after a warning → it was ignored
 
 
 _PATHISH = re.compile(r"(?:https?://[^\s'\"]+|(?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9]{1,8})")
-_PROGRESS = ("write_file", "edit_file", "finding_add", "todo_write")
+_PROGRESS = ("write_file", "edit_file", "make_office_file", "finding_add", "todo_write")
 
 
 def target_of(name: str, args: dict) -> str | None:

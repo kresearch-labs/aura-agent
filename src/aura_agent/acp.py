@@ -23,7 +23,7 @@ MODES = [
 ]
 _KIND = {"read_file": "read", "list_files": "read", "locate": "search", "recall": "read", "date_calc": "think", "view_image": "read", "notes": "read",
          "search_files": "search", "notebook_edit": "edit", "code_nav": "search", "history_search": "search",
-         "symbols": "search", "write_file": "edit", "edit_file": "edit",
+         "symbols": "search", "write_file": "edit", "edit_file": "edit", "make_office_file": "edit",
          "run_command": "execute", "run_code": "execute", "process_start": "execute",
          "run_checks": "execute", "web_crawl": "fetch", "web_search": "fetch",
          "todo_write": "think"}
@@ -36,6 +36,8 @@ def _title(tool: str, args: dict) -> str:
         return f"Read {p}"
     if tool in ("write_file", "edit_file"):
         return f"{'Write' if tool == 'write_file' else 'Edit'} {p}"
+    if tool == "make_office_file":
+        return f"Make {p}"
     if tool in ("run_command", "process_start"):
         return "Run: " + str(a.get("cmd") or "")[:80]
     if tool == "search_files":

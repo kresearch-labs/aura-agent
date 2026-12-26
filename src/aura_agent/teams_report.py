@@ -228,7 +228,7 @@ def from_tool_done(tool: str, result, project, args: dict | None = None,
             text = "\n".join(str(v) for v in d.values())
     except Exception:                            # noqa: BLE001
         pass
-    if tool in ("write_file", "edit_file", "apply_patch"):
+    if tool in ("write_file", "edit_file", "apply_patch", "make_office_file"):
         # path: the call's own path argument (what was really written), then
         # a "path": "..." in the result. A file name guessed out of the result
         # text reported words ("assert.deep", "e.g") as files — never again.

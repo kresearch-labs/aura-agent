@@ -829,7 +829,7 @@ class ChatApp:
                 self.say(lines)
             self.last_tool_ev = dict(d, _before=before)
             self.activity = "thinking"
-            if d.get("tool") in ("write_file", "edit_file", "list_files"):
+            if d.get("tool") in ("write_file", "edit_file", "list_files", "make_office_file"):
                 self.files.refresh(force=True)
             if d.get("tool") in ("write_file", "edit_file") and d.get("status") == "ok":
                 self.changed_files.add(path)

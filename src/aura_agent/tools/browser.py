@@ -14,7 +14,9 @@ from __future__ import annotations
 import atexit
 import difflib
 import json
+import queue
 import re
+import threading
 from pathlib import Path
 
 from ..mediator import BlastRadius, Mediator, ToolSpec, Violation
@@ -215,6 +217,61 @@ class PlaywrightEngine:
             pass
 
 
+class _OwnThread:
+    """The browser on one thread of its own, for as long as it is open.
+
+    Playwright works only on the thread that started it, and every message runs
+    on a new one. All calls are handed to this thread and wait for its answer."""
+
+    def __init__(self, make):
+        self.__dict__.update(_calls=queue.Queue(), _eng=None, busy=False)
+        threading.Thread(target=self._work, daemon=True, name="aura-browser").start()
+        try:
+            self.__dict__["_eng"] = self._call(make)
+        except BaseException:
+            self._calls.put(None)
+            raise
+
+    def _work(self):
+        while True:
+            job = self._calls.get()
+            if job is None:
+                return
+            fn, args, kw, box, done = job
+            self.__dict__["busy"] = True
+            try:
+                box["value"] = fn(*args, **kw)
+            except BaseException as e:                   # noqa: BLE001 - raised in the caller
+                box["error"] = e
+            finally:
+                self.__dict__["busy"] = False
+                done.set()
+
+    def _call(self, fn, *args, _wait=None, **kw):
+        box, done = {}, threading.Event()
+        self._calls.put((fn, args, kw, box, done))
+        if not done.wait(_wait):
+            raise TimeoutError("the browser is busy")
+        if "error" in box:
+            raise box["error"]
+        return box["value"]
+
+    def __getattr__(self, name):
+        value = getattr(self._eng, name)
+        if not callable(value):
+            return value
+        return lambda *args, **kw: self._call(value, *args, **kw)
+
+    def __setattr__(self, name, value):
+        setattr(self._eng, name, value)
+
+    def close(self):
+        try:
+            self._call(self._eng.close, _wait=10)
+        finally:
+            self._calls.put(None)
+
+
 ENGINE_FACTORY = None          # Tests put a fake engine here
 _STATE: dict = {"engine": None, "refs": {}, "last": [], "submits": set()}
 
@@ -235,7 +292,7 @@ def _engine(headless: bool = True):
         else:
             if not playwright_available():
                 raise Violation(browser_missing_msg())
-            _STATE["engine"] = PlaywrightEngine(headless=headless)
+            _STATE["engine"] = _OwnThread(lambda: PlaywrightEngine(headless=headless))
             atexit.register(close)
     return _STATE["engine"]
 

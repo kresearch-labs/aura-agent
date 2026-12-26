@@ -39,6 +39,7 @@ class PersonaStore:
                 self.path = alt
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self.cases: list[Case] = []
+        self._changed: dict[str, str] = {}     # Case id -> why, logged by the next save
         self._load()
 
     # -- persistence --------------------------------------------------------
@@ -138,7 +139,22 @@ class PersonaStore:
         self._packed = True
         return self._packed_paths()
 
+    def mark(self, case: Case, why: str) -> None:
+        """This case was changed: the next save writes its new state to the
+        event log, so the log alone can rebuild it."""
+        self._changed[case["id"]] = why
+
     def save(self) -> None:
+        self._write()
+        changed, self._changed = self._changed, {}
+        if changed:
+            for c in self.cases:
+                if c["id"] in changed:
+                    self.log_event("set", {"why": changed[c["id"]], "case": {
+                        k: v for k, v in c.items()
+                        if k not in ("embedding", "framing_embedding")}})
+
+    def _write(self) -> None:
         if getattr(self, "_packed", False):
             self._save_packed()
             return
@@ -231,6 +247,7 @@ class PersonaStore:
                 ally["status"] = "active"
                 ally["confirmed"] = True
                 ally["confidence"] = min(1.0, ally["confidence"] + 0.2)
+            self.mark(ally, "corroborated")
             self.save()
             return ally
         # contradiction: does this clash with an ACTIVE case?
@@ -241,6 +258,7 @@ class PersonaStore:
                 if sim >= self.CANDIDATE_SIM and self._stances_conflict(c, other):
                     c["contradicts"] = sorted(set(c["contradicts"] + [other["id"]]))
         self.cases.append(c)
+        self.log_event("add", {"case": c})
         self.save()
         return c
 
@@ -309,7 +327,7 @@ class PersonaStore:
                 c["confirmed"] = True
                 c["confidence"] = min(1.0, c["confidence"] + 0.3)
                 c["corroboration_count"] += 1
-                self.log_event("promote", {"id": case_id, "by": by})
+                self.mark(c, f"promoted by {by}")
                 self.save()
                 return True
         return False
@@ -322,8 +340,7 @@ class PersonaStore:
                 c["status"] = "superseded"
                 c["valid_to"] = now
                 c["superseded_by"] = new_case_id
-                self.log_event("supersede", {"old_id": old_id,
-                                             "new_id": new_case_id, "ts": now})
+                self.mark(c, "superseded")
                 self.save()
                 return True
         return False
@@ -353,6 +370,8 @@ class PersonaStore:
             if sid not in lived_case["contradicts"]:
                 lived_case["contradicts"] = sorted(
                     set(lived_case["contradicts"] + [sid]))
+        for c in (a, b, lived_case):
+            self.mark(c, "seeds in conflict")
         self.save()
         return {"tangled": True,
                 "seeds": [a["id"], b["id"]],
@@ -375,15 +394,16 @@ class PersonaStore:
         for c in self.cases:
             if c["id"] == case_id:
                 c["confirmed"] = True
+                self.mark(c, "confirmed")
                 self.save()
                 return True
         return False
 
 
-    # -- event log + erasure-replay ( runbook requirement) -------
-    # The event log is the persona's git history: every mutation is an event.
-    # Erasure drill: wipe cases, replay events after a snapshot, state is
-    # reconstructed exactly. Proves recoverability from partial loss.
+    # -- event log ------------------------------------------------------------
+    # Every lesson learned here is logged when it arrives ("add") and each time
+    # it changes ("set", its whole new state). The trained seed cases are not in
+    # the log: they come from the pblock's own files.
 
     EVENT_LOG = "store_events"
 
@@ -397,73 +417,76 @@ class PersonaStore:
         with open(os.path.join(d, f"{self.persona}_events.jsonl"), "a",
                   encoding="utf-8") as f:
             f.write(json.dumps({"ts": time.time(), "kind": kind,
-                                "payload": payload}) + "\n")
+                                "payload": payload}, default=list) + "\n")
+
+    def _embed_for(self, c: Case):
+        """A case's embedding made again, from the text it was made from."""
+        if self.frame_embedder is None:
+            return None
+        text = c["framing"] if c.get("kind") == "habit" else \
+            (c.get("situation") or "")[:300] + " " + (c.get("framing") or "")
+        return [float(x) for x in np.asarray(self.frame_embedder.embed(text)).ravel()]
 
     def replay_events(self, after_ts: float = 0.0) -> int:
-        """Rebuild in-memory state by replaying events after a timestamp.
-        Returns count of events applied. Used by the erasure drill."""
-        p = os.path.join(os.path.dirname(self.path),
-                         self.EVENT_LOG, f"{self.persona}_events.jsonl")
+        """Bring the cases in memory up to date from the event log (events
+        after a timestamp). Returns how many events were applied."""
+        p = self._event_path()
         if not os.path.exists(p):
             return 0
         applied = 0
+        byid = {c["id"]: c for c in self.cases}
         with open(p, "r", encoding="utf-8") as f:
             for line in f:
-                line = line.strip()
-                if not line:
+                try:
+                    e = json.loads(line)
+                    kind, pl = e["kind"], e["payload"]
+                    if e["ts"] <= after_ts:
+                        continue
+                except (ValueError, KeyError, TypeError):
+                    continue                    # A line cut off by a killed run
+                if kind in ("add", "set"):
+                    new = pl["case"]
+                    c = byid.get(new["id"])
+                    if c is None:
+                        c = byid[new["id"]] = {}
+                        self.cases.append(c)
+                    keep = {k: c[k] for k in ("embedding", "framing_embedding") if k in c}
+                    c.clear()
+                    c.update(keep)
+                    c.update(new)
+                elif kind == "promote" and pl["id"] in byid:         # Older logs
+                    byid[pl["id"]].update(status="active", confirmed=True)
+                elif kind == "supersede" and pl["old_id"] in byid:   # Older logs
+                    byid[pl["old_id"]].update(status="superseded", valid_to=pl.get("ts"),
+                                              superseded_by=pl.get("new_id"))
+                else:
                     continue
-                e = json.loads(line)
-                if e["ts"] <= after_ts:
-                    continue
-                pl = e["payload"]
-                if e["kind"] == "add":
-                    c = dict(pl["case"])
-                    # numpy-free: embeddings already lists in the log
-                    self.cases.append(c)
-                    applied += 1
-                elif e["kind"] == "promote":
-                    for c in self.cases:
-                        if c["id"] == pl["id"]:
-                            c["status"] = "active"
-                            c["confirmed"] = True
-                elif e["kind"] == "supersede":
-                    for c in self.cases:
-                        if c["id"] == pl["old_id"]:
-                            c["status"] = "superseded"
-                            c["valid_to"] = pl.get("ts")
-                            c["superseded_by"] = pl.get("new_id")
-                    for c in self.cases:
-                        if c["id"] == pl["new_id"]:
-                            pass  # Already active via promote
-                applied += 0 if e["kind"] != "add" else 0
+                applied += 1
+        for c in self.cases:
+            if c.get("embedding") is None:
+                c["embedding"] = self._embed_for(c)
+        self._mat_cache = None
         return applied
 
     def erasure_drill(self) -> dict:
-        """Erasure-replay drill: snapshot -> wipe -> replay -> verify. Proves the
-        store can be reconstructed from events alone.
-        """
-        # 1. snapshot current state
-        snap = self.snapshot("pre_drill")
-        before = [dict(c) for c in self.cases]
-        # 2. log all current cases as add events (idempotent drill setup)
-        for c in before:
-            self.log_event("add", {"case": c})
-        # 3. wipe memory
-        self.cases = []
-        # 4. replay everything
-        n = self.replay_events(after_ts=0.0)
-        # 5. verify: same ids, same statuses
-        after_ids = {c["id"] for c in self.cases}
-        before_ids = {c["id"] for c in before}
-        ok = after_ids == before_ids
-        statuses_ok = all(
-            next((x for x in self.cases if x["id"] == b["id"]), {}).get("status")
-            == b.get("status")
-            for b in before)
-        result = {"snapshot": snap, "events_replayed": n,
-                  "ids_match": ok, "statuses_match": statuses_ok,
-                  "passed": ok and statuses_ok}
-        return result
+        """Can the lessons learned here be rebuilt from the log alone? Rebuilds
+        them beside the store and compares every field. The store is not
+        touched. A lesson from before the log kept everything is named."""
+        def plain(c):
+            return json.dumps({k: v for k, v in c.items()
+                               if k not in ("embedding", "framing_embedding")},
+                              sort_keys=True, default=list)
+        lived = {c["id"]: plain(c) for c in self.cases if c.get("origin") != "seed"}
+        real, self.cases = self.cases, []
+        try:
+            n = self.replay_events()
+            back = {c["id"]: plain(c) for c in self.cases}
+        finally:
+            self.cases, self._mat_cache = real, None
+        missing = [i for i in lived if i not in back]
+        differ = [i for i in lived if i in back and back[i] != lived[i]]
+        return {"events_replayed": n, "lessons": len(lived), "missing": missing,
+                "differ": differ, "passed": not missing and not differ}
 
     # -- retrieval -----------------------------------------------------------
 
@@ -530,9 +553,11 @@ class PersonaStore:
             return []
         changed = []
         seeds = [(i, self.cases[i]) for i in idx
-                 if self.cases[i]["origin"] == "seed" and self.cases[i]["confirmed"]]
+                 if self.cases[i]["origin"] == "seed" and self.cases[i]["confirmed"]
+                 and self.cases[i].get("status", "active") == "active"]
         lived = [(i, self.cases[i]) for i in idx
-                 if self.cases[i]["origin"] == "lived" and self.cases[i]["confirmed"]]
+                 if self.cases[i]["origin"] == "lived" and self.cases[i]["confirmed"]
+                 and self.cases[i].get("status", "active") == "active"]
         if not seeds or not lived:
             return []
         lvecs = np.asarray([c["embedding"] for _, c in lived], dtype=np.float32)
@@ -549,6 +574,11 @@ class PersonaStore:
             if float(lvecs[best] @ sv) > 0.85 and lc["outcome"] != sc["outcome"]:
                 sc["confirmed"] = False
                 sc["outcome"] = f"[overridden by lived case {lc['id']}] " + sc["outcome"]
+                # retrieval reads the status: out of use, kept as history
+                sc["status"] = "superseded"
+                sc["valid_to"] = time.time()
+                sc["superseded_by"] = lc["id"]
+                self.mark(sc, "overridden by lived experience")
                 changed.append(sc["id"])
         if changed:
             self.save()
@@ -589,7 +619,8 @@ class PersonaStore:
                                               d.get("failure_marks", 0))
                 strong["confidence"] = max(strong["confidence"],
                                            d["confidence"])
-                store_state = self.supersede(d["id"], strong["id"])
+                self.mark(strong, "merged")
+                self.supersede(d["id"], strong["id"])
                 merged += 1
         if merged:
             self.save()

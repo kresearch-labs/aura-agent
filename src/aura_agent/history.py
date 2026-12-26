@@ -36,7 +36,8 @@ TOOL_BODY_MAX = 2000           # A tool's output: the start is enough to find it
 BODY_MAX = 12000
 OUT_BUDGET = 6000              # Characters one search may return
 SEARCH_NUDGE = 6               # Searches in one task before "answer now"
-WRITERS = ("write_file", "edit_file", "multi_edit", "apply_patch")
+WRITERS = ("write_file", "edit_file", "multi_edit", "apply_patch",
+           "make_office_file")
 QUIET_CHECKS = ("work_diff_accounted",)
 # Aura's notes to the model ride as user messages ("[PAST CHATS] ...") —
 # indexing them would make searches find earlier searches. Told apart by

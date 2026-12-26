@@ -186,6 +186,7 @@ def _tool_bit(call: dict) -> tuple[str, list[str]]:
             what = str(args["name"])[:30]
             keys.append(what)
     short = {"read_file": "read", "write_file": "wrote", "edit_file": "edit",
+             "make_office_file": "made",
              "run_command": "ran", "search_files": "search", "list_files": "list",
              "web_crawl": "web", "web_search": "websearch", "process_start": "start"}.get(name, name)
     return (f"{short} {what}".strip(), keys)
@@ -291,6 +292,7 @@ def exchange_line(part: int, recs: list[dict]) -> dict | None:
 
 
 _WRITES = {"write_file": "wrote", "edit_file": "edited", "notebook_edit": "edited",
+           "make_office_file": "made",
            "create_file": "created", "apply_patch": "patched", "delete_file": "deleted",
            "move_file": "moved"}
 _COMMANDS = ("run_command", "process_start", "run_code")

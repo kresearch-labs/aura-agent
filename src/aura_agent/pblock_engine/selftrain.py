@@ -123,7 +123,7 @@ def maybe_retrain(root: str, name: str, *, force: bool = False) -> dict:
                     "reason": f"corpus re-enumeration failed: {e}"}
 
     # 2. train programmatically — same organs, same math, no CLI
-    import train_pblock
+    from . import train_pblock
 
     class _Args:  # The trainer's argv, built from the seat's OWN recorded paths
         template = art.get("template")
@@ -145,6 +145,9 @@ def maybe_retrain(root: str, name: str, *, force: bool = False) -> dict:
     finally:
         _sys.argv = argv_backup
 
+    if rc == 0:                              # The loaded copy is the old one
+        from .ground import _CACHE
+        _CACHE["orch"] = None
     new_state = seat_state(root, name)
     n_new = int(new_state.get("n_cases", 0)) if new_state else 0
     return {"seat": name, "retrained": rc == 0, "old_n_cases": old_n,

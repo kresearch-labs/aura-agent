@@ -90,7 +90,8 @@ def compile_run_ground(task: str, root: str, instance_id: str = "") -> str:
                 continue
             e = orch.embedder.embed(task)
             for c, sim in pp.store.retrieve(e, k=5)[:3]:
-                fr, ok, ws = _clean_lesson(f"[{c['id']}] {_lesson_text(c)} (outcome: {c['outcome']})")
+                fr, ok, ws = _clean_lesson(f"[{c['id']}] {_lesson_text(c)} (outcome: {c['outcome']})",
+                                           pp.outcome)
                 if _is_dupe(ws, kept):
                     continue  # An idea already written is never rewritten
                 kept.append(ws)
@@ -137,7 +138,7 @@ def compile_run_ground(task: str, root: str, instance_id: str = "") -> str:
                     _e = orch.embedder.embed(task)
                     for _c, _sim in _pp.store.retrieve(_e, k=5)[:2]:
                         _fr, _ok, _ws = _clean_lesson(
-                            f"{_lesson_text(_c)} (outcome: {_c['outcome']})")
+                            f"{_lesson_text(_c)} (outcome: {_c['outcome']})", _pp.outcome)
                         if _is_dupe(_ws, _l_seen):
                             continue
                         _l_seen.append(_ws)

@@ -110,6 +110,25 @@ def bwrap_available() -> bool:
     return shutil.which("bwrap") is not None
 
 
+_BWRAP_OK: bool | None = None    # Whether it can really start, kept per process
+
+
+def bwrap_works() -> bool:
+    """bubblewrap is installed and this system lets it start (Ubuntu's
+    AppArmor rule can refuse it, and then a weaker engine runs instead)."""
+    global _BWRAP_OK
+    if not bwrap_available():
+        return False
+    if _BWRAP_OK is None:
+        try:
+            _BWRAP_OK = subprocess.run(
+                ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "true"],
+                capture_output=True, timeout=10).returncode == 0
+        except Exception:                              # noqa: BLE001
+            _BWRAP_OK = False
+    return _BWRAP_OK
+
+
 # ------------------------------------------------ engine 2: docker -------
 _DOCKER_OK: bool | None = None   # Daemon ping cached per process
 _DOCKER_IMAGES = ("busybox", "alpine", "debian", "ubuntu")
@@ -246,18 +265,20 @@ def sandbox_cache_env(env: dict) -> dict:
 
 def will_box() -> bool:
     """Will a command actually be boxed? The gate's pre-approval means nothing
-    unless the walls are real (AURA_SANDBOX=0 → no). Walks the SAME engine
-    chain run_sandboxed walks — Seatbelt and Landlock included — so
-    auto-allow's promise holds on every platform.
+    unless the walls are real (AURA_SANDBOX=0 → no). Walks the same engines
+    as run_sandboxed. Landlock does not count: it stops writes, but a command
+    can still read every file (keys too), and on older kernels use the
+    network — so those commands ask first. run_sandboxed takes Landlock
+    before Docker, so Docker counts only where Landlock is missing.
     """
     if os.environ.get("AURA_SANDBOX") == _SANDBOX_DISABLED:
         return False
-    if bwrap_available() or docker_available():
+    if bwrap_works():
         return True
     from . import sandbox_os as SO
     if SO.seatbelt_available():
         return True
-    return SO.landlock_abi() >= 1
+    return not SO.landlock_abi() and docker_available()
 
 
 def wrap_argv(cmd: str, engagement_root: Path,

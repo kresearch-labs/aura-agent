@@ -31,7 +31,8 @@ SHELL_TOOLS = frozenset({RUN_COMMAND, PROCESS_START})
 MCP_PREFIX = "mcp__"
 
 NOTEBOOK_EDIT = "notebook_edit"
-FILE_WRITERS = frozenset({WRITE_FILE, EDIT_FILE, NOTEBOOK_EDIT})
+MAKE_OFFICE = "make_office_file"
+FILE_WRITERS = frozenset({WRITE_FILE, EDIT_FILE, NOTEBOOK_EDIT, MAKE_OFFICE})
 
 # 2.5: read-only for grading (the command it runs is gated as run_command),
 # but its output differs every run — the proof check never replays it

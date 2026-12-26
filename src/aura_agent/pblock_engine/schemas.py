@@ -145,6 +145,8 @@ class PersonaInputVerdict(TypedDict):
     confidence: float
     enhancements: list[str]        # rules/lessons/precedents to inject
     note: str
+    said: str                      # The judge's line for the briefing, or ""
+    words: dict[str, str]          # What this pblock's yes / no outcomes mean
 
 
 class ClaimAudit(TypedDict):

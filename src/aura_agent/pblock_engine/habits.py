@@ -16,7 +16,7 @@ When a habit is trusted:
   - silence — nothing
 
 Where a habit applies starts narrow (the kind of task it came from: it is
-briefed only when a new task is similar) and widens when another task proves
+briefed only when a new task is similar to that one, or to the habit's own words) and widens when another task proves
 it (then it is briefed everywhere). The newer direct word wins: an older habit
 on the same thing is superseded — crossed out and linked, never deleted.
 Habits shape HOW the agent works, never what is true. Never raises.
@@ -34,6 +34,8 @@ CHOICE_HABIT_AT = 3            # The same choice in this many different tasks
 SAME_THING = 0.60              # Habits this similar are about the same thing (measured:
                                # a change of mind 0.63-0.92, unrelated habits ~0.23)
 NARROW_MATCH = 0.45            # A narrow habit is briefed when the task is this similar
+OWN_WORDS = 0.20               # … or this close to the habit's own words ("always use
+                               # tabs" fits any code, not only code like the first)
 _DIRECT = re.compile(
     r"\b(always|never|from now on|every time|don'?t ever|do not ever|i (?:always )?want|"
     r"i prefer|i'd prefer|i like it when|make sure (?:you|to)|stop (?:doing|asking|telling)|"
@@ -147,6 +149,7 @@ def _write(root, habit: str, quote: str, task: str, trusted: bool, how: str,
             if old["id"] == replace_id:
                 store.supersede(old["id"], case["id"])
                 replaced.append(old["framing"])
+    store.mark(case, "habit")
     store.save()
     return {"id": case["id"], "habit": habit, "new": new,
             "trusted": case.get("status") == "active",
@@ -169,6 +172,7 @@ def learn_said(root, said: str, kind: str, task: str, agent_did: str = "",
             for c in store.cases:
                 if c["id"] == g["id"]:
                     c["scope"] = "wide"
+                    store.mark(c, "for all work")
             store.save()
         return g
     except Exception:                                # noqa: BLE001
@@ -215,6 +219,7 @@ def praise(root, chat: str) -> int:
         for c in store.cases:
             if c["id"] in ids:
                 c["confidence"] = min(1.0, float(c.get("confidence") or 0.3) + 0.05)
+                store.mark(c, "praised")
                 n += 1
         if n:
             store.save()
@@ -254,12 +259,14 @@ def forget(root, case_id: str) -> bool:
             if c["id"] == case_id and c.get("kind") == "habit":
                 c["status"] = "retired"
                 c["valid_to"] = time.time()
+                store.mark(c, "undone")
                 # what it had replaced comes back
                 for old in store.cases:
                     if old.get("superseded_by") == case_id and old.get("status") == "superseded":
                         old["status"] = "active"
                         old["valid_to"] = None
                         old["superseded_by"] = None
+                        store.mark(old, "back in use")
                 store.save()
                 return True
         return False
@@ -284,14 +291,20 @@ def brief(root, task: str, chat: str = "", limit: int = 8) -> str:
         e = _embed(root, task) if narrow else None
         if e is not None:
             q = _vec(e)
+            from .ground import _orchestrator
+            from .working_state import MiniLMEmbedder
+            # the hash fallback only counts shared words: too rough for a low bar
+            words = isinstance(_orchestrator(str(root)).embedder, MiniLMEmbedder)
             scored = []
             for c in narrow:
                 se = _embed(root, c.get("situation") or c.get("framing") or "")
                 if se is None:
                     continue
                 sim = float(q @ _vec(se))
-                if sim >= NARROW_MATCH:
-                    scored.append((sim, c))
+                he = _embed(root, c["framing"]) if words else None
+                own = float(q @ _vec(he)) if he is not None else 0.0
+                if sim >= NARROW_MATCH or own >= OWN_WORDS:
+                    scored.append((max(sim, own), c))
             picked += [c for _s, c in sorted(scored, key=lambda x: -x[0])][:max(0, limit - len(picked))]
         if not picked:
             return ""

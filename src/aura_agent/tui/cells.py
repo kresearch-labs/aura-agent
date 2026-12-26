@@ -37,6 +37,8 @@ def tool_title(name: str, args: dict) -> tuple[str, str]:
         return "Write", p
     if name == "edit_file":
         return "Edit", p
+    if name == "make_office_file":
+        return "Make", p
     if name == "list_files":
         return "List", p or "."
     if name == "run_command":
@@ -296,7 +298,7 @@ def tool_cell(ev: dict, s: Style, w: int, verbose: bool = False,
         shown = s("dim", cut(tgt, max(10, w - VERB_W - 14)))
         path = str(args.get("path", "") or "")
         if workspace is not None and path and name in (
-                "read_file", "write_file", "edit_file", "list_files"):
+                "read_file", "write_file", "edit_file", "list_files", "make_office_file"):
             # Ctrl/Cmd+click opens the file, in terminals that support links
             try:
                 from pathlib import Path as _P

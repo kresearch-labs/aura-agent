@@ -46,6 +46,8 @@ def retire_fragments(store) -> int:
             continue
         if is_fragment(c.get("framing", "")):
             c["status"] = "retired"
+            if hasattr(store, "mark"):
+                store.mark(c, "retired: not a lesson")
             n += 1
     if n:
         store.save()

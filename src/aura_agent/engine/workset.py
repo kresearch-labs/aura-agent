@@ -30,7 +30,7 @@ MIN_CHARS = 800               # Smaller than this isn't worth a stub
 TAG = "[TRIMMED]"
 
 _FILE_READERS = ("read_file",)
-_FILE_WRITERS = ("write_file", "edit_file")
+_FILE_WRITERS = ("write_file", "edit_file", "make_office_file")
 
 
 def _args(raw) -> dict:
