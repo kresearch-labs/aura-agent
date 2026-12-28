@@ -780,12 +780,14 @@ def _apply_one(text: str, e: dict) -> tuple[str, str]:
         out = lines[:i + 1] + body + lines[i + 1:]
         return "\n".join(out), f"inserted after line {i + 1}" if i >= 0 else "inserted at the top"
     if "old_string" not in e:
-        raise ValueError("give old_string, or lines='N:tag', or insert_after='N:tag'")
+        raise ValueError("give old_string, or lines='N:tag', or insert_after='N:tag' "
+                         "(insert_after='0' = the top of the file)")
     old = _strip_copied_prefixes(str(e["old_string"]).replace("\r\n", "\n"))
     if old == new:
         raise ValueError("old_string == new_string — nothing to do")
     if not old:
-        raise ValueError("old_string is empty — use insert_after to add text")
+        raise ValueError("old_string is empty — to add text give only new_string and "
+                         "insert_after='N:tag' (insert_after='0' = the top of the file)")
     n = text.count(old)
     if n > 1 and not e.get("replace_all"):
         raise ValueError(f"old_string matches {n} times — pass replace_all=true "
@@ -943,9 +945,9 @@ def notebook_edit(root: Path, shadow: Path, args: dict, mediator=None,
 
 
 def restore(shadow: Path, root: Path, snapshot_id: str | None = None) -> str:
-    """x undo — restore latest (or given) snapshot per file."""
+    """Put files back to a saved version: the given one, else each file's latest."""
     snaps = sorted(
-        (d for d in shadow.glob("*") if d.is_dir()),
+        (d for d in shadow.glob("*") if d.is_dir() and d.name != "blobs"),
         key=lambda d: (d / "meta.json").read_text(encoding="utf-8", errors="replace") if (d / "meta.json").exists() else "",
     )
     if snapshot_id:
@@ -1008,3 +1010,6 @@ def register(mediator: Mediator, root: Path,
         EDIT_FILE: lambda a: edit_file(root, shadow, a, mediator, seen),
         "notebook_edit": lambda a: notebook_edit(root, shadow, a, mediator, seen),
     }
+    from ..undo_log import tracked
+    for name in (WRITE_FILE, EDIT_FILE, "notebook_edit"):
+        mediator._fs[name] = tracked(mediator._fs[name], root, shadow, mediator)

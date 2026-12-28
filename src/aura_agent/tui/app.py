@@ -191,7 +191,8 @@ class ChatApp:
                 "current_theme": lambda: self.s.theme_name,
                 "chat_screen": True,
                 "ask_secret": self.ask_secret,
-                "team_panel": self._team_panel_toggle})
+                "team_panel": self._team_panel_toggle,
+                "stop": self._stop_running})
 
     # ----------------------------------------------------------- helpers --
     @property
@@ -558,10 +559,17 @@ class ChatApp:
             return
         self._cron_t = now
         try:
-            from ..cronops import load_jobs
+            from ..cronops import load_jobs, running_now
             seen = getattr(self, "_cron_seen", None)
+            jobs = load_jobs(self.eng)
             cur = {j.get("id"): (j.get("last_run_ts"), j.get("last_status"), j.get("last_note"))
-                   for j in load_jobs(self.eng)}
+                   for j in jobs}
+            for j in jobs:
+                ask = str((j.get("waiting") or {}).get("id") or "")
+                if ask and ask != getattr(self, "_cron_ask", "") and running_now(j):
+                    self._cron_ask = ask
+                    self.say(cells.notice_cell(f"scheduled job {j.get('id')} needs your OK — /cron asks you",
+                                               self.s, self.cw, "warn"))
         except Exception:      # noqa: BLE001 - a broken jobs file never stops the chat
             return
         self._cron_seen = cur
@@ -1511,6 +1519,13 @@ class ChatApp:
         safe = text.replace("\x07", "").replace("\x1b", "")
         self.term.write(f"\x07\x1b]777;notify;Aura;{safe}\x07\x1b]9;{safe}\x07")
         self.term.flush()
+
+    def _stop_running(self) -> bool:
+        """/kill: stops like Esc; False when nothing runs."""
+        if not self.running:
+            return False
+        self.interrupt()
+        return True
 
     def interrupt(self) -> None:
         if not self.running:
@@ -3452,10 +3467,10 @@ def _mode_words(assist: str, mode: str, long: bool = False) -> str:
         return "discuss · talk only" if not long else "discuss mode — Aura talks and looks things up, does no work"
     if mode == "plan":
         return "plan · read only" if not long else "plan mode — Aura reads and researches, changes nothing"
-    short = {"L1": "asks every change", "L2": "asks before risky", "L3": "never asks"}
+    short = {"L1": "asks every change", "L2": "asks before risky", "L3": "works on its own"}
     longer = {"L1": "Aura asks before every change or command",
-              "L2": "Aura asks before risky actions (can't be undone / reaches outside)",
-              "L3": "Aura never asks — fully autonomous"}
+              "L2": "Aura asks before risky steps (can't be undone / reaches outside)",
+              "L3": "Aura works on its own — it still asks before sending something out"}
     return (longer if long else short).get(assist, assist)
 
 

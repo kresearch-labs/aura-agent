@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import threading
 import time
@@ -73,14 +75,15 @@ class MCPServer:
             # (npx, uvx, a shell script) is several processes, and stopping it
             # must stop all of them
             self._proc = subprocess.Popen(
-                [self.command, *self.args],
+                # Windows starts npx.cmd and the like only by their full path
+                [shutil.which(self.command, path=env.get("PATH")) or self.command, *self.args],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, env=env, text=True, encoding="utf-8", errors="replace", bufsize=1,
                 **({} if os.name == "nt" else {"start_new_session": True}))
             if os.name == "nt":
                 from .sandbox_os import _job_for
                 self._job = _job_for(self._proc.pid)
-        except FileNotFoundError as e:
+        except OSError as e:
             raise MCPError(f"mcp '{self.name}': cannot spawn "
                            f"'{self.command}': {e}") from e
         self._handshake()
@@ -239,11 +242,28 @@ def content_text(res: dict, server: str, tool: str) -> str:
 
 
 def _expand_env(v):
-    """'${NAME}' → the environment variable (credentials never live in
-    config files); anything else unchanged."""
+    """'${NAME}' → the key saved in Aura, else the environment variable
+    (credentials never live in config files); anything else unchanged."""
     if isinstance(v, str) and v.startswith("${") and v.endswith("}"):
-        return os.environ.get(v[2:-1], "")
+        name = v[2:-1]
+        try:
+            from .keystore import get, locked
+            # Plain names only: a config may ask for app keys, not for
+            # Aura's own (those are named profiles.json.…, mcp-token:…)
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", name) and not locked():
+                from .keybroker import resolve_value
+                return resolve_value(name) or get(name) or ""
+        except Exception:                      # noqa: BLE001 - no key store here
+            pass
+        return os.environ.get(name, "")
     return v
+
+
+def missing_keys(spec: dict) -> list[str]:
+    """The keys an app's entry asks for that aren't saved anywhere."""
+    want = [*((spec or {}).get("env") or {}).values(), (spec or {}).get("token")]
+    return [v[2:-1] for v in want if isinstance(v, str) and v.startswith("${")
+            and v.endswith("}") and not _expand_env(v)]
 
 
 # ------------------------------------------------------------ registry ------
@@ -253,8 +273,8 @@ def load_servers_from_config(cfg: dict) -> list:
     (and no "command") is a REMOTE server over HTTP (mcp_http.py)."""
     servers: list = []
     for name, spec in (cfg.get("mcp_servers") or {}).items():
-        if not isinstance(spec, dict):
-            continue
+        if not isinstance(spec, dict) or spec.get("enabled", True) is False:
+            continue                           # Not an app, or turned off
         allow = spec.get("allow")
         if spec.get("url") and not spec.get("command"):
             from .mcp_http import RemoteMCPServer
@@ -288,6 +308,8 @@ def expand_tools_for_mediator(servers: list[MCPServer]
         try:
             for t in s.list_tools():
                 pairs.append((s, t))
-        except MCPError:
+            s.problem = ""
+        except MCPError as e:
+            s.problem = str(e) or "it didn't start"    # Shown to the user
             continue
     return pairs

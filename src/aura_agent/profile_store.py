@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 
@@ -57,6 +58,15 @@ def load_unsealed() -> dict:
 
 def _write(pf: Path, data: dict) -> None:
     pf.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if pf.exists():
+            json.loads(pf.read_text(encoding="utf-8"))
+    except ValueError:
+        # Unreadable, but the person's settings are still in it: keep a copy
+        import time
+        shutil.copy2(pf, pf.with_name(f"{pf.name}.damaged-{int(time.time())}"))
+    except OSError:
+        pass
     pf.write_text(json.dumps(data, ensure_ascii=False, indent=1),
                   encoding="utf-8")
 
@@ -114,6 +124,17 @@ def set_profile(name: str, activate: bool = True, **fields) -> dict:
     data = _load_file()           # Keys stay "@keystore"; new ones get sealed
     profiles = data.setdefault("profiles", {})
     cur = profiles.get(name, BUILTIN.get(name, {}))
+    new = fields.get("model")
+    if new and cur.get("model") not in (None, "", new):
+        # A size the user set belongs to its model: kept for when it comes back
+        sizes = dict(cur.get("context_sizes") or {})
+        if cur.get("context_length"):
+            sizes[cur["model"]] = cur["context_length"]
+        cur.pop("context_length", None)
+        if sizes.get(new):
+            cur["context_length"] = sizes[new]
+        if sizes:
+            cur["context_sizes"] = sizes
     cur.update({k: v for k, v in fields.items() if v is not None})
     profiles[name] = cur
     if activate:

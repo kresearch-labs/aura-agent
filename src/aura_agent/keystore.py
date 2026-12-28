@@ -112,6 +112,13 @@ def _derive(password: str, salt: bytes) -> bytes:
                           maxmem=128 * 1024 * 1024, **_SCRYPT)
 
 
+def locked() -> bool:
+    """The keys are behind a password nobody has typed yet in this run."""
+    p = _pdir() / _VAULT
+    return (backend() == "vault" and p.exists() and str(p) not in _KEYS
+            and not os.environ.get("AURA_VAULT_PASSWORD"))
+
+
 def _ask_password(prompt: str) -> str:
     pw = os.environ.get("AURA_VAULT_PASSWORD")
     if pw:

@@ -976,7 +976,7 @@ def cmd_model(args) -> int:
             return 0
         try:
             vals = [float(x) for x in nums[:3]]
-            if len(vals) < 2 or any(v < 0 for v in vals):
+            if len(vals) < 2 or not all(0 <= v < float("inf") for v in vals):
                 raise ValueError
         except ValueError:
             print("usage: aura model price <input> <output> [cached]  — $ per million tokens")
@@ -1205,7 +1205,8 @@ def _skills_signing(args) -> int:
         if cmd == "sign":
             key = Path(args.key).expanduser()
             priv = bytes.fromhex(key.read_text(encoding="utf-8").strip())
-            mf = PS.sign_pack(Path(args.pack).expanduser(), priv)
+            from .skills_registry import sign
+            mf = sign(Path(args.pack).expanduser().resolve(), priv)
             doc = json.loads(mf.read_text(encoding="utf-8"))
             print(f"signed {args.pack}: {len(doc['manifest']['files'])} "
                   f"file(s), publisher key {doc['public_key']}")
@@ -1397,22 +1398,24 @@ def cmd_teams(args) -> int:
     if cmd == "chat":
         # The chat IS the team page
         cfg = T.load_config()
-        url = (cfg.get("hub_url") or "").rstrip("/")
+        base = T.app_base(cfg)
         ccmd = getattr(args, "chat_cmd", "status")
-        if not url:
+        if not base:
             print("no hub connected — `aura setup teams` first; "
                   "the chat lives in its page")
             return 1
         if ccmd == "on":
             import webbrowser
-            webbrowser.open(f"{url}/team/#/chat")
-            print(f"the team's chat opened in your browser ({url}/team/#/chat)")
+            webbrowser.open(f"{base}#/chat")
+            print(f"the team's chat opened in your browser ({base}#/chat)")
+            if T.app_note(cfg):
+                print(T.app_note(cfg))
         elif ccmd == "off":
             print("the switch is the team page's Admin › Hub (the "
                   "chat_enabled team setting); the hub kills the chat routes "
                   "the moment it's off")
         else:
-            print(f"chat: the team page's tab — {url}/team/#/chat")
+            print(f"chat: the team page's tab — {base}#/chat")
         return 0
     if cmd == "connect":
         # the direct cli lane never carried a wiring handshake — that is the
@@ -1448,10 +1451,11 @@ def _cmd_teams_reports(args):
     if not at:
         print("not on your own team server yet")
         return 1
-    if not args:
+    words = list(getattr(args, "reports_args", None) or [])
+    w = words[0].lower() if words else "status"
+    if w == "status":
         print("reports:", "on" if cfg.get("team.reports", True) else "off")
         return 0
-    w = args[0].lower()
     if w in ("on", "off"):
         cfg["team.reports"] = (w == "on")
         teams.save_config(cfg)
@@ -1792,7 +1796,7 @@ def cmd_blueprint(args) -> int:
         except EOFError:
             print("not added (nobody to confirm — add --yes)")
             return 1
-    j = add_job(eng, task, sched)
+    j = add_job(eng, task, sched, before=BP.BLUEPRINTS[args.name].get("before", ""))
     print(f"added {j['id']} — it runs while `aura cron watch` is running (aura cron list shows it)")
     return 0
 
@@ -2139,6 +2143,7 @@ def cmd_cron(args) -> int:
         remove_job,
         run_due,
         run_job,
+        schedule_words,
     )
     eng = engagement_dir(args.dir)
 
@@ -2156,9 +2161,16 @@ def cmd_cron(args) -> int:
             print(ui.dim(f"    task: {j['task'][:90]}"))
         return 0
     if args.cron_cmd == "add":
-        schedule, remaining = parse_schedule(args.task)
+        try:
+            schedule, remaining = parse_schedule(args.task)
+        except ValueError as e:
+            ui.warn(str(e))
+            return 1
+        if not remaining:
+            ui.warn("say what to do too: aura cron add \"every day at 09:00: summarise new issues\"")
+            return 1
         job = add_job(eng, remaining or args.task, schedule)
-        ui.success(f"added {job['id']} [{schedule.get('kind')}]")
+        ui.success(f"added {job['id']} — {schedule_words(schedule)}")
         print(ui.dim(f"    task: {(remaining or args.task)[:90]}"))
         # nothing runs jobs by itself — say what does
         print(ui.dim("    it runs while `aura cron watch` is running (from "
@@ -2171,7 +2183,7 @@ def cmd_cron(args) -> int:
             out = run_job(eng, args.job_id, args.profile)
             ui.info(("ok" if out["ok"] else "failed") +
                     f" — steps {out.get('steps')}")
-            print(ui.dim(f"    {out.get('summary', '')[:160]}"))
+            print(ui.dim(f"    {(out.get('summary') or out.get('error') or '')[:160]}"))
             return 0 if out["ok"] else 1
         results = run_due(eng, args.profile)
         ui.info(f"{len(results)} due job(s) run")
@@ -2327,7 +2339,11 @@ def cmd_mcp(args) -> int:
         print(f"signed in to {args.name} — the token is kept in your key store and renewed as needed")
         return 0
     if args.mcp_cmd == "remove":
-        ok = R.remove(args.name, path)
+        try:
+            ok = R.remove(args.name, path)
+        except R.DamagedFile as e:
+            print(e)
+            return 1
         print(f"removed {args.name}" if ok else f"no server {args.name!r} in {path}")
         return 0 if ok else 1
     if args.mcp_cmd == "popular":
@@ -2377,7 +2393,11 @@ def cmd_mcp(args) -> int:
         except EOFError:
             print("not added (nobody to confirm — add --yes)")
             return 1
-    R.add(local, sp, path)
+    try:
+        R.add(local, sp, path)
+    except R.DamagedFile as e:
+        print(e)
+        return 1
     print(f"added '{local}' to {path}")
     return 0
 

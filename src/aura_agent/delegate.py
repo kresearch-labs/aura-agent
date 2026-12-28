@@ -34,9 +34,16 @@ HELPER_TAINT = ("[helper note: outside text this helper read tried to give instr
 
 
 def _child_root(parent_root: Path, name: str) -> Path:
-    p = Path(parent_root) / "delegates" / f"{name}-{int(time.time())}"
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    base = Path(parent_root) / "delegates"
+    base.mkdir(parents=True, exist_ok=True)
+    stem, n = f"{name}-{int(time.time())}", 1
+    while True:                 # Two of one name in one second don't share a folder
+        p = base / (stem if n == 1 else f"{stem}-{n}")
+        try:
+            p.mkdir()
+            return p
+        except FileExistsError:
+            n += 1
 
 
 def run_delegate(parent_root: Path, profile, scope: Scope,
@@ -224,7 +231,9 @@ def register_delegate(mediator, fs_dispatch: dict, eng: Path,
                 return (f"not started: {len(running)} helpers are already running "
                         f"(helpers.max_running = {cap}) — wait for one to finish")
             h = spawn_background(eng, _now, mediator.scope, eng / "audit.jsonl",
-                                 task, name=name, role=_role(args))
+                                 task, name=name, role=_role(args),
+                                 owner=str(getattr(getattr(mediator, "_history_session", None),
+                                                   "path", "") or ""))
             _note(name, h["root"], None, [])
             return (f"[helper {h['handle']} '{name}' started in the background — its "
                     "result arrives as a note when it finishes]")

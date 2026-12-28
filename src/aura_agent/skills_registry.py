@@ -151,6 +151,22 @@ def trust(name: str, registry: Path | None = None,
     return dict(ok=True, name=name, fingerprint=fp)
 
 
+def sign(pack_dir: Path, private_key: bytes) -> Path:
+    """Sign a pack. One Aura already uses stays in use: signing rewrites its
+    manifest, which would otherwise count as a change since it was trusted."""
+    from .skills import _trusted_here
+    from .tools.packsign import sign_pack
+    pack_dir = Path(pack_dir)
+    reg = pack_dir.parent
+    # Only a skills folder has trust to keep; signing elsewhere just signs
+    used = ((reg / ".trust.json").exists() or reg.name == "skills") and _trusted_here(
+        pack_dir, _load_trust(reg), is_global=reg.resolve() == _registry(True).resolve())
+    out = sign_pack(pack_dir, private_key)
+    if used:
+        trust(pack_dir.name, registry=reg)
+    return out
+
+
 def audit(registry: Path | None = None, global_: bool = True) -> list[dict]:
     """Re-verify every known pack; trusted packs whose fingerprint changed
     report DRIFT (content changed after trust was granted)."""

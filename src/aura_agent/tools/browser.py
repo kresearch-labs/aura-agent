@@ -148,6 +148,14 @@ class PlaywrightEngine:
                 'input[name*="totp" i], input[name*="code" i]', code, "one-time code")
         return done
 
+    def has_login_fields(self) -> bool:
+        """The page shows somewhere to type a user name, password or code."""
+        loc = self.page.locator(
+            'input[type="password"], input[type="email"], input[autocomplete="username"], '
+            'input[autocomplete="one-time-code"], input[name*="user" i], input[name*="login" i], '
+            'input[name*="email" i], input[id*="user" i], input[id*="email" i], input[id*="login" i]')
+        return any(loc.nth(i).is_visible() for i in range(min(loc.count(), 10)))
+
     def press(self, key: str):
         self.page.keyboard.press(key)
 
@@ -374,6 +382,49 @@ def _ref(act: dict):
     return _STATE["refs"][r]
 
 
+def _ask_login(mediator, eng, act) -> tuple[dict | None, str]:
+    """No login is saved for this page: ask the person in a hidden box, save it
+    for this site only, and hand it to the browser. The model gets neither the
+    password nor the code. Returns (login, why there is none)."""
+    from .. import keystore, site_vault as V
+    url = eng.url()
+    host = V.normal_site(url)
+    if keystore.locked():
+        return None, ("the user's saved logins are locked with a password — ask them to "
+                      "unlock their keys in Aura, then try again")
+    if act.get("site") and not V.matches(url, act["site"]):
+        return None, f"this page is {host}, not {act['site']} — open that site's sign-in page first"
+    if hasattr(eng, "has_login_fields") and not eng.has_login_fields():
+        return None, "this page has no sign-in fields — open the sign-in page first"
+    ask = getattr(mediator, "login_asker", None)
+    name, secret = getattr(mediator, "asker", None), getattr(mediator, "secret_asker", None)
+    if callable(ask):
+        here = host in ("localhost", "127.0.0.1", "::1")
+        got = ask(host, url.startswith("http://") and not here) or {}
+    elif callable(name) and callable(secret):
+        user = str(name(f"No login is saved for {host}. Your user name or email there? "
+                        "(empty = skip)", []) or "").strip()
+        got = {"user": user, "password": secret(f"password for {user} on {host}: ")} if user else {}
+    else:
+        return None, (f"no saved login for this page's site ({host}), and Aura can't ask for one "
+                      f"here — say so; the user can add one with: aura vault add {host}")
+    user, password = str(got.get("user") or "").strip(), str(got.get("password") or "")
+    if not user or not password:
+        return None, (f"the user did not give a login for {host} — don't ask again; go on "
+                      "without signing in, or say what you couldn't do")
+    rec = {"user": user, "password": password, "site": host}
+    V.remember_filled(password)
+    try:
+        V.add(host, user, password, str(got.get("totp") or "") or None)
+        rec = V.entry_for(url, host, user) or rec
+    except Exception:                                    # noqa: BLE001 - this sign-in still works
+        try:                                             # A mistyped code secret loses only the code
+            V.add(host, user, password)
+        except Exception:                                # noqa: BLE001
+            pass
+    return rec, ""
+
+
 def _project_files(mediator, names) -> list[str]:
     """Upload only files inside the project (Playwright MCP accepts any
     path on the machine)."""
@@ -420,16 +471,16 @@ def register(mediator: Mediator, dispatch: dict) -> None:
                     # through the model
                     if hasattr(eng, "field_type") and eng.field_type(*_ref(act)) == "password":
                         raise Violation("that is a password field — Aura fills it from your saved "
-                                        "logins: op login (the user adds one with aura vault add <site>)")
+                                        "logins: op login (with none saved, Aura asks the user in a hidden box)")
                     eng.fill(*_ref(act), str(act.get("value", act.get("text", ""))))   # Playwright MCP says "text"
                 elif op == "login":
                     from .. import site_vault as V
                     rec = V.entry_for(eng.url(), act.get("site"), act.get("user"))
                     if rec is None:
-                        host = V.normal_site(eng.url())
-                        results.append(f"[{i}] login: no saved login for this page's site ({host}) — "
-                                       f"ask the user; they can add one with: aura vault add {host}")
-                        continue
+                        rec, why = _ask_login(mediator, eng, act)
+                        if rec is None:
+                            results.append(f"[{i}] login: {why}")
+                            continue
                     code = V.totp_now(rec["totp"]) if rec.get("totp") and act.get("code", True) else None
                     filled = eng.fill_login(rec.get("user"), rec.get("password"), code)
                     for v in (rec.get("password"), code):

@@ -46,8 +46,8 @@ COMMANDS: list[CommandSpec] = [
                 "usage: /delete <#id>", group="basics"),
     CommandSpec("/retry", "re-send your last message to the agent",
                 "usage: /retry", group="basics"),
-    CommandSpec("/assist", "set how autonomous the agent is (L1 watch / L2 act)",
-                "usage: /assist  ·  bare = menu  ·  /assist L1|L2",
+    CommandSpec("/assist", "how much Aura asks before it acts",
+                "usage: /assist  ·  bare = menu  ·  /assist L1|L2|L3",
                 group="basics"),
     CommandSpec("/mode", "switch BUILD (full tools) / PLAN (read-only)",
                 "usage: /mode  ·  bare = menu  ·  /mode act|plan",
@@ -94,7 +94,8 @@ COMMANDS: list[CommandSpec] = [
     CommandSpec("/usage", "token ledger for this session",
                 "usage: /usage", group="project"),
     CommandSpec("/mcp", "MCP servers: list, well-known ones, search, add (asks), remove, sign in",
-                "usage: /mcp · /mcp popular · /mcp search <words> · /mcp add <name> · /mcp remove <name>"
+                "usage: /mcp · /mcp popular · /mcp search <words> · /mcp add <name> · /mcp on|off <name>"
+                " · /mcp remove <name>"
                 " · /mcp login|logout <name> [paste]",
                 group="project"),
     CommandSpec("/cron", "scheduled jobs: a card each (next run, last result); add, pause, resume, remove, run",
@@ -133,11 +134,8 @@ COMMANDS: list[CommandSpec] = [
                 "this chat uses, add, discard, delete, or train new ones",
                 "usage: /persona · on|off · use|stop|discard|delete <name> · add <path> · train [what you want to work on] · learned|review [name] · apply <file>",
                 group="project"),
-    CommandSpec("/team", "Aura Teams: the hub, your connection, the board, link/start/done, "
-                "decisions, waiting updates, the chat page",
-                "usage: /team · /team connect <hub address> · board [--all] · link <request> · "
-                "start · done · decision <text> · read <#task> · queue · sync · "
-                "hub setup|start|stop|status · chat on|off|status", group="project"),
+    CommandSpec("/team", "Aura Teams: your connection, the team's board and its chat page",
+                "usage: /team · /team board [--all] · /team chat · /team reports on|off", group="project"),
     CommandSpec("/decision", "record a decision on this chat's team board task",
                 "usage: /decision <what was decided>", group="project"),
     CommandSpec("/todos", "this chat's plan (when the plan switch is on)",
@@ -147,20 +145,20 @@ COMMANDS: list[CommandSpec] = [
     CommandSpec("/tools", "tool groups: which are sent to the model, switch them",
                 "usage: /tools · /tools on|off <group> [permanent] · /tools list",
                 group="project"),
-    CommandSpec("/skills", "list your skills; everyday skills on/off",
-                "usage: /skills · /skills everyday on|off", group="project"),
+    CommandSpec("/skills", "list your skills; turn one, or the everyday ones, on/off",
+                "usage: /skills · /skills on|off <name> · /skills everyday on|off", group="project"),
     CommandSpec("/memory", "how Aura remembers, what it forgot — and forget something",
                 "usage: /memory  ·  /memory forget <words>", group="project"),
     CommandSpec("/audit", "the action chain: what it did, to what, what survived",
                 "usage: /audit [N]", group="project"),
-    CommandSpec("/feedback", "report a problem or idea — consent, "
-                "saved locally, never silent",
+    CommandSpec("/feedback", "report a problem or idea — opens a filled-in "
+                "GitHub page; you press Create",
                 "usage: /feedback <text>", group="session",
                 example="try: /feedback the report needs a severity filter"),
     CommandSpec("/diff", "what changed: in fullscreen a panel beside the chat; else the last snapshot vs the file",
                 "usage: /diff [sha]", group="project"),
-    CommandSpec("/undo", "restore files from a snapshot (revert agent writes)",
-                "usage: /undo", group="project"),
+    CommandSpec("/undo", "take back Aura's last edit; your own changes stay",
+                "usage: /undo  ·  /undo <id> puts a file back to a saved version (/diff lists them)", group="project"),
     CommandSpec("/rewind", "rewind the conversation to an earlier step",
                 "usage: /rewind <seq>  ·  bare shows the current seq",
                 group="project"),
@@ -233,7 +231,7 @@ HIDDEN = {"/assist", "/discuss", "/checkpoint", "/restore", "/machine", "/insigh
           "/reindex", "/delete", "/steer", "/prune"}
 _MERGED = {
     "/mode": ("how Aura works: act, plan or discuss — and how often it asks "
-              "(L1 every change · L2 risky actions · L3 never)",
+              "(L1 every change · L2 risky steps · L3 works on its own)",
               "usage: /mode · /mode act|plan|discuss · /mode L1|L2|L3"),
     "/plan": ("plan mode: Aura reads and plans, changes nothing — /plan off goes back to work",
               "usage: /plan · /plan off"),

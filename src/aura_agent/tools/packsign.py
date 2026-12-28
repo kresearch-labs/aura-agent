@@ -118,6 +118,9 @@ def verify_pack(pack_dir: Path, public_key_hex: str | None = None) -> dict:
         doc = json.loads(mf.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         return {"ok": False, "reason": "manifest.json corrupt"}
+    if not doc.get("signature"):
+        return {"ok": False, "reason": "nobody has signed this, so there is nothing to check — "
+                "read it before you trust it"}
     if doc.get("scheme") != SCHEME:
         return {"ok": False, "reason": "signed with the old scheme that did "
                 "not cover SKILL.md — ask the publisher to re-sign it"}

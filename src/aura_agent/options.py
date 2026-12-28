@@ -321,9 +321,10 @@ def _options() -> list[Option]:
     # project's files.
     g, s = _plain("assist.level")
     out.append(Option("assist.level", "Safety", "how much Aura asks",
-                      "L1 asks before every change · L2 asks only before risky steps "
-                      "(can't be undone, or reaches outside the project) · L3 never asks — "
-                      "new chats start here; /mode changes one chat",
+                      "L1 = ask before every change · L2 = ask before risky steps (can't be "
+                      "undone, or reaches outside the project) · L3 = work on its own (still "
+                      "asks before sending something out) — new chats start here; /mode "
+                      "changes one chat",
                       "choice", "L2", choices=("L1", "L2", "L3"), getter=g, setter=s,
                       user_only=True,
                       words=("ask", "approve", "permission", "autonomy", "assist", "level")))
@@ -364,6 +365,12 @@ def _options() -> list[Option]:
                       "itself can't do) are always said plainly — /settings findaway switches it",
                       "bool", True, getter=g, setter=s,
                       words=("find a way", "can't", "missing", "install", "sandbox", "workaround")))
+    g, s = _plain("skills.off")
+    out.append(Option("skills.off", "Assist", "skills turned off",
+                      "names, separated by commas: Aura doesn't use or offer these — "
+                      "/skills off <name> · /skills on <name>",
+                      "text", "", getter=g, setter=s,
+                      words=("skill", "off", "disable", "hide")))
     g, s = _plain("skills.everyday")
     out.append(Option("skills.everyday", "Assist", "skills for everyday work",
                       "on = for a letter, budget, presentation, trip, CV, comparison of offers, "
@@ -827,8 +834,8 @@ def _switch_set(mediator, key: str, value) -> str:
         if loop is not None:
             loop.ctx_source = "override"
         try:
-            from .profile_store import set_profile
-            set_profile(getattr(p, "name", "active"), activate=False, context_length=n)
+            from .ctx_probe import save_context
+            save_context(getattr(p, "name", "active"), p.model, n)
         except Exception:                            # noqa: BLE001
             pass
         return (f"context size for {getattr(p, 'model', 'the model')}: "

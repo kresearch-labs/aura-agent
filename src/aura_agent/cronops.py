@@ -12,9 +12,8 @@ code 2 BLOCKS the call (Violation), exit 0 allows, stdout of hook_tool_done can
 MUTATE the recorded result note (append-only audit note, never the tool's
 return value).
 
-Natural language: `aura cron add "every morning: sweep the output directory"` —
-parsed deterministically (every N minutes/hours/days, at HH:MM, weekday names);
-anything unparsed stays in the task text.
+Natural language: `aura cron add "every morning at 9: sweep the output directory"` —
+read by when.py: exactly, or refused with a question (never guessed).
 """
 from __future__ import annotations
 
@@ -22,7 +21,10 @@ import json
 import os
 import re
 import subprocess
+import tempfile
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 CRON_FILE = "cron.jsonl"
@@ -81,34 +83,70 @@ def load_jobs(eng: Path) -> list[dict]:
 
 
 def save_jobs(eng: Path, jobs: list[dict]) -> None:
+    """The whole list at once — a reader (or a crash) never meets half a file."""
     p = _cron_path(eng)
     p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("w", encoding="utf-8") as f:
-        for j in jobs:
-            f.write(json.dumps(j, ensure_ascii=False, sort_keys=True) + "\n")
+    fd, tmp = tempfile.mkstemp(prefix=CRON_FILE + ".", suffix=".tmp", dir=p.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            for j in jobs:
+                f.write(json.dumps(j, ensure_ascii=False, sort_keys=True) + "\n")
+        for left in range(20, -1, -1):
+            try:
+                os.replace(tmp, p)
+                break
+            except PermissionError:            # Windows: someone is reading it
+                if not left:
+                    raise
+                time.sleep(0.05)
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+
+
+@contextmanager
+def _changing(eng: Path):
+    """The jobs, to change: the scheduler, the desktop and a terminal can all
+    be writing, and nobody's change may get lost."""
+    from . import save_file
+    with save_file.lock(_cron_path(eng)):
+        jobs = load_jobs(eng)
+        yield jobs
+        save_jobs(eng, jobs)
+
+
+HISTORY = 20                    # Runs remembered per job
 
 
 def add_job(eng: Path, task: str, schedule: dict,
-            job_id: str | None = None) -> dict:
+            job_id: str | None = None, before: str = "") -> dict:
     """schedule = {"kind": "interval", "seconds": N} |
-    {"kind": "daily", "hh": H, "mm": M} | {"kind": "once", "at_ts": T}"""
-    job = {"id": job_id or f"job-{int(time.time())}",
-           "task": task, "schedule": schedule,
-           "created_ts": round(time.time(), 3),
-           "last_run_ts": None, "runs": 0, "status": "active"}
-    jobs = load_jobs(eng)
-    jobs.append(job)
-    save_jobs(eng, jobs)
+    {"kind": "daily", "hh": H, "mm": M[, "days": [0=Monday …]]} |
+    {"kind": "once", "at_ts": T}. before: what Aura looks up by itself for a
+    ready-made job (blueprints.BEFORE)."""
+    with _changing(eng) as jobs:
+        used = {j.get("id") for j in jobs}
+        n = int(time.time() * 1000)
+        while f"job-{n}" in used:
+            n += 1
+        job = {"id": job_id or f"job-{n}",
+               "task": task, "schedule": schedule,
+               "created_ts": round(time.time(), 3),
+               "last_run_ts": None, "runs": 0, "status": "active"}
+        if before:
+            job["before"] = before
+        jobs.append(job)
     _remember_folder(eng)
     return job
 
 
 def remove_job(eng: Path, job_id: str) -> bool:
-    jobs = load_jobs(eng)
-    kept = [j for j in jobs if j.get("id") != job_id]
-    if len(kept) == len(jobs):
+    if get_job(eng, job_id) is None:
         return False
-    save_jobs(eng, kept)
+    with _changing(eng) as jobs:
+        jobs[:] = [j for j in jobs if j.get("id") != job_id]
     return True
 
 
@@ -119,43 +157,91 @@ def get_job(eng: Path, job_id: str) -> dict | None:
     return None
 
 
-def mark_run(eng: Path, job_id: str, ok: bool, note: str = "") -> None:
-    jobs = load_jobs(eng)
-    for j in jobs:
-        if j.get("id") == job_id:
-            j["last_run_ts"] = round(time.time(), 3)
-            j["runs"] = int(j.get("runs", 0)) + 1
-            j["last_status"] = "ok" if ok else "failed"
-            if note:
-                j["last_note"] = note[:200]
-    save_jobs(eng, jobs)
+def _update(eng: Path, job_id: str, change) -> dict | None:
+    """Change one job where it is now, not where a caller last saw it."""
+    with _changing(eng) as jobs:
+        job = next((j for j in jobs if j.get("id") == job_id), None)
+        if job is not None:
+            change(job)
+    return job
+
+
+def set_paused(eng: Path, job_id: str, paused: bool) -> bool:
+    def change(j):
+        j["status"] = "paused" if paused else "active"
+        j.pop("paused", None)
+        if not paused:
+            j["changed_ts"] = round(time.time(), 3)   # A time missed while paused stays missed
+    return _update(eng, job_id, change) is not None
+
+
+def mark_run(eng: Path, job_id: str, ok: bool, note: str = "",
+             chat_id: str = "", secs: float | None = None) -> None:
+    def change(j):
+        now = round(time.time(), 3)
+        j["last_run_ts"] = now
+        j["runs"] = int(j.get("runs", 0)) + 1
+        j["last_status"] = "ok" if ok else "failed"
+        j["last_note"] = note[:200]
+        if chat_id:
+            j["last_chat_id"] = chat_id
+        else:
+            j.pop("last_chat_id", None)
+        j.pop("running", None)
+        j.pop("waiting", None)
+        j["history"] = (j.get("history") or [])[-(HISTORY - 1):] + [
+            {"ts": now, "ok": bool(ok), "note": note[:200], "chat_id": chat_id,
+             "secs": None if secs is None else round(secs, 1)}]
+    _update(eng, job_id, change)
+
+
+def running_now(job: dict) -> bool:
+    """Is this job running, here or in another Aura process?"""
+    r = job.get("running")
+    if not isinstance(r, dict):
+        return False
+    from .running import alive
+    try:
+        return alive(int(r.get("pid") or 0))
+    except (TypeError, ValueError):
+        return False
 
 
 # ----------------------------------------------------- natural language ----
-_INTERVAL = re.compile(
-    r"every\s+(\d+)?\s*(minute|min|hour|hr|day|week)s?", re.I)
-_AT = re.compile(r"at\s+(\d{1,2}):(\d{2})", re.I)
-
-
 def parse_schedule(text: str) -> tuple[dict, str]:
-    """Deterministic NL → schedule. Returns (schedule, remaining_text).
-    Unparsed text stays in the task — nothing silently dropped."""
-    t = text.strip()
-    m = _INTERVAL.search(t)
-    if m:
-        n = int(m.group(1) or 1)
-        unit = m.group(2).lower()
-        seconds = {"minute": 60, "min": 60, "hour": 3600, "hr": 3600,
-                   "day": 86400, "week": 604800}[unit] * n
-        remaining = (t[:m.start()] + " " + t[m.end():]).strip(" :-,")
-        return {"kind": "interval", "seconds": seconds}, remaining or t
-    m = _AT.search(t)
-    if m:
-        hh, mm = int(m.group(1)), int(m.group(2))
-        if 0 <= hh < 24 and 0 <= mm < 60:
-            remaining = (t[:m.start()] + " " + t[m.end():]).strip(" :-,")
-            return {"kind": "daily", "hh": hh, "mm": mm}, remaining or t
-    return {"kind": "interval", "seconds": 3600}, t     # Fallback: hourly
+    """Words → (schedule, the task). ValueError when the words don't say
+    clearly when: a schedule is never guessed."""
+    from .when import UNSURE, read
+    sched, task = read(text)
+    if sched is None:
+        raise ValueError(UNSURE)
+    return sched, task
+
+
+def is_paused(job: dict) -> bool:
+    """Read the canonical status, honoring old Desktop boolean-paused records."""
+    return job.get("status") == "paused" or bool(job.get("paused"))
+
+
+def _slots(s: dict, now: float, days: range):
+    """The set times of a daily / chosen-days job, `days` away from today."""
+    lt = time.localtime(now)
+    for d in days:
+        ts = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + d, s["hh"], s["mm"], 0, 0, 0, -1))
+        if s.get("days") is None or time.localtime(ts).tm_wday in s["days"]:
+            yield ts
+
+
+def _since(job: dict) -> float:
+    """Only times after this count: the last run, or when it was made or changed."""
+    return max(float(job.get(k) or 0) for k in ("last_run_ts", "created_ts", "changed_ts"))
+
+
+def _slot_due(job: dict, now: float) -> float | None:
+    """Today's set time, when it has passed and wasn't run. A computer that was
+    off then runs it late the same day; older ones are left out."""
+    slot = next(_slots(job["schedule"], now, range(0, 1)), None)
+    return slot if slot is not None and _since(job) < slot <= now else None
 
 
 def due(job: dict, now: float | None = None) -> bool:
@@ -168,19 +254,10 @@ def due(job: dict, now: float | None = None) -> bool:
     if s.get("kind") == "interval":
         return last is None or (now - last) >= float(s["seconds"])
     if s.get("kind") == "daily":
-        if last is None:
-            return True
-        # due again when the wall clock has passed the hh:mm since last run
-        lt = time.localtime(last)
-        nt = time.localtime(now)
-        job_min = s["hh"] * 60 + s["mm"]
-        last_min = lt.tm_hour * 60 + lt.tm_min
-        now_min = nt.tm_hour * 60 + nt.tm_min
-        if nt.tm_yday != lt.tm_yday:
-            return True
-        return last_min < job_min <= now_min
+        return _slot_due(job, now) is not None
     if s.get("kind") == "once":
-        return last is None and now >= float(s.get("at_ts", 0))
+        at = float(s.get("at_ts", 0))
+        return now >= at and (last is None or last < at)
     return False
 
 
@@ -193,13 +270,12 @@ def next_run_ts(job: dict, now: float | None = None) -> float | None:
     if s.get("kind") == "interval":
         return now if last is None else float(last) + float(s["seconds"])
     if s.get("kind") == "daily":
-        lt = time.localtime(now)
-        today = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, s["hh"], s["mm"], 0, 0, 0, -1))
-        ran_today = last is not None and time.localtime(last).tm_yday == lt.tm_yday \
-            and time.localtime(last).tm_hour * 60 + time.localtime(last).tm_min >= s["hh"] * 60 + s["mm"]
-        return today if (today >= now and not ran_today) else today + 86400
+        late = _slot_due(job, now)
+        return late if late is not None else \
+            next((t for t in _slots(s, now, range(0, 9)) if t > now), None)
     if s.get("kind") == "once":
-        return None if last is not None else float(s.get("at_ts", now))
+        at = float(s.get("at_ts", now))
+        return None if last is not None and last >= at else at
     return None
 
 
@@ -213,7 +289,13 @@ def schedule_words(s: dict) -> str:
                 return f"every {w}" if k == 1 else f"every {k} {w}s"
         return f"every {sec} s"
     if s.get("kind") == "daily":
-        return f"every day at {s['hh']:02d}:{s['mm']:02d}"
+        days, at = s.get("days"), f"{s['hh']:02d}:{s['mm']:02d}"
+        if days is None:
+            return f"every day at {at}"
+        if days == [0, 1, 2, 3, 4]:
+            return f"every weekday at {at}"
+        from .when import DAYS
+        return "every " + ", ".join(DAYS[d].capitalize() for d in days) + f" at {at}"
     if s.get("kind") == "once":
         return "once, " + time.strftime("%a %d %b %H:%M", time.localtime(float(s.get("at_ts", 0))))
     return str(s)
@@ -239,13 +321,45 @@ def run_job(eng: Path, job_id: str, profile_name: str | None = None,
     """Headless run: the SAME harness (build_agent → fresh session →
     loop.run). Terminal log IS the delivery (generic-first). `profile`
     injects a resolved ProviderProfile (tests); profile_name resolves
-    from the profile store (operators)."""
-    from .cli import build_agent
-    from .sessions import new_session
-
+    from the profile store (operators). A job that can't start or breaks is
+    recorded as failed and tried again at its next time."""
     job = get_job(eng, job_id)
     if job is None:
-        return {"ok": False, "error": f"unknown job {job_id}"}
+        return {"ok": False, "error": f"unknown job {job_id}", "job_id": job_id}
+    key, began = (str(eng), job_id), time.time()
+    mine = []
+
+    def claim(j):               # Looked at and taken in one go: never twice at once
+        if not running_now(j):
+            j["running"] = {"since": round(began, 3), "pid": os.getpid()}
+            j.pop("waiting", None)
+            mine.append(True)
+    _update(eng, job_id, claim)
+    if not mine:
+        return {"ok": False, "error": "it is running already", "job_id": job_id, "busy": True}
+    _HERE.add(key)
+    try:
+        return _run_job(eng, job, began, profile_name, profile)
+    except Exception as e:                        # noqa: BLE001 - one bad job never stops the others
+        from .eventlog import log_swallowed
+        log_swallowed("cron.run_job", e)
+        why = f"it couldn't run: {str(e)[:160] or type(e).__name__}"
+        mark_run(eng, job_id, False, why, secs=time.time() - began)
+        return {"ok": False, "job_id": job_id, "steps": 0, "error": why, "summary": why}
+    finally:
+        _HERE.discard(key)
+        _WAITING.discard(key)
+        _update(eng, job_id, lambda j: (j.pop("running", None), j.pop("waiting", None)))
+
+
+_HERE: set = set()              # (notebook, job) running in this process
+_WAITING: set = set()           # … of them, waiting for the person's yes
+
+
+def _run_job(eng: Path, job: dict, began: float, profile_name, profile) -> dict:
+    from .cli import build_agent
+    from .sessions import new_session
+    job_id = job["id"]
     if profile is not None:
         built = build_agent(eng, profile_name)
         profile = profile if profile else built[0]
@@ -259,12 +373,30 @@ def run_job(eng: Path, job_id: str, profile_name: str | None = None,
     gate_mediator(m, "cron")
     # Nobody is at the keyboard: a call that needs approval stops the job and
     # waits for `aura approve|reject <id>`
-    from .approvals import waiting_approver
-    m.approver = waiting_approver(eng)
+    from .approvals import shown_args, waiting_approver
+    ask = waiting_approver(eng)
+
+    def approver(request: dict) -> str:
+        _update(eng, job_id, lambda j: j.update(waiting={
+            "id": request.get("id", ""), "tool": request.get("tool", ""),
+            "target": str(request.get("target") or "")[:300], "why": str(request.get("why") or "")[:300],
+            "args": shown_args(request.get("args") or {})}))
+        _WAITING.add((str(eng), job_id))
+        try:
+            return ask(request)
+        finally:
+            _WAITING.discard((str(eng), job_id))
+            _update(eng, job_id, lambda j: j.pop("waiting", None))
+    approver.ttl_s = ask.ttl_s
+    m.approver = approver
     session = new_session(eng / "sessions", f"cron-{job_id}")
     state: dict = {}
+    task = job["task"]
+    if job.get("before"):
+        from .blueprints import looked_up
+        task += looked_up(job["before"], eng)
     try:
-        rec = loop.run(session, job["task"],
+        rec = loop.run(session, task,
                        kill_check=lambda: state.get("killed", False))
     finally:
         # the runner lives for days: what this job started ends with the job
@@ -276,7 +408,8 @@ def run_job(eng: Path, job_id: str, profile_name: str | None = None,
     ok = rec.error is None and not missing
     _why = rec.error or (f"missing deliverables: {', '.join(missing)}"
                          if missing else "")
-    mark_run(eng, job_id, ok, _why or rec.content or "")
+    mark_run(eng, job_id, ok, _why or rec.content or "", chat_id=session.id,
+             secs=time.time() - began)
     # 3.11: deliver the result to any configured gateway channels
     try:
         from .gateway import _config, deliver_message
@@ -299,7 +432,7 @@ def run_due(eng: Path, profile_name: str | None = None,
     """Scheduler tick: run every active due job. Returns per-job results."""
     results = []
     for j in load_jobs(eng):
-        if j.get("status") != "active" or not due(j):
+        if j.get("status") != "active" or not due(j) or running_now(j):
             continue
         results.append(run_job(eng, j["id"], profile_name, profile=profile))
     return results
@@ -355,19 +488,67 @@ def watch(on_result, tick_s: float = 60.0, once: bool = False) -> int:
     """The scheduler: every tick, run the due jobs of every project of the
     profile. Nothing else runs scheduled jobs — this (or an OS scheduler
     calling `aura cron run`) has to be running. Returns jobs run."""
-    n = 0
+    try:
+        return _watch(on_result, tick_s, once)
+    finally:
+        try:                    # Off is off at once, not when the last sign gets old
+            if json.loads(_beat_file().read_text(encoding="utf-8")).get("pid") == os.getpid():
+                _beat_file().unlink()
+        except (OSError, ValueError):
+            pass
+
+
+def stop_watcher() -> bool:
+    """Ask this profile's running watcher to end (after the job it is on)."""
+    w = watcher_alive()
+    if not w or not w.get("pid"):
+        return False
+    from .running import ask_stop
+    ask_stop(int(w["pid"]))
+    return True
+
+
+def _watch(on_result, tick_s: float, once: bool) -> int:
+    from .running import stop_requested
+    done: list = []
+    threads: dict = {}
+
+    def work(nb, job_id):
+        r = run_job(nb, job_id)
+        done.append(job_id)
+        try:
+            on_result(nb, r)
+        except Exception as e:                    # noqa: BLE001
+            from .eventlog import log_swallowed
+            log_swallowed("cron.on_result", e)
+
     while True:
         beat()
         for nb in cron_notebooks():
-            for r in run_due(nb):
-                n += 1
-                on_result(nb, r)
+            for j in load_jobs(nb):
+                key = (str(nb), j.get("id"))
+                if key in threads and threads[key].is_alive():
+                    continue
+                if j.get("status") != "active" or not due(j) or running_now(j):
+                    continue
+                t = threads[key] = threading.Thread(target=work, args=(nb, j["id"]), daemon=True,
+                                                    name=f"cron:{j['id']}")
+                t.start()
+                # One after the other — but a job that waits for a yes doesn't
+                # hold up the rest
+                ticks = 0
+                while t.is_alive() and key not in _WAITING:
+                    t.join(1)
+                    ticks += 1
+                    if ticks % 30 == 0:
+                        beat()
         if once:
-            return n
-        from .running import stop_requested
+            for t in threads.values():
+                t.join()
+            return len(done)
         for _ in range(int(tick_s)):
             if stop_requested():
-                return n
+                return len(done)
             time.sleep(1)
 
 

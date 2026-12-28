@@ -34,7 +34,8 @@ def _root(base_url: str) -> str:
 
 
 def _get(url: str, data: dict | None = None, headers: dict | None = None, timeout=10):
-    req = urllib.request.Request(url, data=json.dumps(data).encode() if data is not None else None,
+    from .machine import straight
+    req = urllib.request.Request(straight(url), data=json.dumps(data).encode() if data is not None else None,
                                  headers={"Content-Type": "application/json", **(headers or {})},
                                  method="POST" if data is not None else "GET")
     with urllib.request.urlopen(req, timeout=timeout) as r:

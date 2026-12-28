@@ -54,8 +54,21 @@ def diff_snapshot(eng: Path, sha: str) -> str:
     return "\n".join(diff) if diff else f"no changes vs snapshot {sha}"
 
 
-def undo(eng: Path, sha: str | None = None) -> str:
-    """Restore latest (or given) snapshot per file."""
-    from .tools.fs import restore
+def undo(eng: Path, sha: str | None = None, root: Path | None = None,
+         chat: str = "") -> str:
+    """Take back the chat's last edit and leave later changes alone. With an id
+    (from /diff), put that file back to that saved version instead."""
+    from . import undo_log
     from .paths import workspace_for
-    return restore(_shadow_dir(eng), workspace_for(eng), sha)
+    shadow, root = _shadow_dir(eng), root or workspace_for(eng)
+    if sha:
+        from .tools.fs import restore
+        return restore(shadow, root, sha)
+    last = undo_log.edits(shadow, root, chat)[-1:]
+    if not last:
+        raise undo_log.Refused("there is no edit left to undo in this chat — /diff lists the "
+                               "saved versions, /undo <id> puts one back")
+    undo_log.undo(shadow, root, last)
+    name = last[0]["file"]
+    return (f"took back the last edit to {name}" if last[0]["before"] else
+            f"removed {name}, which the last edit made")

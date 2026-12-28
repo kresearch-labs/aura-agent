@@ -61,6 +61,23 @@ def is_local(base_url: str) -> bool:
     return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith(".localhost")
 
 
+def straight(url: str) -> str:
+    """The same address, without the wait: Windows spends two seconds on every
+    request to "localhost" when the server listens on 127.0.0.1 only (Ollama
+    does). Anything else, or a server on ::1, stays as it is."""
+    u = urllib.parse.urlsplit(url or "")
+    if u.scheme != "http" or (u.hostname or "").lower() != "localhost" or u.username:
+        return url
+    try:
+        import socket
+        port = u.port or 80
+        with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+            pass
+    except (OSError, ValueError):
+        return url
+    return urllib.parse.urlunsplit(u._replace(netloc=f"127.0.0.1:{port}"))
+
+
 def heavy_job_risk(base_url: str) -> str | None:
     """Why a heavy job on this server could hurt this machine, or None."""
     if not is_local(base_url):

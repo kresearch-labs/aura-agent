@@ -337,17 +337,17 @@ def register(mediator: Mediator, dispatch: dict) -> None:
         and password ('s way in).
         """
         cfg = teams.load_config()
-        url = (cfg.get("hub_url") or
-               ((cfg.get("aura_team") or {}).get("url")) or "").rstrip("/")
-        if not url:
+        base = teams.app_base(cfg)
+        if not base:
             return ("no hub connected yet — ask the person whether to set up Teams "
                     "now (offer it as a choice) or give me the team's hub "
                     "address; the chat lives in its page")
         import webbrowser
         # the page is served at /team/ on the hub — the hash inside it
-        webbrowser.open(f"{url}/team/#/chat")
-        return (f"the team's chat opened in your browser ({url}/team/#/chat) — "
-                "sign in there; the chat is one part of the team page")
+        webbrowser.open(f"{base}#/chat")
+        return (f"the team's chat opened in your browser ({base}#/chat) — "
+                "sign in there; the chat is one part of the team page. "
+                + teams.app_note(cfg)).rstrip()
 
     def describe_chat(args) -> str:
         return "open the team's chat (the hub's page — sign in with your name and password)"

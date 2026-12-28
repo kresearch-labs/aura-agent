@@ -1779,6 +1779,10 @@ class AgentLoop:
         finally:
             if watch is not None:
                 watch.stop()
+        if kill_check() and not getattr(self, "parent_run", ""):
+            # Without this the next task sees an unfinished request and runs it again
+            session.note("[STOPPED] The user stopped the task above before it was finished. "
+                         "Do not go back to it or run its commands again unless they ask.")
         self._after_exchange(session, _from_seq, stopped=bool(kill_check()))
         self._skills_outcome(rec)
         self._teams_finish(rec)
@@ -2868,7 +2872,7 @@ class AgentLoop:
         # Background helpers that finished — their result, once
         try:
             from ..background import drain_finished
-            for h in drain_finished():
+            for h in drain_finished(str(session.path)):
                 note = (f"[HELPER DONE] {h.get('handle')} '{h.get('name')}' "
                         f"{'failed: ' + str(h.get('error')) if h.get('status') == 'failed' else 'finished'}"
                         f" ({h.get('steps')} steps)\n{str(h.get('summary') or '')[:3000]}")

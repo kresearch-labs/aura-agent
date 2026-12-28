@@ -196,7 +196,8 @@ def registry_size(name: str) -> int | None:
 
 
 def _root(base_url: str) -> str:
-    return re.sub(r"/v1/?$", "", base_url.rstrip("/"))
+    from .machine import straight
+    return straight(re.sub(r"/v1/?$", "", base_url.rstrip("/")))
 
 
 def installed(base_url: str) -> list[tuple[str, int]]:

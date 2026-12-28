@@ -170,7 +170,7 @@ Property-tested (executed ⟺ scope predicate, 200+ randomized combinations).
 | | | |
 |---|---|---|
 | 🔒 | **State-file lock** | the model cannot write results/state directly |
-| 👻 | **Shadow-git** | every write snapshotted; `/undo` restores |
+| 👻 | **Shadow-git** | every write snapshotted; `/undo` takes back Aura's last edit, never yours |
 | 🗄️ | **Artifact store** | sha256-addressed, tamper-evident |
 
 ### 🎚️ Graded autonomy
@@ -179,7 +179,7 @@ Reads (**G0**) to irreversible/external (**G3**). Three levels:
 
 | 🟢 **L1** | 🟡 **L2** *(default)* | 🔴 **L3** |
 |---|---|---|
-| asks before every write or command | asks only before actions that can't be undone or reach outside (sending messages, `git push`, publishing, deploys, `ssh`, posting data to non-local servers) | never asks |
+| asks before every write or command | asks only before actions that can't be undone or reach outside (sending messages, `git push`, publishing, deploys, `ssh`, posting data to non-local servers) | works on its own; still asks before sending something out of this computer, like `git push` |
 
 **When it asks,** you see the real command or file and answer:
 
@@ -221,7 +221,7 @@ The run waits, and what runs is checked to be exactly what you approved.
 | | |
 |---|---|
 | 👥 `aura fleet dispatch "task one" "task two"` | runs helpers in parallel on the project and stays until all finish, printing each result |
-| ⏰ `aura cron add "every morning: …"` | saves a scheduled job |
+| ⏰ `aura cron add "every morning at 9: …"` | saves a scheduled job |
 | 👀 **`aura cron watch`** | is what runs due jobs (every project of the profile, once a minute) — keep it running, or have your OS scheduler run `aura --dir <project> cron run` |
 
 ---

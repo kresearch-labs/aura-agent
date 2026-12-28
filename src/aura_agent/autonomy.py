@@ -52,6 +52,20 @@ _G3_SHELL = [re.compile(p, re.I) for p in (
 _SENDS_DATA = re.compile(
     r"\b(curl|wget)\b[^|;&]*(\s-X\s*(POST|PUT|PATCH|DELETE)\b|\s(-d|--data\S*|"
     r"-F|--form|-T|--upload-file|--post-data|--post-file)\b)", re.I)
+# How much Aura asks, in the words people see everywhere. L1/L2/L3 stay the
+# saved values, and still work when typed (/mode l1).
+ASK_LEVELS: dict[str, tuple[str, str]] = {
+    "L1": ("Ask before every change",
+           "asks before every file change and command, except the ones you saved"),
+    "L2": ("Ask before risky steps",
+           "edits files here and runs ordinary commands itself; asks before installs, "
+           "git push, folders outside the project, and what it can't undo"),
+    "L3": ("Work on its own",
+           "does almost everything itself; still asks before sending something out of "
+           "this computer, like git push"),
+}
+
+
 # browser ops that act on a site (submit forms, run page JavaScript)
 
 

@@ -137,8 +137,14 @@ def dep_kind(mod: str) -> tuple[str, str]:
     return "optional", _OPTIONAL.get(top, top)
 
 
+def _no_such_model(low: str) -> bool:
+    return "404" in low and "model" in low and ("not found" in low or "does not exist" in low)
+
+
 def _plain_why(exc: BaseException) -> str:
     low = str(exc).lower()
+    if _no_such_model(low):
+        return "this server has no model with that name"
     if "connection" in low or "unreachable" in low:
         return "nothing is listening on that port, or the server stopped"
     if "http error 401" in low or "http error 403" in low:
@@ -159,6 +165,8 @@ def _plain_why(exc: BaseException) -> str:
 def _card_fix(exc: BaseException) -> str:
     s = str(exc)
     low = s.lower()
+    if _no_such_model(low):
+        return "FIX    /model   # pick one the server has"
     if "http error 401" in low or "http error 403" in low:
         return "FIX    set the key: export AI_API_KEY=<key>  ·  or /connect"
     if "http error 404" in low:

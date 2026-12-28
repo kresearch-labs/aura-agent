@@ -37,7 +37,8 @@ def _next_handle_id() -> str:
 def spawn_background(parent_root: Path, profile, scope,
                      audit_path: Path, task: str, name: str = "sub",
                      max_steps: int | None = None, role: dict | None = None,
-                     steer_queue: list[str] | None = None) -> dict:
+                     steer_queue: list[str] | None = None,
+                     owner: str = "") -> dict:
     """Start a child in a daemon thread. Returns the handle dict at once:
     {handle, name, root, session(dir), status='running', steer: queue}."""
     role = role or {}
@@ -48,6 +49,7 @@ def spawn_background(parent_root: Path, profile, scope,
         "handle": h_id,
         "name": name,
         "task": task[:120],
+        "owner": owner,                  # The chat its result belongs to
         "root": str(root),
         "status": "running",
         "started_ts": time.time(),
@@ -115,16 +117,15 @@ def steer(h_id: str, message: str) -> bool:
         return True
 
 
-def drain_finished() -> list[dict]:
-    """Handles that completed since the last drain — the parent consumes
-    these as new turns."""
+def drain_finished(owner: str | None = None) -> list[dict]:
+    """Handles that completed since the last drain."""
     with _LOCK:
-        done = [dict(h) for h in _HANDLES.values()
-                if h["status"] in ("done", "failed")
-                and not h.get("_drained")]
-        for h in _HANDLES.values():
-            if h["status"] in ("done", "failed"):
-                h["_drained"] = True
+        mine = [h for h in _HANDLES.values()
+                if h["status"] in ("done", "failed") and not h.get("_drained")
+                and (owner is None or h.get("owner") == owner)]
+        done = [dict(h) for h in mine]
+        for h in mine:
+            h["_drained"] = True
     return done
 
 

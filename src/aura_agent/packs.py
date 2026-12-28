@@ -94,8 +94,8 @@ def adopt(name: str, global_: bool = True, eng: Path | None = None) -> dict:
     from .tools.packsign import sign_pack
     reg = _registry(global_, eng)
     d = reg / name
-    if not (d / "manifest.json").is_file():
-        return {"ok": False, "error": f"no pack named {name!r}"}
+    if not ((d / "manifest.json").is_file() or (d / "SKILL.md").is_file()):
+        return {"ok": False, "error": f"no skill named {name!r}"}
     sign_pack(d, _own_key())
     return trust(name, registry=reg)
 
@@ -104,14 +104,16 @@ def trusted_packs(eng: Path | None = None) -> list[Path]:
     """Pack folders that pass the loader's trust gate."""
     from .skills import _global_home, _trusted_here
     from .skills_registry import _load_trust
-    out = []
+    from .skills import turned_off
+    out, off = [], turned_off()
     for d, is_global in ((_global_home(None), True),
                          (Path(eng) / "skills" if eng else None, False)):
         if d is None or not d.is_dir():
             continue
         trust = _load_trust(d)
         for p in sorted(d.iterdir()):
-            if p.is_dir() and (p / "manifest.json").is_file() and _trusted_here(p, trust, is_global):
+            if p.is_dir() and p.name not in off and (p / "manifest.json").is_file() \
+                    and _trusted_here(p, trust, is_global):
                 out.append(p)
     return out
 

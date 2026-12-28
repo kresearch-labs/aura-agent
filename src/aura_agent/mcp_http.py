@@ -244,8 +244,10 @@ class RemoteMCPServer:
         try:
             return self._conn()._call(method, _with_meta(params))
         except MCPHTTPError as e:
-            hint = (f" — sign in: aura mcp login {self.name}"
-                    if "HTTP 401" in str(e) or "HTTP 403" in str(e) else "")
+            refused = "HTTP 401" in str(e) or "HTTP 403" in str(e)
+            hint = f" — sign in: aura mcp login {self.name}" if refused else ""
+            if refused:
+                self._client = None          # A sign-in done meanwhile counts next time
             raise MCPError(f"mcp '{self.name}': {e}{hint}") from e
 
     def list_tools(self) -> list[dict]:

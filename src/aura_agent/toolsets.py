@@ -75,7 +75,8 @@ TOOLSETS: tuple[Toolset, ...] = (
              "team_hub_take", "team_address", "team_use",
              "team_watch", "team_bind", "team_project", "team_members",
              "team_merged", "team_task_new", "team_task_assign", "team_reports",
-             "team_my_tasks"),
+             "team_my_tasks", "team_notices", "team_map",
+             "team_import_vikunja", "team_wire_fix"),
             ("team", "teams", "teammate", "teammates", "hub", "the board", "our board",
              "colleague", "colleagues", "coworker", "coworkers", "together", "collaborate",
              "vikunja", "jira", "linear", "github issues", "gitlab", "trello", "asana",
@@ -449,7 +450,9 @@ class ToolList:
     def add_set(self, set_name: str, why: str) -> list[str]:
         if set_name == "team":
             self.team_ready()
-        new = self._grow([n for n in self.all if set_of(n) == set_name])
+        # A single tool put away by hand stays away while its group comes in
+        new = self._grow([n for n in self.all if set_of(n) == set_name
+                          and (set_name == "other" or n not in self.parked)])
         if new:
             self.why.setdefault(set_name, why)
             self.came[set_name] = self.calls
@@ -498,6 +501,7 @@ class ToolList:
         is rarely useful). False when it isn't registered."""
         if name not in self.all:
             return False
+        self.parked.discard(name)            # Asked for by name: it's wanted again
         if name in self.sent:
             return True
         if self.is_blocked(name):
@@ -649,6 +653,7 @@ def tools_command(tl: "ToolList", args: list[str]) -> list[str]:
         if args[0] == "on":
             tl.chat_on.add(group)
             tl.chat_off.discard(group)
+            tl.parked -= {n for n in tl.all if set_of(n) == group}
             tl.add_set(group, "switched on")
         else:
             tl.chat_off.add(group)

@@ -129,14 +129,40 @@ _COMMON = {"the", "and", "for", "with", "from", "that", "this", "into", "what", 
            "code", "work", "some", "any", "not", "but", "does", "has", "have", "need", "want"}
 
 
+def turned_off() -> set[str]:
+    """The skills (or whole packs) the person switched off, by name."""
+    try:
+        from .options import get
+        return {n.strip() for n in str(get("skills.off") or "").split(",") if n.strip()}
+    except Exception:                          # noqa: BLE001 - unreadable settings
+        return set()
+
+
+def switch_skill(name: str, on: bool) -> None:
+    from .options import set_
+    off = turned_off() - {name}
+    set_("skills.off", ", ".join(sorted(off if on else off | {name})))
+
+
+def trusted_names(eng: Path) -> set[str]:
+    """Every name that can be switched: skills, and the packs that carry them."""
+    found = load_skills(eng, with_off=True)
+    return set(found) | {Path(s["pack_dir"]).name for s in found.values() if s.get("pack_dir")}
+
+
 def load_skills(eng: Path, global_home: Path | None = None,
-                builtin: bool = True) -> dict[str, dict]:
+                builtin: bool = True, with_off: bool = False) -> dict[str, dict]:
     """Engagement skills shadow global ones (same name = engagement wins).
     Only skills that pass the trust gate are returned (see _trusted_here).
-    builtin: include the skills that ship with Aura (lowest priority)."""
+    builtin: include the skills that ship with Aura (lowest priority).
+    with_off: include the ones the person switched off."""
     merged = builtin_skills() if builtin else {}
     merged.update(_load_dir(_global_home(global_home), is_global=True))
     merged.update(_load_dir(Path(eng) / "skills", is_global=False))
+    off = set() if with_off else turned_off()
+    if off:
+        merged = {n: s for n, s in merged.items() if n not in off
+                  and not (s.get("pack_dir") and Path(s["pack_dir"]).name in off)}
     return merged
 
 
@@ -281,7 +307,7 @@ def register_skills(mediator, fs_dispatch: dict, eng: Path) -> None:
         if old.exists():
             return "replaces an existing skill — a skill is instructions for future runs"
         from .skill_pick import look_alike
-        twin = look_alike(load_skills(eng, builtin=False), _safe_name(args.get("name", "")),
+        twin = look_alike(load_skills(eng, builtin=False, with_off=True), _safe_name(args.get("name", "")),
                           str(args.get("description", "")))
         if twin:
             return (f"looks like your skill '{twin}' — saving it as a new skill; to "

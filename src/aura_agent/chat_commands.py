@@ -192,8 +192,9 @@ def _status(ctx, parts, line):
     from .config_line import config_line
     from .ctx_probe import describe_source
     p = ctx.loop.llm.p
-    key_s = ("set" if (getattr(p, "api_key", None)
-                       or "localhost" in (p.base_url or "")) else "missing")
+    from .machine import is_local
+    key_s = ("set" if getattr(p, "api_key", None)
+             else "not needed" if is_local(p.base_url or "") else "missing")
     print("  " + config_line(getattr(ctx.profile, "name", "?"), p.model,
                              gov.ctx if gov else "?", key_s, "saved profile"))
     print(f"  mode {getattr(ctx.m, 'mode', 'act')} · asks "
@@ -233,8 +234,8 @@ def _status(ctx, parts, line):
 
 
 def _assist_words(level: str) -> str:
-    return {"L1": "before every change", "L2": "before risky actions",
-            "L3": "never"}.get(level, level)
+    return {"L1": "before every change", "L2": "before risky steps",
+            "L3": "almost never (works on its own)"}.get(level, level)
 
 
 @command("/new")
@@ -671,9 +672,13 @@ def _export(ctx, parts, line):
 
 @command("/kill")
 def _kill(ctx, parts, line):
-    (ctx.eng / ".kill").write_text("")
-    ui.warn("stop flag written — the running task stops at its next step "
-            "(Esc also stops it)")
+    """The same stop as Esc: this chat's task, now. Nothing stays behind, so the
+    next message runs (a stop file would refuse every later task)."""
+    stop = ctx.extra.get("stop")
+    if stop is not None and stop():
+        ui.info("stopping the running task")
+    else:
+        ui.info("nothing is running")
 
 
 @command("/storage")
@@ -759,9 +764,8 @@ def _swap_profile(ctx, target: str, perm: bool, verb: str) -> None:
         ctx.defaults_take("provider", "model", "base_url")
     c, src = probe_context_length(new_profile.base_url, new_profile.model,
                                   configured=new_profile.context_length)
-    if ctx.governor is not None:
-        ctx.governor.ctx = c
-    ctx.loop.ctx_source = src
+    from .session_settings import set_window
+    set_window(ctx.loop, c, src)
     ui.success(f"{verb} → {target} · {new_profile.model} "
                f"({'saved as default' if perm else 'this chat'})")
     ui.info(f"context {c:,} ({describe_source(src)}) · prompt: {note}")
@@ -821,7 +825,8 @@ def _connect(ctx, parts, line):
 
 @command("/model")
 def _model(ctx, parts, line):
-    from .ctx_probe import describe_source, find_by_testing, probe_context_length, remember_measured
+    from .ctx_probe import (describe_source, find_by_testing, probe_context_length,
+                            remember_measured, saved_context)
     gov = ctx.governor
     p = ctx.loop.llm.p
     if len(parts) > 1 and parts[1] == "ctx":
@@ -851,9 +856,8 @@ def _model(ctx, parts, line):
         ctx.loop.ctx_source = "override"
         if "permanent" in parts[3:]:
             try:
-                from .profile_store import set_profile
-                set_profile(getattr(p, "name", "active"), activate=False,
-                            context_length=n)
+                from .ctx_probe import save_context
+                save_context(getattr(p, "name", "active"), p.model, n)
             except Exception:      # noqa: BLE001
                 pass
         ui.success(f"context window → {n:,} ("
@@ -861,6 +865,26 @@ def _model(ctx, parts, line):
         return Result()
     if len(parts) > 1:
         model = " ".join(parts[1:])
+        from .setup import _fetch_models
+        ok, listed, _err, _code = _fetch_models(p.base_url, p.api_key)
+        if ok and listed and model not in listed:
+            same = next((m for m in listed if m.lower() in (model.lower(), model.lower() + ":latest")),
+                        None)
+            if same:
+                model = same
+            else:
+                import difflib
+                near = difflib.get_close_matches(model, listed, 3, 0.4) or listed[:3]
+                ui.warn(f"{p.base_url} doesn't list a model called '{model}' — it has: "
+                        f"{', '.join(near)}{' …' if len(listed) > len(near) else ''}")
+                try:
+                    sure = str(ctx.ask(
+                        f"This server doesn't list '{model}'. Use that name anyway? [y/N] ") or "").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    sure = "n"
+                if sure not in ("y", "yes"):
+                    ui.info(f"still on {p.model}")
+                    return Result()
     else:
         from .setup import _fetch_models
         ok, models, err, code = _fetch_models(p.base_url, p.api_key)
@@ -883,10 +907,9 @@ def _model(ctx, parts, line):
     old = p.model
     p.model = model
     c, src = probe_context_length(p.base_url, p.model,
-                                  configured=getattr(p, "context_length", None))
-    if gov is not None:
-        gov.ctx = c
-    ctx.loop.ctx_source = src
+                                  configured=saved_context(getattr(p, "name", ""), model))
+    from .session_settings import set_window
+    set_window(ctx.loop, c, src)
     ui.success(f"model → {model} (was {old})")
     ui.info(f"context {c:,} ({describe_source(src)})")
     # its own prompt follows the new model (it kept the old model's copy)
@@ -1114,20 +1137,19 @@ def _assist(ctx, parts, line):
         ctx.m.assist = parts[1].upper()
         ctx.m.remember_chat_state({"assist": ctx.m.assist})
     elif len(parts) > 1:
-        ui.warn("asking level is L1, L2 or L3 — bare /assist shows a menu")
+        ui.warn("choose L1 (every change), L2 (risky steps) or L3 (on its own) — bare /assist shows a menu")
         return Result()
     else:
         cur = getattr(ctx.m, "assist", "L2")
+        from .autonomy import ASK_LEVELS
         pick = ctx.choose("when should Aura ask you first?", [
-            ("L1 · every change", "L1", "asks before every file change or command", cur == "L1"),
-            ("L2 · risky actions", "L2", "asks before anything that can't be undone or reaches outside", cur == "L2"),
-            ("L3 · never", "L3", "never asks — fully autonomous", cur == "L3"),
-        ])
+            (name, lvl, about, cur == lvl) for lvl, (name, about) in ASK_LEVELS.items()])
         if pick is None:
             return Result()
         ctx.m.assist = pick
         ctx.m.remember_chat_state({"assist": ctx.m.assist})
-    ui.success(f"asks {_assist_words(ctx.m.assist)} ({ctx.m.assist})")
+    from .autonomy import ASK_LEVELS
+    ui.success(f"{ASK_LEVELS[ctx.m.assist][0]} — in this chat")
 
 
 @command("/discuss")
@@ -1159,17 +1181,15 @@ def _mode(ctx, parts, line):
     new = (parts[1] if len(parts) > 1 else "").lower()
     if new not in ("act", "plan"):
         if len(parts) > 1:
-            ui.warn("mode is act, plan or discuss (or L1, L2, L3 for how often Aura asks) — "
+            ui.warn("mode is act, plan or discuss (L1, L2, L3 = how much Aura asks) — "
                     "bare /mode shows a menu")
             return Result()
         cur = getattr(ctx.m, "mode", "act")
         lvl = getattr(ctx.m, "assist", "L2")
+        from .autonomy import ASK_LEVELS
         new = ctx.choose("how Aura works", [
-            ("act · asks before risky actions", "L2", "does the work (L2)",
-             cur == "act" and lvl == "L2"),
-            ("act · asks before every change", "L1", "does the work, you OK each change (L1)",
-             cur == "act" and lvl == "L1"),
-            ("act · never asks", "L3", "works alone (L3)", cur == "act" and lvl == "L3"),
+            *[(ASK_LEVELS[a][0], a, ASK_LEVELS[a][1], cur == "act" and lvl == a)
+              for a in ("L2", "L1", "L3")],
             ("plan", "plan", "reads and plans, changes nothing", cur == "plan"),
             ("discuss", "discuss", "talks it through, starts nothing", cur == "discuss"),
         ])
@@ -1340,10 +1360,10 @@ def _rules(ctx, parts, line):
 
 @command("/team")
 def _team(ctx, parts, line):
-    """Aura Teams in the chat: every `aura teams …` command — the hub, connect,
-    the board, link, start, done, decision, read, queue, sync, the chat page —
-    run here, the same code. Questions come as cards; the hub token is typed
-    hidden. In fullscreen `/team board` opens the board beside the chat.
+    """Aura Teams in the chat: the `aura teams …` commands, the board and the
+    team's chat page. Questions come as cards; the hub token is typed hidden.
+    In fullscreen `/team board` opens the board beside the chat, elsewhere it
+    prints your open tasks. Work on a task by saying it ("#3 fix the login").
     """
     from .editions import teams_present
     if not teams_present():
@@ -1362,13 +1382,15 @@ def _team(ctx, parts, line):
         # chat server) — the browser opens the hub at its chat hash
         from . import teams as _T2
         cfg = _T2.load_config()
-        url = (cfg.get("hub_url") or "").rstrip("/")
-        if not url:
+        base = _T2.app_base(cfg)
+        if not base:
             ui.info("Teams isn't connected yet — say: set up Teams")
             return Result()
         import webbrowser
-        webbrowser.open(f"{url}/team/#/chat")
-        ui.info(f"the team's chat opened in your browser ({url}/team/#/chat) — sign in there")
+        webbrowser.open(f"{base}#/chat")
+        ui.info(f"the team's chat opened in your browser ({base}#/chat) — sign in there")
+        if _T2.app_note(cfg):
+            ui.info(_T2.app_note(cfg))
         return Result()
     if rest[:2] == ["wire", "fix"]:
         from . import teams_wiring as W
@@ -1409,12 +1431,19 @@ def _team(ctx, parts, line):
     if rest[0] == "board" and len(rest) == 1 and ctx.extra.get("team_panel") \
             and ctx.extra["team_panel"]():
         return Result()
+    if rest[0] == "board":
+        from . import teams_board as B
+        try:
+            print(B.team_summary() if "--all" in rest else B.board_summary())
+        except Exception as e:      # noqa: BLE001 - a hub problem never breaks the chat
+            ui.error(f"Teams: the board couldn't be read — {str(e)[:160]}")
+        return Result()
     try:
         args = build_parser().parse_args(["teams"] + rest)
     except SystemExit:
-        ui.info("usage: /team status · connect <hub address> [--user NAME] · board [--all] · "
-                "link <request> · start · done · decision <text> · read <#task> · queue · sync · "
-                "hub setup|start|stop|status · chat on|off|status")
+        ui.info("usage: /team · /team board [--all] · /team chat · /team reports on|off")
+        ui.info("for the rest, just tell Aura: “connect to our hub at <address>”, "
+                "“#3 fix the login”, “what are my team tasks?”")
         return Result()
     import builtins
     import getpass
@@ -1450,7 +1479,7 @@ def _decision(ctx, parts, line):
         try:
             tr = TR.TeamsRun(Path(ctx.session.path).stem, None, ui.info,
                              getattr(ctx.loop, "work_dir", None) or ctx.eng)
-            ui.success(tr.decision(text))
+            (ui.success if tr.task_id else ui.info)(tr.decision(text))
         except Exception as e:           # noqa: BLE001
             ui.error(f"Teams: {e}")
 
@@ -1509,9 +1538,17 @@ def _skills(ctx, parts, line):
     from .options import get, set_
     from .skills import load_skills
     if len(parts) > 1:
+        if parts[1].lower() in ("on", "off") and len(parts) > 2:
+            from .skills import switch_skill, trusted_names
+            if parts[2] not in trusted_names(ctx.eng):
+                ui.warn(f"no skill {parts[2]!r} — /skills lists them")
+                return Result()
+            switch_skill(parts[2], parts[1].lower() == "on")
+            ui.success(f"{parts[2]}: {parts[1].lower()}")
+            return Result()
         want = {"on": True, "off": False}.get(parts[2].lower() if len(parts) > 2 else "")
         if parts[1].lower() != "everyday" or want is None:
-            ui.info("usage: /skills · /skills everyday on|off")
+            ui.info("usage: /skills · /skills on|off <name> · /skills everyday on|off")
             return Result()
         set_("skills.everyday", want)
         ui.success("everyday skills: on — Aura uses its own skill for a letter, budget, CV … and says so"
@@ -1525,6 +1562,9 @@ def _skills(ctx, parts, line):
             print(f"  {name:24s} [{s['source']}] {s['description'][:60]}")
     else:
         ui.info("no skills yet — the agent can save one (it asks you first)")
+    from .skills import turned_off
+    if turned_off():
+        ui.info("off: " + ", ".join(sorted(turned_off())) + " — /skills on <name>")
 
 
 @command("/agents")
@@ -1573,7 +1613,7 @@ def _findings(ctx, parts, line):
         ui.info("no recorded results yet")
         return Result()
     for r in rows:
-        mark = ui.ok("✓ proven") if r.get("proof") else ui.warn("○ not proven")
+        mark = ui.ok("✓ proven") if r.get("proof") else ui.muted("○ not proven")
         print(f"  {mark} {r['id']} {r.get('title', '')[:56]}")
     ui.info(f"{len(rows)} result(s) · {sum(1 for r in rows if r.get('proof'))} "
             "proven · /results <id> for one")
@@ -1691,7 +1731,15 @@ def _diff(ctx, parts, line):
 @command("/undo")
 def _undo(ctx, parts, line):
     from .shadow_ui import undo
-    ui.success(undo(ctx.eng, parts[1] if len(parts) > 1 else None))
+    from .undo_log import Refused
+    loop = getattr(ctx, "loop", None)
+    chat = getattr(loop, "snap_chat", "") or (
+        getattr(getattr(ctx, "session", None), "meta", None) or {}).get("id", "")
+    try:
+        ui.success(undo(ctx.eng, parts[1] if len(parts) > 1 else None,
+                        getattr(loop, "workspace", None), chat))
+    except Refused as e:
+        ui.warn(str(e))
 
 
 @command("/checkpoint")
@@ -1759,19 +1807,27 @@ def _rewind(ctx, parts, line):
 
 @command("/feedback")
 def _feedback(ctx, parts, line):
-    import os
-    text = " ".join(parts[1:]).strip()
+    text = line.split(maxsplit=1)[1].strip() if len(line.split()) > 1 else ""
     if not text:
         ui.info("usage: /feedback <what happened or what to change>")
         return Result()
-    ok = ctx.ask("share this with the Aura project? (version, model setup and "
-                 "OS only — none of your project) [Y/n] ").strip().lower()
+    ok = ctx.ask("open a GitHub page with this filled in? It adds Aura's version, your system "
+                 "and the model's name. Nothing is posted until you press Create there "
+                 "[y/N] ").strip().lower()
+    if ok not in ("y", "yes"):
+        ui.info("not shared")
+        return Result()
     from .feedback import feedback_flow
     r = feedback_flow(text, ctx.eng, ctx.version, getattr(ctx.profile, "name", "?"),
-                      os.environ.get("OS", "Linux"), consent=ok not in ("n", "no"))
-    (ui.success if r["ok"] else ui.info)(f"feedback: {r['where']}")
-    if r.get("note"):
-        ui.info(r["note"])
+                      model=str(getattr(ctx.loop.llm.p, "model", "") or ""))
+    if r["opened"]:
+        ui.success("GitHub is open in your browser — read it, change what you like, choose your "
+                   "system, then press Create (needs a GitHub account)")
+    else:
+        ui.info("no browser opened here — open this address yourself:")
+        print(r["url"])
+    if r["cut"]:
+        ui.info(f"your text was too long for the page — the whole text is in {r['saved']}")
 
 
 @command("/powerup")
@@ -1782,7 +1838,7 @@ def _powerup(ctx, parts, line):
         "@ then a few letters adds a file to your message",
         "Shift+Tab switches how often Aura asks before acting",
         "Ctrl+R searches everything you typed before",
-        "/undo reverts the agent's last file change",
+        "/undo takes back Aura's last file change, never yours",
         "/model ctx find measures the real context size of your model",
         "Ctrl+O shows full tool output and diffs",
     ]))
@@ -1814,11 +1870,22 @@ def _mcp(ctx, parts, line):
     sub = parts[1].lower() if len(parts) > 1 else "list"
     path = R.config_file(ctx.eng, False)
     if sub == "list":
-        servers = R.listing(path)
+        project = R.listing(R.config_file(ctx.eng, True))
+        servers = {**R.listing(path), **project}
         if not servers:
             ui.info("no MCP servers yet — /mcp popular shows well-known ones")
         for n, sp in servers.items():
-            print(f"  {n}: {sp.get('url') or ' '.join([sp.get('command', '')] + sp.get('args', []))}")
+            runs = sp.get("url") or " ".join([sp.get("command", "")] + sp.get("args", []))
+            print(f"  {n}: {runs}" + ("  (this project)" if n in project else "")
+                  + ("" if R.is_on(sp) else "  — off"))
+        return Result()
+    if sub in ("on", "off") and len(parts) > 2:
+        where = R.config_file(ctx.eng, True)
+        where = where if parts[2] in R.listing(where) else path
+        if R.switch(parts[2], sub == "on", where):
+            ui.success(f"{parts[2]}: {sub} — from the next chat")
+        else:
+            ui.warn(f"no server {parts[2]!r} — /mcp lists them")
         return Result()
     if sub == "popular":
         for short, pz in R.POPULAR.items():
@@ -1838,7 +1905,8 @@ def _mcp(ctx, parts, line):
             ui.info("nothing found — other words, or /mcp popular")
         return Result()
     if sub == "remove" and len(parts) > 2:
-        ok = R.remove(parts[2], path)
+        where = R.config_file(ctx.eng, True)
+        ok = R.remove(parts[2], where if parts[2] in R.listing(where) else path)
         (ui.success if ok else ui.warn)(f"removed {parts[2]}" if ok else f"no server {parts[2]!r}")
         return Result()
     if sub == "add" and len(parts) > 2:
@@ -1862,7 +1930,11 @@ def _mcp(ctx, parts, line):
             ui.info("not added")
             return Result()
         local = name.lower() if name.lower() in R.POPULAR else R.short_name(h["name"])
-        R.add(local, sp, path)
+        try:
+            R.add(local, sp, path)
+        except R.DamagedFile as e:
+            ui.warn(str(e))
+            return Result()
         ui.success(f"added '{local}' — it starts with the next chat")
         return Result()
     if sub in ("login", "logout") and len(parts) > 2:
@@ -1888,8 +1960,8 @@ def _mcp(ctx, parts, line):
             return Result()
         ui.success(f"signed in to {name} — the token is kept in your key store and renewed as needed")
         return Result()
-    ui.info("/mcp · /mcp popular · /mcp search <words> · /mcp add <name> · /mcp remove <name> · "
-            "/mcp login|logout <name>")
+    ui.info("/mcp · /mcp popular · /mcp search <words> · /mcp add <name> · /mcp on|off <name> · "
+            "/mcp remove <name> · /mcp login|logout <name>")
     return Result()
 
 
@@ -2053,6 +2125,15 @@ def _cron(ctx, parts, line):
                            + (f" · last {time.strftime('%a %d %b %H:%M', time.localtime(lr))}"
                               f" ({j.get('runs', 0)} run{'s' if j.get('runs', 0) != 1 else ''})" if lr else "")
                            + (f" · {str(j.get('last_note'))[:70]}" if j.get("last_note") else "")))
+            w = j.get("waiting") if C.running_now(j) else None
+            if w:
+                from .approvals import answer
+                ui.warn(f"it waits for your OK: {w.get('tool')} → {w.get('target')} ({w.get('why')})")
+                for k, v in (w.get("args") or {}).items():
+                    print(f"      {k}: {v}")
+                said = ctx.ask("let it, this once? [y/n, Enter = later] ").strip().lower()
+                if said in ("y", "yes", "n", "no"):
+                    ui.info(answer(str(w.get("id")), said[0] == "y", first=ctx.eng))
         if not C.watcher_alive():
             ui.warn("jobs run only while the scheduler runs — start it in a terminal: aura cron watch")
         ui.info("/cron add <when> <task> · /cron pause|resume|remove|run <id>")
@@ -2060,12 +2141,6 @@ def _cron(ctx, parts, line):
     if sub == "add" and len(parts) > 2:
         text = line.split(None, 2)[2]
         sched, task = schedule_of(text)
-        # the job runs the task, not "every day at 09:00 …"
-        import re as _re
-        from .tools.cron_tool import _IN
-        task = _IN.sub(" ", C._AT.sub(" ", C._INTERVAL.sub(" ", task)))
-        task = _re.sub(r"^\s*(every\s+day|daily|each\s+day)\b", " ", task, flags=_re.I)
-        task = " ".join(task.split()).strip(" ,:-")
         if sched is None or not task.strip():
             ui.warn("say when and what: /cron add every day at 09:00 summarize new issues")
             return Result()
@@ -2093,8 +2168,7 @@ def _cron(ctx, parts, line):
             C.mark_run(ctx.eng, jid, True, "run from the chat")
             return Result(task=str(job.get("task", "")))
         else:
-            job["status"] = "paused" if sub == "pause" else "active"
-            C.save_jobs(ctx.eng, jobs)
+            C.set_paused(ctx.eng, jid, sub == "pause")
             ui.success(f"{jid} {'paused' if sub == 'pause' else 'active again'}")
         return Result()
     ui.info("/cron · /cron add <when> <task> · /cron pause|resume|remove|run <id>")
@@ -2138,7 +2212,7 @@ def _blueprint(ctx, parts, line):
     if ctx.ask("add it? [y/N] ").strip().lower() not in ("y", "yes"):
         ui.info("not added")
         return Result()
-    j = add_job(ctx.eng, task, sched)
+    j = add_job(ctx.eng, task, sched, before=BP.BLUEPRINTS[name].get("before", ""))
     ui.success(f"added {j['id']} — it runs while `aura cron watch` is running")
     return Result()
 

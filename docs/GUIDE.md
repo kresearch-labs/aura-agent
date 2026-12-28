@@ -239,13 +239,15 @@ Wikimedia asks of API clients.
   audit line. Property-tested (executed ⟺ scope predicate, 200+
   randomized combinations).
 - **State-file lock** — the model cannot write results/state directly.
-- **Shadow-git** — every write snapshotted; `/undo` restores.
+- **Shadow-git** — every write snapshotted; `/undo` takes back
+  Aura's last edit in this chat and leaves your own changes alone.
 - **Artifact store** — sha256-addressed, tamper-evident.
 - **Graded autonomy** — reads (G0) to irreversible/external (G3). Three
   levels: **L1** asks before every write or command; **L2** (default) asks
   only before actions that can't be undone or reach outside (sending
   messages, `git push`, publishing, deploys, `ssh`, posting data to
-  non-local servers); **L3** never asks. When it asks, you see the real
+  non-local servers); **L3** works on its own and still asks
+  before sending something out of this computer, like `git push`. When it asks, you see the real
   command or file and answer **y** (once), **a** (always for this exact
   file or command) or **n**; the run waits, and what runs is checked to be
   exactly what you approved. `/approvals` lists saved permissions, offers
@@ -310,7 +312,7 @@ Wikimedia asks of API clients.
 
 - `aura fleet dispatch "task one" "task two"` runs helpers in parallel on
   the project and stays until all finish, printing each result.
-- `aura cron add "every morning: …"` saves a scheduled job;
+- `aura cron add "every morning at 9: …"` saves a scheduled job;
   **`aura cron watch`** is what runs due jobs (every project of the
   profile, once a minute) — keep it running, or have your OS scheduler
   run `aura --dir <project> cron run`.
@@ -656,4 +658,6 @@ Skills you write yourself load from the profile (`~/.aura/profiles/
 Eight everyday skills ship with Aura and are used by themselves: a formal
 letter, a budget, a CV, a presentation, a trip plan, meeting notes, comparing
 offers and tidying files. One line says when. `/skills everyday off` stops
-that; a skill of yours with the same name is used instead.
+that; a skill of yours with the same name is used instead. `/skills off <name>`
+stops any one skill without removing it, and `/mcp off <name>` does the same
+for a connected app.

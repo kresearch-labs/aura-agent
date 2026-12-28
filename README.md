@@ -201,7 +201,7 @@ Aura gets better from what people tell it. Every idea is read.
 
 - **An idea, a wish, something that felt wrong?** Share it in [Discussions → Ideas](https://github.com/kresearch-labs/aura-agent/discussions/categories/ideas).
 - **A question?** Ask in [Discussions → Q&A](https://github.com/kresearch-labs/aura-agent/discussions/categories/q-a).
-- **Inside Aura:** type `/feedback <what you'd change>` — you see exactly what will be sent; paths and secrets are removed first.
+- **Inside Aura:** type `/feedback <what you'd change>` — it opens a GitHub page with your words filled in; paths and secrets are removed first, and nothing is posted until you press Create.
 - **A bug?** [Open an issue](https://github.com/kresearch-labs/aura-agent/issues/new/choose).
 
 ## 🤝 Contributing

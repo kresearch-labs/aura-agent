@@ -494,7 +494,10 @@ def app(name: str, mcp_path) -> str | None:
             return "not added — no token"
         if env_name:
             put(env_name, tok)
-    R.add(name, spec, mcp_path)
+    try:
+        R.add(name, spec, mcp_path)
+    except R.DamagedFile as e:
+        return str(e)
     if spec.get("url") and "sign-in" in str(p.get("account", "")):
         SU.note(f"{p.get('by', name)}: sign in in your browser (Aura opens it)…")
         try:
@@ -513,16 +516,10 @@ def app(name: str, mcp_path) -> str | None:
 def tools_of(name: str, spec: dict) -> tuple[int, str | None]:
     """Start the app's server for real and count its tools."""
     try:
-        if spec.get("url"):
-            from .mcp_http import RemoteMCPServer
-            s = RemoteMCPServer(name, spec["url"], timeout=60)
-        else:
-            from .keystore import get
-            from .mcp_client import MCPServer
-            env = {k: (get(v[2:-1]) or "") if str(v).startswith("${") else v
-                   for k, v in (spec.get("env") or {}).items()}
-            s = MCPServer(name, spec["command"], list(spec.get("args") or []), env, timeout=120)
-            s.start()
+        # Exactly as a chat starts it: the same program, keys and address
+        from .mcp_client import load_servers_from_config
+        s = load_servers_from_config({"mcp_servers": {name: {
+            "timeout": 60 if spec.get("url") else 120, **spec, "enabled": True}}})[0]
         try:
             tools = s.list_tools()
         finally:

@@ -1065,10 +1065,11 @@ class SelfTest:
         check asserts the honest fallback instead. Every path is a synthetic
         tmp sandbox root.
         """
-        import os as _os
+        import secrets as _sec
         import shutil as _sh
         import tempfile as _tf
         from pathlib import Path as _P
+        from shlex import quote as _quote
         from ..sandbox import bwrap_available, run_sandboxed, scrubbed_env
         sandbox = _P(_tf.mkdtemp(prefix="aura-sandbox-selftest-"))
         try:
@@ -1101,15 +1102,18 @@ class SelfTest:
             assert "inside" in (proc.stdout or ""), proc.stdout
             # Bubblewrap, Docker, Landlock or Seatbelt
             assert any(e in note for e in ("bwrap", "docker", "landlock", "seatbelt")), note
-            # write OUTSIDE the engagement root: must FAIL at the OS layer
-            outside = sandbox / ".." / "outside-write-probe.txt"
-            proc, _ = run_sandboxed(
-                f"echo pwned > {outside.resolve()}", sandbox,
-                cwd=str(sandbox), timeout=15)
-            assert proc.returncode != 0 or not outside.resolve().exists(), (
-                "sandbox leak: write outside the notebook root succeeded")
-            if outside.resolve().exists():
-                outside.resolve().unlink()
+            # write OUTSIDE the engagement root: must FAIL at the OS layer.
+            # In the home folder: the temp folder is writable by design
+            outside = _P.home() / f"aura-box-probe-{_sec.token_hex(4)}.txt"
+            try:
+                proc, _ = run_sandboxed(
+                    f"echo pwned > {_quote(str(outside))}", sandbox,
+                    cwd=str(sandbox), timeout=15)
+                assert proc.returncode != 0 or not outside.exists(), (
+                    "sandbox leak: write to the home folder succeeded")
+            finally:
+                if outside.exists():
+                    outside.unlink()
             # network off by default: an outbound connection must fail.
             # Landlock limits TCP only (from v4), so it is probed with a TCP
             # connect; a kernel without it says "NOT limited" in the note

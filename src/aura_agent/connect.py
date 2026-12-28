@@ -10,16 +10,17 @@ contains <partial> (case-insensitive) — scriptable.
 from __future__ import annotations
 
 from .profile_store import active_name, list_profiles
-from .setup import _fetch_models
+from .setup import fetch_all
 
 
 def list_connectable() -> list[tuple[str, dict, str]]:
     """[(name, cfg, status)] for every profile; status from a live ping."""
     out = []
     act = active_name()
-    for name, cfg in list_profiles().items():
-        ok, models, err, code = _fetch_models(cfg.get("base_url", ""),
-                                              cfg.get("api_key"))
+    profiles = list_profiles()
+    seen = fetch_all([(c.get("base_url", ""), c.get("api_key")) for c in profiles.values()])
+    for name, cfg in profiles.items():
+        ok, models, err, code = seen[(cfg.get("base_url", ""), cfg.get("api_key"))]
         if ok:
             status = f"live · {len(models)} model(s)"
         elif code in (401, 403):

@@ -92,8 +92,9 @@ def live_completion_test(profile: ProviderProfile,
         "stream": False,
     }, key)
     for _ in range(3):
+        from .machine import straight
         req = urllib.request.Request(
-            profile.base_url.rstrip("/") + "/chat/completions",
+            straight(profile.base_url.rstrip("/") + "/chat/completions"),
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json",
                      **({"Authorization": f"Bearer {profile.api_key}"}

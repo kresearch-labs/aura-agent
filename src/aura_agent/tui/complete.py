@@ -79,11 +79,11 @@ def command_items(prefix: str, eng=None) -> list[Item]:
 
 
 _ARGS = {
-    "/assist": [("L1", "asks before every change"), ("L2", "asks before risky actions"),
-                ("L3", "never asks")],
+    "/assist": [("L1", "asks before every change"), ("L2", "asks before risky steps"),
+                ("L3", "works on its own")],
     "/mode": [("act", "build — full tools"), ("plan", "read and research only"),
               ("discuss", "talk only — no changes"), ("L1", "asks before every change"),
-              ("L2", "asks before risky actions"), ("L3", "never asks")],
+              ("L2", "asks before risky steps"), ("L3", "works on its own")],
     "/todos": [("on", "keep a plan list for this chat"), ("off", "no plan list")],
     "/rewind": [("files", "the files back to a saved point"), ("save", "save the files now")],
     "/status": [("machine", "watch memory while working on/off")],
@@ -136,8 +136,11 @@ _ARGS = {
               ("remove", "delete one"), ("run", "run one here now"),
               ("templates", "ready-made jobs")],
     "/mcp": [("popular", "well-known servers"), ("search", "the official registry"),
-             ("add", "add a server (shown, then asked)"), ("login", "sign in in the browser"),
+             ("add", "add a server (shown, then asked)"), ("on", "turn one back on"),
+             ("off", "turn one off, keep it"), ("remove", "take one off the list"), ("login", "sign in in the browser"),
              ("logout", "forget a sign-in")],
+    "/skills": [("on", "use a skill again"), ("off", "don't use a skill"),
+                ("everyday", "on · off: Aura's own for letters, budgets …")],
     "/add-dir": [("remove", "take a folder off")],
     "/tools": [("on", "send a tool group"), ("off", "stop sending it"), ("list", "every tool")],
 }

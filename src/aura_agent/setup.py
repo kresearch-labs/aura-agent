@@ -84,12 +84,16 @@ def _fetch_models(base_url: str, api_key: str | None = None,
     spec = CLOUD_PROVIDERS.get(provider_for_url(base_url) or "", {})
     if timeout is None:
         timeout = 15.0 if spec else TIMEOUT
+    from .ctx_probe import reachable
+    from .machine import is_local, straight
+    if is_local(base_url) and not reachable(base_url):     # A closed port on Windows: seconds
+        return (False, [], "nothing is answering at that address — is the app running?", 0)
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     if api_key:
         headers.update({k: v.replace("{key}", api_key)
                         for k, v in (spec.get("list_headers") or {}).items()})
     req = urllib.request.Request(
-        base_url.rstrip("/") + "/models" + (spec.get("list_query") or ""),
+        straight(base_url.rstrip("/") + "/models") + (spec.get("list_query") or ""),
         headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -102,32 +106,43 @@ def _fetch_models(base_url: str, api_key: str | None = None,
         return (False, [], str(e), 0)
 
 
+def fetch_all(targets: list[tuple[str, str | None]]) -> dict:
+    """_fetch_models for several (address, key) pairs at once, each pair asked
+    one time: {(address, key): (ok, models, error, http_code)}."""
+    from concurrent.futures import ThreadPoolExecutor
+    want = list(dict.fromkeys(targets))
+    if not want:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(8, len(want))) as pool:
+        return dict(zip(want, pool.map(lambda t: _fetch_models(*t), want)))
+
+
 def scan_endpoints(api_key: str | None = None) -> tuple[list[dict], list[dict]]:
     """Probe known local endpoints.
     Returns (live, auth_walled): live = usable now; auth_walled = endpoint
     answered 401/403 (exists, needs a key) — reported, not hidden."""
     live: list[dict] = []
     walled: list[dict] = []
+    saved = [(n, c, c.get("base_url", "")) for n, c in list_profiles().items()
+             if n not in {t[0] for t in SCAN_TARGETS}]
+    saved = [x for x in saved if "localhost" in x[2] or "127.0.0.1" in x[2]]
+    seen = fetch_all([(url, api_key) for _n, url, _h in SCAN_TARGETS]
+                     + [(url, c.get("api_key")) for _n, c, url in saved])
     for name, url, hint in SCAN_TARGETS:
-        ok, models, _, code = _fetch_models(url, api_key)
+        ok, models, _, code = seen[(url, api_key)]
         if ok:
             live.append(dict(name=name, base_url=url, hint=hint,
                              models=models, live=True))
         elif code in (401, 403):
             walled.append(dict(name=name, base_url=url, hint=hint, code=code))
-    saved_names = {t[0] for t in SCAN_TARGETS}
-    for pname, cfg in list_profiles().items():
-        if pname in saved_names:
-            continue
-        url = cfg.get("base_url", "")
-        if "localhost" in url or "127.0.0.1" in url:
-            ok, models, _, code = _fetch_models(url, cfg.get("api_key"))
-            if ok:
-                live.append(dict(name=pname, base_url=url, hint="saved profile",
-                                 models=models, live=True))
-            elif code in (401, 403):
-                walled.append(dict(name=pname, base_url=url,
-                                   hint="saved profile", code=code))
+    for pname, cfg, url in saved:
+        ok, models, _, code = seen[(url, cfg.get("api_key"))]
+        if ok:
+            live.append(dict(name=pname, base_url=url, hint="saved profile",
+                             models=models, live=True))
+        elif code in (401, 403):
+            walled.append(dict(name=pname, base_url=url,
+                               hint="saved profile", code=code))
     return live, walled
 
 

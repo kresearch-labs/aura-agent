@@ -175,8 +175,9 @@ def tool_call_works(prof) -> tuple[bool | None, str]:
             "tools": [{"type": "function", "function": {
                 "name": "get_time", "description": "the current time",
                 "parameters": {"type": "object", "properties": {}}}}]}
+    from .machine import straight
     req = urllib.request.Request(
-        prof.base_url.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
+        straight(prof.base_url.rstrip("/") + "/chat/completions"), data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json",
                  **({"Authorization": f"Bearer {prof.api_key}"} if prof.api_key else {})})
     try:
@@ -320,10 +321,10 @@ def _model_check(ctx) -> Proof:
 def _asking_asks(ctx) -> list:
     sb = _sandbox_status()
     lvl = Ask("assist.level", "How often should Aura ask before it acts?",
-              [("L1", "L1 · Before every change", "you see and approve each step"),
-               ("L2", "L2 · Only before risky things",
+              [("L1", "Before every change", "you see and approve each step"),
+               ("L2", "Only before risky things",
                 "deleting, pushing, anything outside your project"),
-               ("L3", "L3 · Never — it works alone",
+               ("L3", "Hardly ever — it works on its own",
                 "" if sb["contained"] else "no safe box here: commands run with your rights")],
               default=str(_opt("assist.level")), rec="L2")
     start = Ask("assist.start", "When a new chat starts, Aura should…",
@@ -347,10 +348,11 @@ def _asking_save(ctx, ans) -> list:
 def _asking_check(ctx) -> Proof:
     lvl, start = _opt("assist.level"), _opt("assist.start")
     if lvl == "L3" and not _sandbox_status()["contained"]:
-        return Proof(False, f"new chats start at {lvl}, in {start} mode — but no sandbox "
+        return Proof(False, f"new chats work on their own, in {start} mode — but no sandbox "
                      "works here, so nothing stands between a bad command and your files",
-                     "a working sandbox (or L2)", "aura setup safety")
-    return Proof(True, f"new chats start at {lvl}, in {start} mode (read back from "
+                     "a working sandbox (or asking before risky steps)", "aura setup safety")
+    from .autonomy import ASK_LEVELS
+    return Proof(True, f"new chats: {ASK_LEVELS[lvl][0].lower()}, in {start} mode (read back from "
                  "your profile's settings — a project's own files can't change it)")
 
 
@@ -1349,7 +1351,11 @@ def _conn_save(ctx, ans) -> list:
         if not h or not h.get("spec"):
             out.append(f"{n}: no entry Aura can start")
             continue
-        R.add(n, h["spec"], _mcp_path())
+        try:
+            R.add(n, h["spec"], _mcp_path())
+        except R.DamagedFile as e:
+            out.append(f"{n}: {e}")
+            continue
         added.append(n)
         out.append(f"{n}: added ({h['spec'].get('url') or h['spec'].get('command')})")
     ctx["_mcp_added"] = added
@@ -1518,8 +1524,11 @@ def _bg_save(ctx, ans) -> list:
         return []
     out = []
     if v == "off":
+        # Taking the start-up file away doesn't end the one already running
+        from .cronops import stop_watcher
+        stopped = stop_watcher()
         if not f.exists():
-            return []
+            return ["runner asked to stop"] if stopped else []
         for argv in stop_commands(kind):
             EXEC(argv)
         f.unlink()
@@ -1906,7 +1915,11 @@ def _import_save(ctx, ans) -> list:
             have = R.listing(_mcp_path())
             for name, sp in d["mcp"].items():
                 if name not in have:
-                    R.add(name, _sealed(name, sp), _mcp_path())
+                    try:
+                        R.add(name, _sealed(name, sp), _mcp_path())
+                    except R.DamagedFile as e:
+                        out.append(f"{agent}: {name} not added — {e}")
+                        continue
                     out.append(f"{agent}: MCP server {name} added")
             # servers that agent keeps per project go to the same project in Aura
             for folder, servers in (d.get("project_mcp") or {}).items():
@@ -1917,7 +1930,11 @@ def _import_save(ctx, ans) -> list:
                 have_p = R.listing(pf)
                 for name, sp in servers.items():
                     if name not in have_p:
-                        R.add(name, _sealed(name, sp), pf)
+                        try:
+                            R.add(name, _sealed(name, sp), pf)
+                        except R.DamagedFile as e:
+                            out.append(f"{agent}: {name} not added — {e}")
+                            continue
                         out.append(f"{agent}: MCP server {name} added for {folder}")
         if ans.get(f"import.{agent}.keys") == "on":
             for k, v in d["keys"].items():
@@ -2177,7 +2194,10 @@ def _mcp_now(ctx, ans):
         if not h or not h.get("spec"):
             bad.append(f"{n} (no entry Aura can start)")
             continue
-        R.add(n, h["spec"], _mcp_path())
+        try:
+            R.add(n, h["spec"], _mcp_path())
+        except R.DamagedFile as e:
+            return str(e)
         SU.line(f"{n} added", "ok")
     if bad:
         return ("couldn't add " + ", ".join(bad) + " — the app list (MCP registry) may "

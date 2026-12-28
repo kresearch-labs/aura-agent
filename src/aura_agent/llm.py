@@ -495,7 +495,8 @@ class LLMClient:
             wire = dict(body, messages=WN.strip_native(body.get("messages") or []))
             headers = {"Content-Type": "application/json",
                        **({"Authorization": f"Bearer {key}"} if key else {})}
-        req = urllib.request.Request(url, data=json.dumps(wire).encode(),
+        from .machine import straight
+        req = urllib.request.Request(straight(url), data=json.dumps(wire).encode(),
                                      headers=headers, method="POST")
         t0 = time.monotonic()
         acc = ToolCallAccumulator()
@@ -642,8 +643,9 @@ class LLMClient:
     # ------------------------------------------------------------- utilities
     def ping(self) -> dict:
         """x doctor: endpoint reachable + models list."""
+        from .machine import straight
         req = urllib.request.Request(
-            self.p.base_url.rstrip("/") + "/models",
+            straight(self.p.base_url.rstrip("/") + "/models"),
             headers={"Authorization": f"Bearer {self.p.api_key}"}
             if self.p.api_key else {})
         try:

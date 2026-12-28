@@ -115,6 +115,9 @@ def fact(name: str, key: str | None = None):
 def set_price(key: str, inp: float, out: float, cached: float | None = None) -> dict:
     """What this model costs, in dollars per million tokens (the user's
     own numbers — Aura never guesses a price)."""
+    for v in (inp, out, 0 if cached is None else cached):
+        if not 0 <= float(v) < float("inf"):
+            raise ValueError("a price is 0 or more, in dollars per million tokens")
     p = {"in": float(inp), "out": float(out),
          "cached": float(cached) if cached is not None else float(inp)}
     save_facts(key, {"price": p})

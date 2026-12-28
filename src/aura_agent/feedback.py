@@ -1,10 +1,10 @@
 """feedback.py — The visible feedback loop.
 
-Feedback [text] → consent screen → auto-metadata (versions, profile NAME, OS —
-no engagement data, no absolute paths) → GitHub issue if gh auth, else durable
-local bundle (~aura/feedback-bundles/). Scrubbed at WRITE time, not upload time
-(a security tool's bundle is itself sensitive). Every fix names its reporter;
-telemetry stays OFF.
+Feedback [text] → a yes/no question → a copy kept on this computer
+(feedback-bundles/) → the project's GitHub form in the browser, filled in with
+the text, Aura's version, the system and the model's name. The person reads it,
+changes it and presses Create; Aura never posts it. Paths and secrets are
+removed before anything is written or opened. Telemetry stays OFF.
 """
 from __future__ import annotations
 
@@ -16,7 +16,10 @@ from pathlib import Path
 
 def _scrub(text: str) -> str:
     """No absolute paths, no token-shaped strings, at WRITE time."""
-    out = re.sub(r"(?<!\w)(/[A-Za-z0-9._-]+){2,}", "<path>", str(text))
+    # Windows first: a quoted path may hold spaces, a bare one ends at a space
+    out = re.sub(r"""(["'`])(?:[A-Za-z]:[\\/]|\\\\)[^"'`\n]*\1""", "<path>", str(text))
+    out = re.sub(r"(?<!\w)(?:[A-Za-z]:[\\/]|\\\\\w)[^\s\"'`<>|]*", "<path>", out)
+    out = re.sub(r"(?<![\w])(?<!https:/)(?<!http:/)(/[A-Za-z0-9._-]+){2,}", "<path>", out)
     out = re.sub(r"\b(sk-|AKIA|gh[pousr]_|xox[baprs]-)[A-Za-z0-9_-]{8,}\b",
                  "[REDACTED]", out)
     out = re.sub(r"(?i)\b(\w*(?:api[_-]?key|secret|password|token)\w*\s*[=:]"
@@ -45,28 +48,49 @@ def write_bundle(eng, bundle: dict) -> Path:
     return dest
 
 
+MAX_URL = 6_000          # GitHub refuses very long addresses
+
+
+def system_name() -> str:
+    """The system in plain words."""
+    import platform
+    name = platform.system()
+    if name == "Linux":
+        if Path("/.dockerenv").exists():
+            return "Docker"
+        return "WSL" if "microsoft" in platform.release().lower() else "Linux"
+    return {"Windows": "Windows", "Darwin": "macOS"}.get(name, "Other")
+
+
+def form_url(text: str, version: str, os_name: str, model: str = "") -> tuple[str, bool]:
+    """(the GitHub form filled in, whether the text had to be cut)."""
+    from urllib.parse import urlencode
+    from .updater import DEFAULT_REPO
+    words = _scrub(text).strip()
+    title = words.splitlines()[0][:70] if words else ""
+    body, cut = words, False
+    while True:
+        fields = {"template": "bug_report.yml", "title": title,
+                  "what": body + (" …" if cut else ""), # GitHub fills text boxes only, not its System list
+                  "version": f"Aura v{version} on {os_name}", "model": _scrub(model)}
+        url = f"https://github.com/{DEFAULT_REPO}/issues/new?" + urlencode(fields)
+        if len(url) <= MAX_URL or not body:
+            return url, cut
+        body, cut = body[:int(len(body) * .8)], True
+
+
 def feedback_flow(text: str, eng, version: str, profile: str,
-                  os_name: str, consent: bool = True) -> dict:
-    """The /feedback flow: consent → bundle → (gh else local).
-    Returns {ok, where} — the operator always knows where their words went."""
+                  model: str = "", consent: bool = True, open_page=None) -> dict:
+    """The /feedback flow → {ok, opened, url, cut, saved}."""
     if not consent:
-        return {"ok": False, "where": "declined — nothing written"}
-    bundle = collect_bundle(text=text, eng=eng, version=version,
-                            profile=profile, os_name=os_name)
-    # gh path: only when gh CLI is authenticated; bundle is written EITHER
-    # way so the reporter's words are never lost to a network failure.
-    local = write_bundle(eng, bundle)
-    gh_ok = False
+        return {"ok": False}
+    os_name = system_name()
+    saved = write_bundle(eng, collect_bundle(text=text, eng=eng, version=version,
+                                             profile=profile, os_name=os_name))
+    url, cut = form_url(text, version, os_name, model)
     try:
-        import shutil
-        if shutil.which("gh"):
-            gh_ok = True   # Issue creation lands with the public repo
-    except Exception:
-        gh_ok = False
-    return {"ok": True,
-            "where": str(local),
-            "gh": gh_ok,
-            "note": ("GitHub issue opens when the public repo exists — your "
-                     "bundle is already saved locally" if gh_ok
-                     else "saved locally; GitHub issue path activates at "
-                          "public release")}
+        import webbrowser
+        opened = bool((open_page or webbrowser.open)(url))
+    except Exception:                        # noqa: BLE001 - no browser here: show the address
+        opened = False
+    return {"ok": True, "opened": opened, "url": url, "cut": cut, "saved": str(saved)}

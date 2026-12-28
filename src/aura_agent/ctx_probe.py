@@ -64,7 +64,8 @@ def _get_json(url: str, api_key: str | None = None) -> dict | None:
         key = api_key or os.environ.get("AI_API_KEY")
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        req = urllib.request.Request(url, headers=headers)
+        from .machine import straight
+        req = urllib.request.Request(straight(url), headers=headers)
         with urllib.request.urlopen(req, timeout=PROBE_TIMEOUT) as r:
             return json.loads(r.read().decode("utf-8", "replace"))
     except Exception:
@@ -76,8 +77,9 @@ def _probe_ollama_post(base_url: str, model: str) -> int | None:
     try:
         import urllib.request
         root = base_url.split("/v1")[0] if "/v1" in base_url else base_url.rstrip("/")
+        from .machine import straight
         req = urllib.request.Request(
-            f"{root}/api/show",
+            straight(f"{root}/api/show"),
             data=json.dumps({"name": model}).encode(),
             headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=PROBE_TIMEOUT) as r:
@@ -89,6 +91,54 @@ def _probe_ollama_post(base_url: str, model: str) -> int | None:
     except Exception:
         pass
     return None
+
+
+def _set_window(base_url: str, model: str) -> int | None:
+    """The window this model is SET to run with (Ollama's num_ctx), if it is."""
+    from .first_run import _is_local
+    if not _is_local(base_url):
+        return None
+    try:
+        import re
+        import urllib.request
+        from .machine import straight
+        req = urllib.request.Request(
+            straight(base_url.rstrip("/").removesuffix("/v1") + "/api/show"),
+            data=json.dumps({"name": model}).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=PROBE_TIMEOUT) as r:
+            text = str(json.loads(r.read().decode("utf-8", "replace")).get("parameters") or "")
+        m = re.search(r"^num_ctx\s+(\d+)", text, re.M)
+        return int(m.group(1)) if m else None
+    except Exception:                                # noqa: BLE001
+        return None
+
+
+def save_context(setup: str, model: str, size: int) -> None:
+    """Keep the size the user chose with the model it was chosen for."""
+    from .profile_store import get_profile, set_profile
+    cfg = get_profile(setup) or {}
+    if cfg.get("model") in (None, "", model):
+        set_profile(setup, activate=False, context_length=int(size))
+    else:
+        set_profile(setup, activate=False,
+                    context_sizes={**(cfg.get("context_sizes") or {}), model: int(size)})
+
+
+def saved_context(setup: str, model: str) -> int | None:
+    """The context size the user saved for THIS model of a setup. A size saved
+    for one model says nothing about another on the same server."""
+    env = os.environ.get("AI_CONTEXT_LENGTH")
+    if env and env.isdigit():
+        return int(env)
+    try:
+        from .profile_store import get_profile
+        cfg = get_profile(setup) or {}
+        size = (cfg.get("context_length") if cfg.get("model") == model
+                else (cfg.get("context_sizes") or {}).get(model))
+        return int(size or 0) or None
+    except Exception:                                # noqa: BLE001
+        return None
 
 
 def running_window(base_url: str, model: str) -> int | None:
@@ -225,6 +275,8 @@ def reachable(base_url: str, timeout: float = 0.8) -> bool:
         if u.scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(u.hostname or ""):
             return True                  # Reached through a proxy: the probes find out
         port = u.port or (443 if u.scheme == "https" else 80)
+        if (u.hostname or "localhost") in ("localhost", "127.0.0.1", "::1"):
+            timeout = min(timeout, 0.4)          # This computer answers at once or not at all
         with socket.create_connection((u.hostname or "localhost", port), timeout=timeout):
             return True
     except Exception:                                # noqa: BLE001
@@ -249,6 +301,9 @@ def probe_context_length(base_url: str, model: str,
     run = running_window(base_url, model)
     if run and run > 256:
         return run, "probed:running"
+    fixed = _set_window(base_url, model)
+    if fixed and fixed > 256:
+        return fixed, "probed:server-info"
     cached = _cache_get(key)
     if cached:
         return cached
@@ -325,7 +380,8 @@ def find_by_testing(base_url: str, model: str, api_key: str | None = None,
                            "messages": [{"role": "user", "content":
                                          "Reply OK. " + "word " * words}]}
                           ).encode()
-        req = urllib.request.Request(url, data=body, method="POST", headers={
+        from .machine import straight
+        req = urllib.request.Request(straight(url), data=body, method="POST", headers={
             "Content-Type": "application/json",
             **({"Authorization": f"Bearer {key}"} if key else {})})
         try:

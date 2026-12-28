@@ -40,6 +40,19 @@ def capture(loop, state: dict | None = None) -> dict:
     return out
 
 
+def set_window(loop, size: int, source: str) -> None:
+    """The context size of the model this loop runs, and where it came from."""
+    import os
+    size = int(size)
+    loop.llm.p.context_length = size
+    governor = getattr(loop, "governor", None)
+    if governor is not None:
+        governor.ctx = size
+        governor.reply_reserve = min(
+            int(os.environ.get("AI_MAX_TOKENS", "16384")), max(1, size // 4))
+    loop.ctx_source = source
+
+
 def switch_provider(loop, name: str, eng: Path) -> str:
     """Point the loop at another model profile (endpoint + model + key)
     for this session only — the profile's default is not changed."""
@@ -56,10 +69,7 @@ def switch_provider(loop, name: str, eng: Path) -> str:
     src = apply_model(loop, prof, eng)
     ctx, csrc = probe_context_length(prof.base_url, prof.model,
                                      configured=prof.context_length)
-    prof.context_length = ctx
-    if loop.governor is not None:
-        loop.governor.ctx = ctx
-    loop.ctx_source = csrc
+    set_window(loop, ctx, csrc)
     return src
 
 
@@ -89,20 +99,14 @@ def apply(loop, saved: dict, eng: Path, state: dict | None = None
             and getattr(p, "name", None) == want:
         p.model = saved["model"]
         try:
-            from .ctx_probe import probe_context_length
+            from .ctx_probe import probe_context_length, saved_context
             ctx, csrc = probe_context_length(p.base_url, p.model,
-                                             configured=p.context_length)
-            p.context_length = ctx
-            if loop.governor is not None:
-                loop.governor.ctx = ctx
-            loop.ctx_source = csrc
+                                             configured=saved_context(p.name, p.model))
+            set_window(loop, ctx, csrc)
         except Exception:                          # noqa: BLE001
             pass
     if saved.get("context_length"):
-        p.context_length = int(saved["context_length"])
-        if loop.governor is not None:
-            loop.governor.ctx = p.context_length
-        loop.ctx_source = "override"
+        set_window(loop, saved["context_length"], "override")
     # budget
     b = saved.get("budget") or {}
     s = getattr(loop, "settings", None)

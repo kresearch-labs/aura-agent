@@ -332,7 +332,8 @@ SCHEMAS["browser_run"] = {"type": "function", "function": {
                     "30 s), back, tabs (action list/new/select/close, index, url), find "
                     "(text in the page), dialog (accept the next pop-up; value = prompt "
                     "text — pop-ups are dismissed otherwise), login (fill the user's SAVED login "
-                    "for this page's site — you never see or type passwords; asks first). Submitting (a submit/send/"
+                    "for this page's site; with none saved, Aura asks the user in a hidden box — "
+                    "you never see or type passwords; asks first). Submitting (a submit/send/"
                     "buy/pay/post/delete/sign-in button, Enter, eval, upload, dialog) asks "
                     "the user first — to READ the page (a field's value, a message) use snapshot "
                     "or find, which never ask. web_crawl is cheaper for plain pages."),

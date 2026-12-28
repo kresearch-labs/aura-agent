@@ -19,7 +19,9 @@ REGISTRY = "https://registry.modelcontextprotocol.io/v0.1/servers"   # The froze
 
 def search(words: str, limit: int = 10, fetch=None) -> list[dict]:
     """Servers matching the words: name, what it does, how it runs."""
-    url = REGISTRY + "?" + urllib.parse.urlencode({"search": words, "limit": limit})
+    # Only the newest version of each: the registry keeps every one it ever had
+    url = REGISTRY + "?" + urllib.parse.urlencode({"search": words, "limit": limit,
+                                                   "version": "latest"})
     raw = fetch(url) if fetch else urllib.request.urlopen(
         urllib.request.Request(url, headers={"Accept": "application/json",
                                              "User-Agent": "aura-agent"}), timeout=20).read()
@@ -27,9 +29,10 @@ def search(words: str, limit: int = 10, fetch=None) -> list[dict]:
     out = []
     for item in data.get("servers", []):
         srv = item.get("server", item)
-        out.append({"name": srv.get("name", ""), "description": (srv.get("description") or "")[:200],
+        out.append({"name": srv.get("name", ""), "title": str(srv.get("title") or "")[:60],
+                    "description": (srv.get("description") or "")[:200],
                     "version": srv.get("version", ""), "spec": spec_for(srv),
-                    "needs": needed_env(srv)})
+                    "needs": needed_env(srv), "may": optional_env(srv), "entry": srv})
     return out
 
 
@@ -46,9 +49,31 @@ def needed_env(srv: dict) -> list[str]:
     return [n for n in dict.fromkeys(names) if n]
 
 
-def spec_for(srv: dict) -> dict | None:
-    """Aura's mcp_servers entry for a registry server (None = can't run it here)."""
-    env = {n: "${" + n.replace("-", "_").upper() + "}" for n in needed_env(srv)
+def optional_env(srv: dict) -> list[str]:
+    """Keys an app can use but doesn't insist on."""
+    names = []
+    for p in srv.get("packages") or []:
+        for e in p.get("environmentVariables") or p.get("environment_variables") or []:
+            if e.get("isSecret") or e.get("is_secret"):
+                names.append(e.get("name", ""))
+        for a in p.get("runtimeArguments") or p.get("runtime_arguments") or []:
+            # Docker: `-e NAME={token}`, where the token is marked secret
+            secret = any((v or {}).get("isSecret") for v in (a.get("variables") or {}).values())
+            if a.get("name") == "-e" and secret and "=" in str(a.get("value") or ""):
+                names.append(str(a["value"]).split("=", 1)[0])
+    needed = needed_env(srv)
+    return [n for n in dict.fromkeys(names) if n and n not in needed]
+
+
+def key_name(n: str) -> str:
+    """The name a key is kept under."""
+    return n.replace("-", "_").upper()
+
+
+def spec_for(srv: dict, extra: list[str] | None = None) -> dict | None:
+    """Aura's mcp_servers entry for a registry server (None = can't run it here).
+    extra: optional keys to pass on as well."""
+    env = {n: "${" + key_name(n) + "}" for n in [*needed_env(srv), *(extra or [])]
            if not n.lower().startswith(("authorization", "x-"))}
     for p in srv.get("packages") or []:
         kind = (p.get("registryType") or p.get("registry_type") or "").lower()
@@ -91,26 +116,71 @@ def config_file(eng: Path | None, project: bool) -> Path:
     return profile_path("profiles.json")
 
 
-def add(name: str, spec: dict, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+class DamagedFile(OSError):
+    """The settings file can't be read, so nothing was written over it."""
+
+
+def _read_for_change(path: Path) -> dict:
+    from . import save_file
+    if not path.exists():
+        return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    except ValueError:
-        data = {}
-    data.setdefault("mcp_servers", {})[name] = spec
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        data = json.loads(save_file.read_text(path))
+        if not isinstance(data, dict):
+            raise ValueError("not a settings file")
+        return data
+    except ValueError as e:
+        # The model settings live in the same file: never write over them
+        raise DamagedFile(f"the settings file is damaged, so nothing was changed: {path} "
+                          f"({str(e)[:80]}). Fix or remove that file, then try again") from e
+
+
+def _change(path: Path, edit) -> bool:
+    """Read, change and save in one go; False when `edit` found nothing to do."""
+    from . import save_file
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with save_file.lock(path):
+        data = _read_for_change(path)
+        if edit(data) is False:
+            return False
+        save_file.write_text(path, json.dumps(data, indent=2, ensure_ascii=False))
+    return True
+
+
+def add(name: str, spec: dict, path: Path) -> None:
+    def edit(data):
+        data["mcp_servers"] = {**(data.get("mcp_servers") or {}), name: spec}
+    _change(path, edit)
 
 
 def remove(name: str, path: Path) -> bool:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    if name not in listing(path):
         return False
-    if name not in (data.get("mcp_servers") or {}):
+
+    def edit(data):
+        if (data.get("mcp_servers") or {}).pop(name, None) is None:
+            return False
+    return _change(path, edit)
+
+
+def switch(name: str, on: bool, path: Path) -> bool:
+    """Turn an app on or off without removing it. False = no such app here."""
+    if name not in listing(path):
         return False
-    del data["mcp_servers"][name]
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    return True
+
+    def edit(data):
+        sp = (data.get("mcp_servers") or {}).get(name)
+        if not isinstance(sp, dict):
+            return False
+        sp.pop("enabled", None)
+        if not on:
+            sp["enabled"] = False
+    return _change(path, edit)
+
+
+def is_on(spec: dict) -> bool:
+    return (spec or {}).get("enabled", True) is not False
 
 
 def listing(path: Path) -> dict:
@@ -129,9 +199,10 @@ POPULAR: dict[str, dict] = {
                     "what": "repositories, issues, pull requests, Actions",
                     "account": "a GitHub token (GITHUB_PERSONAL_ACCESS_TOKEN); runs in Docker"},
     "context7":    {"name": "io.github.upstash/context7", "by": "Upstash",
-                    "what": "current, version-specific docs for libraries", "account": "none"},
+                    "what": "current, version-specific docs for libraries", "account": "none",
+                    "title": "Context7"},
     "sentry":      {"name": "io.github.getsentry/sentry-mcp", "by": "Sentry",
-                    "what": "errors, issues and traces from Sentry", "account": "SENTRY_ACCESS_TOKEN"},
+                    "what": "errors, issues and traces from Sentry", "account": "a Sentry auth token (SENTRY_AUTH_TOKEN)"},
     "linear":      {"name": "app.linear/linear", "by": "Linear",
                     "what": "issues, projects and docs in Linear", "account": "sign-in in the browser"},
     "notion":      {"name": "com.notion/mcp", "by": "Notion",
@@ -142,14 +213,15 @@ POPULAR: dict[str, dict] = {
                     "what": "customers, payments, invoices — real money: every change asks first",
                     "account": "a Stripe key or sign-in"},
     "supabase":    {"name": "com.supabase/mcp", "by": "Supabase",
-                    "what": "Supabase projects and databases", "account": "SUPABASE_ACCESS_TOKEN"},
+                    "what": "Supabase projects and databases", "account": "a Supabase token (SUPABASE_ACCESS_TOKEN)"},
     "huggingface": {"name": "co.huggingface/hf-mcp-server", "by": "Hugging Face",
                     "what": "models, datasets and Spaces on the Hub", "account": "optional sign-in"},
     "cloudflare-docs": {"name": "com.cloudflare.mcp/mcp", "by": "Cloudflare",
-                        "what": "Cloudflare's documentation", "account": "none"},
+                        "what": "Cloudflare's documentation", "account": "none",
+                        "title": "Cloudflare docs"},
     "playwright":  {"name": "io.github.microsoft/playwright-mcp", "by": "Microsoft",
                     "what": "a browser driven by page snapshots (Aura has its own browser tool)",
-                    "account": "none"},
+                    "account": "none", "title": "Playwright"},
 }
 
 
@@ -161,9 +233,16 @@ def _ver(v: str) -> tuple:
 
 
 def exact(name: str, fetch=None) -> dict | None:
-    """The NEWEST registry entry with exactly this name (the registry keeps
-    every version and doesn't sort them), or None. A short name from
-    POPULAR is turned into its registry name first."""
-    full = POPULAR.get(name.lower(), {}).get("name", name)
+    """The NEWEST registry entry with exactly this name, or None. A short name
+    from POPULAR is turned into its registry name first."""
+    pop = POPULAR.get(name.lower()) or next(
+        (p for p in POPULAR.values() if p["name"].lower() == name.lower()), {})
+    full = pop.get("name", name)
     hits = [h for h in search(full, limit=50, fetch=fetch) if h["name"] == full]
-    return max(hits, key=lambda h: _ver(h["version"])) if hits else None
+    if not hits:
+        return None
+    h = max(hits, key=lambda h: _ver(h["version"]))
+    if "TOKEN" in pop.get("account", "") and not h["needs"] and h["may"]:
+        # "Optional" in the registry, but this app is no use to Aura without it
+        h = {**h, "needs": h["may"], "may": [], "spec": spec_for(h["entry"], h["may"])}
+    return h

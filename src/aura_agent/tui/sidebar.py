@@ -13,11 +13,11 @@ OPTIONS: dict[str, list[tuple[str, str]]] = {
     "/research": [("basic", "only the listed sources"),
                   ("normal", "anything on the web, kept small"),
                   ("deep", "plan first, two sources each")],
-    "/assist": [("L1", "asks before every change"), ("L2", "asks before risky actions"),
-                ("L3", "never asks")],
+    "/assist": [("L1", "asks before every change"), ("L2", "asks before risky steps"),
+                ("L3", "works on its own")],
     "/mode": [("act", "does the work"), ("plan", "reads and plans, changes nothing"),
               ("discuss", "talks it through, starts nothing"), ("L1", "asks before every change"),
-              ("L2", "asks before risky actions"), ("L3", "never asks")],
+              ("L2", "asks before risky steps"), ("L3", "works on its own")],
     "/todos": [("on", "keep a step-by-step plan for this chat"), ("off", "no plan list")],
     "/rewind": [("<step>", "the chat back to that step"), ("files [id]", "the files back to a saved point"),
                 ("save", "save the files now")],
@@ -61,7 +61,8 @@ OPTIONS: dict[str, list[tuple[str, str]]] = {
     "/tools": [("on <group>", "send a tool group"), ("off <group>", "stop sending it"),
                ("list", "every tool and its group")],
     "/mcp": [("popular", "well-known servers"), ("search <words>", "the official registry"),
-             ("add <name>", "shows what it runs, asks"), ("login <name>", "sign in in the browser")],
+             ("add <name>", "shows what it runs, asks"),
+             ("on|off <name>", "use it or not"), ("login <name>", "sign in in the browser")],
     "/resume": [("<#id | title | latest>", "open that chat"), ("search <words>", "every message"),
                 ("info <#id>", "what it did, what it used"), ("delete <#id>", "into the trash"),
                 ("restore <#id>", "out of the trash"), ("trash [empty]", "deleted chats"),
@@ -94,12 +95,12 @@ def _state(app, name: str) -> str | None:
         if name == "/research":
             return getattr(loop, "research_mode", None) or get("research.mode")
         if name == "/assist":
-            return {"L1": "L1 · asks every change", "L2": "L2 · asks before risky",
-                    "L3": "L3 · never asks"}.get(getattr(m, "assist", "L2"))
+            return {"L1": "asks every change", "L2": "asks before risky",
+                    "L3": "works on its own"}.get(getattr(m, "assist", "L2"))
         if name == "/mode":
             return getattr(m, "mode", "act") + " · " + {
                 "L1": "asks every change", "L2": "asks before risky",
-                "L3": "never asks"}.get(getattr(m, "assist", "L2"), "")
+                "L3": "works on its own"}.get(getattr(m, "assist", "L2"), "")
         if name == "/team":
             from ..editions import teams_present
             if not teams_present():
@@ -459,9 +460,9 @@ def _team(app, width: int) -> list[str]:
     if d.get("broken"):
         out += [s("warn", ln) for ln in _wrap(
             f"{', '.join(d['broken'])} stopped working (the app changed?) — ask Aura to fix "
-            "the wiring, or /team wire fix", width)]
+            "it, or /team wire fix", width)]
     if d.get("queued"):
-        out += [s("warn", ln) for ln in _wrap(f"{d['queued']} update(s) waiting for the hub · /team sync", width)]
+        out += [s("warn", ln) for ln in _wrap(f"{d['queued']} update(s) waiting — sent when the team server is back", width)]
     out.append("")
     return out
 

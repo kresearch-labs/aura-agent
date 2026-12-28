@@ -1109,4 +1109,6 @@ def make(root: Path, shadow: Path, args: dict, mediator=None) -> str:
 
 def register(mediator: Mediator, root: Path, dispatch: dict, shadow: Path) -> None:
     mediator.register(ToolSpec("make_office_file", BlastRadius.WRITE, lambda a: None))
-    dispatch["make_office_file"] = lambda a: make(root, Path(shadow), a, mediator)
+    from ..undo_log import tracked
+    dispatch["make_office_file"] = tracked(lambda a: make(root, Path(shadow), a, mediator),
+                                           root, shadow, mediator)

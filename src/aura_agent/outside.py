@@ -212,6 +212,18 @@ def paths_in_command(cmd: str, work: Path) -> list[Path]:
     return out
 
 
+def _system_folder(f: Path) -> bool:
+    """Where the operating system and installed programs live."""
+    if os.name == "nt":
+        roots = [os.environ.get(k) for k in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)")]
+    else:
+        roots = ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/sbin", "/sys",
+                 "/usr/bin", "/usr/lib", "/usr/sbin", "/System", "/private/etc"]
+        if f == Path("/usr"):
+            return True
+    return any(f.is_relative_to(Path(r).resolve()) for r in roots if r)
+
+
 def addable(folder: Path) -> str | None:
     """Why `folder` can't be allowed as a whole, or None. A drive root or
     the whole home folder is too wide: allow the folder inside it."""
@@ -222,4 +234,6 @@ def addable(folder: Path) -> str | None:
         return "a whole drive is too wide — allow the folder you need"
     if f == Path.home().resolve():
         return "your whole home folder is too wide — allow the folder you need"
+    if _system_folder(f):
+        return "it belongs to the computer's system — allow a folder with your own files"
     return never_reason(f)

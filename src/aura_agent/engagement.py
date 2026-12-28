@@ -159,6 +159,19 @@ def load_scope(root: Path) -> dict:
         return {}
 
 
+def is_website(host: str) -> bool:
+    """A name a browser could open: example.com, localhost, an IP."""
+    import ipaddress
+    import re
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    return host == "localhost" or (len(host) <= 253 and bool(re.fullmatch(
+        r"(\*\.)?(?!-)[\w-]{1,63}(\.(?!-)[\w-]{1,63})+", host)))
+
+
 def _kind(item: str) -> str:
     import ipaddress
     if "/" in item:

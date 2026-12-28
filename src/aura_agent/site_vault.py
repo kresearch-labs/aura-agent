@@ -37,9 +37,12 @@ def normal_site(site: str) -> str:
 
 def add(site: str, user: str, password: str, totp: str | None = None) -> bool:
     from . import keystore
-    site = normal_site(site)
+    given, site = site, normal_site(site)
     if not site or not user or not password:
         raise ValueError("site, user and password are needed")
+    from .engagement import is_website
+    if not is_website(site):
+        raise ValueError(f"'{given.strip()}' is not a website address")
     rec = {"user": user, "password": password}
     if totp:
         base64.b32decode(totp.replace(" ", "").upper() + "=" * (-len(totp.replace(" ", "")) % 8))

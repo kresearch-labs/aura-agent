@@ -65,6 +65,24 @@ def load_config() -> dict:
         return {}
 
 
+def app_base(cfg: dict | None = None) -> str:
+    """Where the team's own Teams app is served ("" when there's no team): the
+    hub's address, or our own team server's. Web addresses only."""
+    cfg = load_config() if cfg is None else (cfg or {})
+    url = str(cfg.get("hub_url") or (cfg.get("aura_team") or {}).get("url") or "").rstrip("/")
+    return f"{url}/team/" if url.startswith(("http://", "https://")) else ""
+
+
+def app_note(cfg: dict | None = None) -> str:
+    """What the browser says the first time it opens our own team server."""
+    cfg = load_config() if cfg is None else (cfg or {})
+    url = str((cfg.get("aura_team") or {}).get("url") or "")
+    if cfg.get("hub_url") or not url.startswith("https://"):
+        return ""
+    return ("The first time, your browser may warn that the page isn't private: the team's "
+            f"server makes its own certificate. Check the address is {url} before you go on.")
+
+
 def my_name(cfg: dict | None = None) -> str:
     """This machine's name on the team: older hubs keep it as `username`,
     Aura's own hub as the signed-in person (`aura_team.person`)."""

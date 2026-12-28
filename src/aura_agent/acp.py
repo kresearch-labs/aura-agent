@@ -17,7 +17,7 @@ from pathlib import Path
 
 PROTOCOL_VERSION = 1
 MODES = [
-    {"id": "act", "name": "Act", "description": "does the work — asks before risky actions"},
+    {"id": "act", "name": "Act", "description": "does the work — asks before risky steps"},
     {"id": "plan", "name": "Plan", "description": "reads and plans, changes nothing"},
     {"id": "discuss", "name": "Discuss", "description": "talks it through, starts nothing"},
 ]
