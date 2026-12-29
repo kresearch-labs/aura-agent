@@ -379,10 +379,10 @@ def _options() -> list[Option]:
                       "bool", True, getter=g, setter=s,
                       words=("skill", "everyday", "letter", "budget", "slides", "trip", "cv")))
     g, s = _plain("pblocks.on")
-    out.append(Option("pblocks.on", "Assist", "Persona: learns how you work",
+    out.append(Option("pblocks.on", "Assist", "Persona: your pblocks",
                       "on = the pblocks in this chat's panel (your personal one and any you chose "
                       "in /persona) judge each task and learn from it, on this computer only; "
-                      "off = plain Aura, nothing used or learned. AURA_PBLOCKS=0 also turns it off",
+                      "off = only how you like to work is kept and used. AURA_PBLOCKS=0 also turns it off",
                       "bool", True, env="AURA_PBLOCKS", getter=g, setter=s,
                       needs=lambda: __import__("aura_agent.pblocks", fromlist=["x"]).needs_line(),
                       words=("pblocks", "persona", "panel", "memory", "learn", "lessons")))
@@ -406,21 +406,21 @@ def _options() -> list[Option]:
     out.append(Option("chats.trash_days", "Chats", "days a deleted chat is kept",
                       "/resume delete puts a chat in the trash; /resume restore brings it "
                       "back; after this many days it is removed for good (on start)",
-                      "int", 30, getter=g, setter=s,
+                      "int", 30, lo=1, hi=3650, getter=g, setter=s,
                       words=("trash", "delete", "chats", "sessions", "days", "restore")))
     g, s = _plain("storage.sweep_days")
     out.append(Option("storage.sweep_days", "Chats", "days untouched before temp files are swept",
                       "at startup Aura sweeps ONLY its exhaust (cache, logs, temp) — files "
                       "untouched this many days; chats and memories are never swept; "
                       "0 = off (/storage sweep on turns it on at 30)",
-                      "int", 0, getter=g, setter=s,
+                      "int", 0, lo=0, hi=3650, getter=g, setter=s,
                       words=("storage", "sweep", "disk", "space", "cleanup", "cache", "temp")))
     g, s = _plain("chat.allow_ttl_days")
     out.append(Option("chat.allow_ttl_days", "Chats", "days a chat's allowances stay good",
                       "the always-this-chat grants (allowed files, folders, sites, the box) "
                       "expire this many days after they were last set — they ask again "
                       "fresh (0 = never)",
-                      "int", 7, getter=g, setter=s,
+                      "int", 7, lo=0, hi=3650, getter=g, setter=s,
                       words=("allowance", "allowances", "grant", "expire", "ttl", "chat", "days")))
     g, s = _plain("look.sidebar")
     out.append(Option("look.sidebar", "Look", "sidebar in fullscreen",

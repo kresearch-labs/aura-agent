@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 from .tool_names import BROWSER_RUN, WEB_CRAWL
 
 AMBIGUITY_THRESHOLD = 0.4
@@ -192,7 +193,8 @@ def _related(path: str, targets: list[str], root=None) -> bool:
     return False
 
 
-def audit_calls(calls: list[dict], contract: IntentContract, root=None) -> list[str]:
+def audit_calls(calls: list[dict], contract: IntentContract, root=None,
+                allowed=lambda site: False) -> list[str]:
     """Out-of-Band drift audit: calls = [{'name', 'args'}] executed so far
     this turn. Deterministic heuristics; never blocks — the REVIEWER decides
     what to do with findings. Aligned = empty list."""
@@ -211,8 +213,11 @@ def audit_calls(calls: list[dict], contract: IntentContract, root=None) -> list[
                     f"drift: {name} acts outside contract targets "
                     f"({', '.join(contract.targets[:3]) or 'none stated'})")
         if name in (WEB_CRAWL, BROWSER_RUN) and "http" in blob:
-            url = re.search(r"https?://[^\"'\\s]+", blob)
-            if url and not any(t in url.group(0) for t in targets_l):
+            url = re.search(r"https?://[^\"'\\\s]+", blob)
+            # a site the person allowed, and this computer, are theirs to visit
+            site = urlsplit(url.group(0)).hostname or "" if url else ""
+            if url and site not in ("localhost", "127.0.0.1", "::1") and not allowed(site) \
+                    and not any(t in url.group(0) for t in targets_l):
                 findings.append(f"drift: {name} reached {url.group(0)[:80]} — "
                                 "not in intent targets")
     return findings

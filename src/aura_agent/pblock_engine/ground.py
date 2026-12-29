@@ -68,6 +68,8 @@ def compile_run_ground(task: str, root: str, instance_id: str = "") -> str:
             continue
         if n not in orch.personas:
             orch.add_persona(n)
+        else:
+            orch.personas[n].store.refresh()
     # PANEL PROFILE "simple": arm4's flat compile, verbatim behavior —
     # every seat's top-3 by cosine, one flat line each, single header, no
     # meta-structure (the dose-shape experiment arm: pass-1 arm4 = 25.5/30).

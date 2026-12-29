@@ -15,6 +15,8 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from .audit_chain import is_note
+
 
 def _audit_lines(eng: Path) -> list[dict]:
     p = Path(eng) / "audit.jsonl"
@@ -44,9 +46,11 @@ def collect(eng: Path) -> dict:
     days: Counter = Counter()
     for r in recs:
         call = r.get("call", "?")
-        status = r.get("status", "?")
+        status = str(r.get("status", "?"))
+        if is_note(status):            # "you allowed it" is not another call
+            continue
         tools[call] += 1
-        if status == "OK":
+        if status == "OK" or status.startswith("OK_SLOW"):
             ok[call] += 1
             t = r.get("target")
             if t:
@@ -61,7 +65,7 @@ def collect(eng: Path) -> dict:
             except (ValueError, OSError, OverflowError):
                 pass
     return dict(
-        total_calls=len(recs),
+        total_calls=sum(tools.values()),
         tools=tools.most_common(10),
         ok=dict(ok), refused=dict(refused),
         top_targets=targets.most_common(8),

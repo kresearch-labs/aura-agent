@@ -132,7 +132,7 @@ COMMANDS: list[CommandSpec] = [
                 group="project"),
     CommandSpec("/persona", "Persona: your pblocks — switch Persona on/off, choose which pblocks "
                 "this chat uses, add, discard, delete, or train new ones",
-                "usage: /persona · on|off · use|stop|discard|delete <name> · add <path> · train [what you want to work on] · learned|review [name] · apply <file>",
+                "usage: /persona · on|off · use|stop|discard|delete <name> · add <path> · train [what you want to work on] · learned|review [name] · forget <id> · change <id> <new words> · apply <file>",
                 group="project"),
     CommandSpec("/team", "Aura Teams: your connection, the team's board and its chat page",
                 "usage: /team · /team board [--all] · /team chat · /team reports on|off", group="project"),

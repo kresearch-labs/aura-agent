@@ -301,11 +301,19 @@ def wrap_argv(cmd: str, engagement_root: Path,
     # Home stays readable (read-only, like the rest of the system): programs
     # installed there — a project's.venv, uv's Pythons, ~/.local/bin, nvm,
     # cargo — must run. What holds keys is hidden: the credential folders and
-    # files, and Aura's own folder
+    # files, and Aura's own folder. The installer keeps Aura's Python in there
+    # too, and code in the sandbox runs with it: those program folders stay
+    # visible, read-only
+    from .paths import aura_home
+    own = aura_home()
     hidden = hidden_paths()
     for p in hidden:
         if p.is_dir():
             argv += ["--tmpfs", str(p)]
+            if p == own:
+                for d in (own / "tools", own / "python"):
+                    if d.is_dir():
+                        argv += ["--ro-bind", str(d), str(d)]
         elif p.is_file():
             argv += ["--ro-bind", "/dev/null", str(p)]
     if any(h == root or h in root.parents for h in hidden if h.is_dir()):

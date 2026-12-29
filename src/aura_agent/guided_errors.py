@@ -260,6 +260,8 @@ def run_guarded(fn, *args, base_url: str | None = None, **kwargs) -> int:
         return 130
     except Exception as exc:  # noqa: BLE001 — the whole point is catching all
         import os as _os
+        from .problem_report import note_error
+        note_error(exc, "terminal")
         print()
         print(error_card(exc, survives="notebook data on disk is intact"))
         if _os.environ.get("AURA_DEBUG", "") == "1":

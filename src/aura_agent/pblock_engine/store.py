@@ -10,6 +10,7 @@ from __future__ import annotations
 from ._log import dbg as print  # Quiet unless AURA_PBLEARN_DEBUG
 
 
+import contextlib
 import json
 import os
 import shutil
@@ -40,7 +41,67 @@ class PersonaStore:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self.cases: list[Case] = []
         self._changed: dict[str, str] = {}     # Case id -> why, logged by the next save
+        try:                                   # Not between the two files of a packed save
+            with self._locked() if os.path.exists(self._packed_paths()[0]) \
+                    else contextlib.nullcontext():
+                self._load()
+        except OSError:                        # A folder Aura may only read
+            self._load()
+        self._saw_disk()
+
+    # -- one pblock, several holders ----------------------------------------
+    # The running Aura keeps its stores open while a review, another window or
+    # the terminal changes the same files. So a store looks at the files again
+    # before it is used, and a save writes its own changes INTO what is there.
+
+    def _stamp(self) -> tuple:
+        """What the files look like now: a save replaces them, so this changes."""
+        out = []
+        for f in (self.path, *self._packed_paths()):
+            try:
+                st = os.stat(f)
+                out.append((st.st_mtime_ns, st.st_size, st.st_ino))
+            except OSError:
+                out.append(None)
+        return tuple(out)
+
+    def _saw_disk(self) -> None:
+        self._seen = self._stamp()
+        self._known = {c.get("id") for c in self.cases}
+
+    def _locked(self):
+        try:
+            from pathlib import Path
+
+            from ..save_file import lock
+        except ImportError:                    # The engine run on its own
+            return contextlib.nullcontext()
+        return lock(Path(self.path))
+
+    def refresh(self) -> bool:
+        """Take in what someone else saved since this store last looked. Its
+        own unsaved changes stay. True when something was taken in."""
+        if self._stamp() == self._seen:
+            return False
+        with self._locked():
+            self._take_in()
+        return True
+
+    def _take_in(self) -> None:
+        mine = {c["id"]: c for c in self.cases
+                if c.get("id") in self._changed or c.get("id") not in self._known}
         self._load()
+        known = {c.get("id") for c in self.cases}
+        merged = []
+        for c in self.cases:
+            own = mine.pop(c.get("id"), None)
+            if own is not None and c.get("status") == "retired":
+                own["status"], own["valid_to"] = "retired", c.get("valid_to")   # The person's word stays
+            merged.append(own if own is not None else c)
+        merged += [c for i, c in mine.items() if i not in self._known]
+        self.cases = merged
+        self._seen, self._known = self._stamp(), known
+        self._mat_cache = None
 
     # -- persistence --------------------------------------------------------
 
@@ -86,7 +147,9 @@ class PersonaStore:
         npy, meta = self._packed_paths()
         if not (os.path.exists(npy) and os.path.exists(meta)):
             return False
-        if os.path.exists(self.path) and \
+        # An empty JSONL is only the marker Aura finds the pblock by: a copied
+        # folder gives it a newer date, and it must not hide the packed cases
+        if os.path.exists(self.path) and os.path.getsize(self.path) > 0 and \
                 os.path.getmtime(self.path) > max(os.path.getmtime(npy), os.path.getmtime(meta)):
             return False                    # The JSONL learned something newer
         from array import array
@@ -137,6 +200,7 @@ class PersonaStore:
         two paths."""
         self._save_packed()
         self._packed = True
+        self._saw_disk()
         return self._packed_paths()
 
     def mark(self, case: Case, why: str) -> None:
@@ -145,7 +209,14 @@ class PersonaStore:
         self._changed[case["id"]] = why
 
     def save(self) -> None:
-        self._write()
+        with self._locked():
+            if self._stamp() != self._seen:
+                if any(self._seen) and not any(self._stamp()):
+                    self._changed = {}
+                    return                     # Deleted meanwhile: it stays deleted
+                self._take_in()
+            self._write()
+            self._saw_disk()
         changed, self._changed = self._changed, {}
         if changed:
             for c in self.cases:
@@ -215,6 +286,7 @@ class PersonaStore:
                      embedding: Optional[list[float]] = None,
                      task_summary: str = "") -> Case:
         """Stage 1: every learned case arrives as a candidate."""
+        self.refresh()
         if embedding is not None and not isinstance(embedding, list):
             embedding = np.asarray(embedding, dtype=np.float32).reshape(-1).tolist()
         c = new_case(self.persona, situation, framing, outcome,
@@ -503,6 +575,7 @@ class PersonaStore:
     def retrieve(self, query_emb: list[float], k: int = 5,
                  min_similarity: float = 0.25
                  ) -> list[tuple[Case, float]]:
+        self.refresh()
         if not self.cases:
             return []
         # the normalized matrix is built once and reused until a case is
@@ -536,8 +609,8 @@ class PersonaStore:
                 continue
             if c.get("kind") == "habit":
                 continue                   # A person's habits: briefed on their own (habits.py)
-            if c.get("origin") != "seed" and is_fragment(c.get("framing", "")):
-                continue
+            if c.get("origin") not in ("seed", "user") and is_fragment(c.get("framing", "")):
+                continue                   # Step noise; what the person taught never is
             # lived cases outrank seeds at equal similarity (design doc sec 8)
             if c["origin"] == "seed":
                 sim *= 0.95

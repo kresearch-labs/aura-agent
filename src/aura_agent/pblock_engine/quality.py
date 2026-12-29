@@ -42,8 +42,9 @@ def retire_fragments(store) -> int:
     never retrieved). Seed rows are never touched. Returns how many."""
     n = 0
     for c in getattr(store, "cases", []):
-        if c.get("origin") == "seed" or c.get("status") == "retired":
-            continue
+        if c.get("origin") in ("seed", "user") or c.get("kind") == "habit" \
+                or c.get("status") == "retired":
+            continue                       # Short, but the person's own words
         if is_fragment(c.get("framing", "")):
             c["status"] = "retired"
             if hasattr(store, "mark"):
@@ -65,6 +66,8 @@ def lesson_text(case: dict) -> str:
     row") and the actual lesson in the situation; show the lesson, not the
     label."""
     fr = (case.get("framing") or "").strip()
+    if fr and (case.get("kind") == "habit" or case.get("origin") == "user"):
+        return fr                          # The person's own words, however short
     if fr and not is_fragment(fr):
         return fr
     sit = (case.get("situation") or "").strip()

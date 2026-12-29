@@ -53,16 +53,27 @@ def purpose(name: str) -> str:
     """One line on what a pblock judges, from its template's territory."""
     if name == PERSONAL:
         return "how you work — learns your tasks and habits"
-    y = stores_dir() / f"{name}.yml"
+    import re
     try:
-        import re
-        txt = y.read_text(encoding="utf-8")
-        m = re.search(r'territory:\s*"?(.+?)"?\s*(?:#.*)?$', txt, re.M)
-        if m and m.group(1).strip().lower() not in ("null", "none", ""):
-            return m.group(1).strip().strip('"')[:80]
+        txt = (stores_dir() / f"{name}.yml").read_text(encoding="utf-8")
     except OSError:
-        pass
-    return "no description"
+        return "no description"
+    said = ""
+    try:
+        import yaml
+        d = yaml.safe_load(txt)
+        for part in [d, *d.values()] if isinstance(d, dict) else []:
+            if isinstance(part, dict) and part.get("territory"):
+                said = str(part["territory"])
+                break
+    except Exception:                                   # noqa: BLE001 — not clean YAML
+        m = re.search(r'territory:\s*"?(.+?)"?\s*(?:#.*)?$', txt, re.M)
+        said = m.group(1) if m else ""
+    said = re.sub(r"\s+", " ", said).strip()
+    if said.lower() in ("", "null", "none"):
+        return "no description"
+    said = re.split(r"(?<=[a-z)])\. ", said)[0].rstrip(".")
+    return said if len(said) <= 160 else said[:160].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
 
 
 def ensure_personal() -> None:
@@ -149,26 +160,70 @@ def discard(chat: str, name: str) -> None:
     _save_panel(chat, st)
 
 
+def _drop_loaded(name: str) -> None:
+    """The running engine lets go of its copy: the next use reads the files."""
+    import sys
+    G = sys.modules.get(f"{__package__}.pblock_engine.ground")
+    orch = G._CACHE.get("orch") if G else None
+    if orch is not None:
+        orch.personas.pop(name, None)
+
+
 def delete(name: str) -> list[str]:
-    """Remove a pblock's files from the folder."""
+    """Remove a pblock's files from the folder, and its name from every chat."""
+    if name == PERSONAL:
+        return []
+    import glob
     d = stores_dir()
     gone = []
-    for f in list(d.glob(f"{name}_store.jsonl*")) + [d / f"{name}.yml",
+    literal = glob.escape(name)
+    _drop_loaded(name)
+    for f in list(d.glob(f"{literal}_store.jsonl*")) + [d / f"{name}.yml",
                                                       d / f"{name}_heads.json", d / "weights" / f"{name}_heads.json",
                                                       d / f"{name}_embeddings.npy",
                                                       d / f"{name}_meta.jsonl",
                                                       d / "store_events" / f"{name}_events.jsonl"]:
         if f.exists() and f.is_file():
             f.unlink()
-            gone.append(f.name)
+            if not f.name.endswith(".lock"):
+                gone.append(f.name)
+    for f in (d / "panels").glob("*.json"):        # A new pblock of this name starts off
+        st = _panel_state(f.stem)
+        if name in st["on"] + st["off"]:
+            discard(f.stem, name)
     return gone
 
 
-def add(src: str) -> list[str]:
+class AlreadyHere(ValueError):
+    """The folder has pblocks of these names: replacing them is asked first."""
+
+    def __init__(self, names: list[str]):
+        self.names = names
+        super().__init__(", ".join(names) + (" is" if len(names) == 1 else " are")
+                         + " already here")
+
+
+_PARTS = ("_store.jsonl", "_embeddings.npy", "_meta.jsonl", "_heads.json", ".yml")
+
+
+def _files_of(p: Path) -> list[Path]:
+    """What to bring in: a folder's files, or one file with the pblock's others
+    lying beside it."""
+    if not p.is_file():
+        return [f for f in p.rglob("*") if f.is_file()]
+    base = next((p.name[:-len(x)] for x in _PARTS if p.name.endswith(x)), "")
+    if not base:
+        return [p]
+    beside = [p.parent / f"{base}{x}" for x in _PARTS]
+    return [f for f in [*beside, p.parent / "weights" / f"{base}_heads.json"] if f.is_file()]
+
+
+def add(src: str, replace: bool = False) -> list[str]:
     """Bring a pblock into the folder: a <name>_store.jsonl file, a folder
     holding one or more (with their .yml and _heads.json, in any sub-folder
     such as stores/ and weights/), or a .zip of such a folder. Returns the
-    pblock names added."""
+    pblock names added. A name that is already here raises AlreadyHere, unless
+    `replace`: then the new files take its place and what it learned stays."""
     import shutil
     import tempfile
     import zipfile
@@ -178,45 +233,113 @@ def add(src: str) -> list[str]:
     d = stores_dir()
     d.mkdir(parents=True, exist_ok=True)
     tmp = None
-    if p.is_file() and p.suffix.lower() == ".zip":
-        tmp = Path(tempfile.mkdtemp(prefix="pblock-add-"))
-        with zipfile.ZipFile(p) as z:
-            for member in z.namelist():           # No paths outside the folder
-                if member.startswith("/") or ".." in Path(member).parts:
-                    raise ValueError(f"unsafe path in zip: {member}")
-            z.extractall(tmp)
-        p = tmp
-    files = [p] if p.is_file() else [f for f in p.rglob("*") if f.is_file()]
-    added = []
-    for f in files:
-        if f.name.endswith("_store.jsonl"):
-            name = f.name[:-len("_store.jsonl")]
-            shutil.copy2(f, d / f.name)
-            added.append(name)
-    names = {f.name for f in files}
-    for f in files:                                 # Packed-only pblocks
-        if f.name.endswith("_embeddings.npy"):
-            name = f.name[:-len("_embeddings.npy")]
-            if f"{name}_meta.jsonl" in names and name not in added:
-                added.append(name)
-                stub = d / f"{name}_store.jsonl"     # How Aura finds a pblock
-                if not stub.exists():                # Old mtime = the packed pair wins
-                    stub.touch()
-                    os.utime(stub, (0, 0))
-    for f in files:                                 # Templates, heads, packed pairs
-        for name in added:
-            if f.name == f"{name}_heads.json":          # The engine reads heads from weights/
-                (d / "weights").mkdir(exist_ok=True)
-                shutil.copy2(f, d / "weights" / f.name)
-                continue
-            if f.name in (f"{name}.yml",
-                          f"{name}_embeddings.npy", f"{name}_meta.jsonl"):
+    learned: dict = {}
+    try:
+        if p.is_file() and p.suffix.lower() == ".zip":
+            tmp = Path(tempfile.mkdtemp(prefix="pblock-add-"))
+            try:
+                with zipfile.ZipFile(p) as z:
+                    for member in z.namelist():       # No paths outside the folder
+                        if member.startswith("/") or ".." in Path(member).parts:
+                            raise ValueError(f"unsafe path in zip: {member}")
+                    z.extractall(tmp)
+            except zipfile.BadZipFile as e:
+                raise ValueError(f"invalid zip: {e}") from e
+            except RuntimeError as e:
+                raise ValueError(f"couldn't extract zip: {e}") from e
+            p = tmp
+        files = _files_of(p)
+        names = {f.name for f in files}
+        coming = {n[:-len("_store.jsonl")] for n in names if n.endswith("_store.jsonl")} | {
+            n[:-len("_embeddings.npy")] for n in names if n.endswith("_embeddings.npy")
+            and n[:-len("_embeddings.npy")] + "_meta.jsonl" in names}
+        here = sorted(coming & set(store_seats()))
+        if here and not replace:
+            raise AlreadyHere(here)
+        for n in here:
+            learned[n] = _put_aside(n, d)
+        added = []
+        for f in files:
+            if f.name.endswith("_store.jsonl"):
+                name = f.name[:-len("_store.jsonl")]
                 shutil.copy2(f, d / f.name)
-            elif f.suffix == ".yml" and f.stem != name and len(added) == 1:
-                shutil.copy2(f, d / f"{name}.yml")
-    if tmp:
-        shutil.rmtree(tmp, ignore_errors=True)
-    return added
+                added.append(name)
+        for f in files:                                 # Packed-only pblocks
+            if f.name.endswith("_embeddings.npy"):
+                name = f.name[:-len("_embeddings.npy")]
+                if f"{name}_meta.jsonl" in names and name not in added:
+                    added.append(name)
+                    stub = d / f"{name}_store.jsonl"     # How Aura finds a pblock
+                    if not stub.exists():                # Old mtime = the packed pair wins
+                        stub.touch()
+                        os.utime(stub, (0, 0))
+        for f in files:                                 # Templates, heads, packed pairs
+            for name in added:
+                if f.name == f"{name}_heads.json":          # The engine reads heads from weights/
+                    (d / "weights").mkdir(exist_ok=True)
+                    shutil.copy2(f, d / "weights" / f.name)
+                    continue
+                if f.name in (f"{name}.yml",
+                              f"{name}_embeddings.npy", f"{name}_meta.jsonl"):
+                    shutil.copy2(f, d / f.name)
+                elif f.suffix == ".yml" and f.stem != name and len(added) == 1:
+                    shutil.copy2(f, d / f"{name}.yml")
+        _bring_back(learned, d)
+        return added
+    except BaseException:
+        for old, _rows in learned.values():             # The old one stays as it was
+            for f in [x for x in old.rglob("*") if x.is_file()]:
+                os.replace(f, d / f.relative_to(old))
+        raise
+    finally:
+        for old, _rows in learned.values():
+            shutil.rmtree(old, ignore_errors=True)
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _put_aside(name: str, d: Path) -> tuple[Path, list]:
+    """Move a pblock's files out of the way and return where, with everything
+    it did not get from training and the training lessons retired here."""
+    import tempfile
+    miss = missing_packages()
+    if miss:
+        raise ValueError("replacing a pblock needs " + ", ".join(miss))
+    from .pblock_engine.store import PersonaStore
+    rows = [c for c in PersonaStore(name, str(d)).cases
+            if c.get("origin") != "seed" or c.get("status") == "retired"]
+    _drop_loaded(name)
+    old = Path(tempfile.mkdtemp(prefix=f".old-{name}-", dir=d))
+    (old / "weights").mkdir()
+    moved = []
+    try:
+        for f in [d / f"{name}{x}" for x in _PARTS] + [d / "weights" / f"{name}_heads.json"]:
+            if f.is_file():
+                os.replace(f, old / f.relative_to(d))
+                moved.append(f)
+    except OSError:
+        for f in moved:
+            os.replace(old / f.relative_to(d), f)
+        raise
+    return old, rows
+
+
+def _bring_back(learned: dict, d: Path) -> None:
+    from .pblock_engine.store import PersonaStore
+    for name, (_old, rows) in learned.items():
+        st = PersonaStore(name, str(d))
+        came = {c.get("id"): c for c in st.cases}
+        for c in rows:
+            new = came.get(c.get("id"))
+            if new is None:
+                if c.get("origin") != "seed":
+                    st.cases.append(c)
+            elif c.get("origin") != "seed":          # As it is here now: changed, forgotten
+                new.clear()
+                new.update(c)
+            elif new.get("framing") == c.get("framing"):
+                new["status"], new["valid_to"] = "retired", c.get("valid_to")
+        st.save()
 
 
 def pack(name: str, probes: int = 8) -> dict:
@@ -247,13 +370,26 @@ def pack(name: str, probes: int = 8) -> dict:
                 pass
         return {"ok": False, "note": "packed results differed — kept the JSONL store"}
     jsonl = Path(d) / f"{name}_store.jsonl"
-    if jsonl.exists():                       # Keep it as the old form, never newer
+    if jsonl.exists():                       # Kept beside it; an empty one marks the pblock
+        os.replace(jsonl, jsonl.with_name(jsonl.name + ".old"))
+        jsonl.touch()
         os.utime(jsonl, (0, 0))
     return {"ok": True, "rows": len(packed.cases), "probes": len(probe_rows),
             "files": [os.path.basename(npy), os.path.basename(meta)]}
 
 
 # ----------------------------------------------- what a pblock has learned --
+def _verdicts(name: str) -> dict:
+    """What 0 and 1 mean in this pblock's training (a guard's 1 is "harmful")."""
+    try:
+        import yaml
+        d = yaml.safe_load((stores_dir() / f"{name}.yml").read_text(encoding="utf-8"))
+        o = d.get("outcome") if isinstance(d, dict) else None
+        return {k: str(o.get(k) or "") for k in (0, 1)} if isinstance(o, dict) else {0: "", 1: ""}
+    except Exception:                                   # noqa: BLE001
+        return {0: "", 1: ""}
+
+
 def lessons(name: str, lived_only: bool = False) -> list[dict]:
     """A pblock's lessons in its own words (no model rewriting): what it
     learned, whether it worked, when, from which task, where it came from."""
@@ -261,6 +397,7 @@ def lessons(name: str, lived_only: bool = False) -> list[dict]:
     from .pblock_engine.store import PersonaStore
     from .pblock_engine.quality import lesson_text
     st = PersonaStore(name, str(stores_dir()))
+    says = _verdicts(name)
     out = []
     for c in st.cases:
         if lived_only and c.get("origin") == "seed":
@@ -270,12 +407,14 @@ def lessons(name: str, lived_only: bool = False) -> list[dict]:
         except ValueError:
             worked = "ok" in str(c.get("outcome", "")).lower()
         ts = c.get("valid_from") or c.get("timestamp") or 0
+        habit = c.get("kind") == "habit"           # Neither worked nor failed: a wish
         try:
             when = _t.strftime("%Y-%m-%d", _t.localtime(float(ts))) if ts else ""
         except (TypeError, ValueError, OverflowError):
             when = ""
-        out.append({"id": c.get("id", ""), "text": lesson_text(c), "worked": worked,
-                    "when": when, "task": c.get("task_summary", "") or "",
+        out.append({"id": c.get("id", ""), "text": lesson_text(c), "worked": worked or habit,
+                    "verdict": says[1 if worked else 0] if c.get("origin") == "seed" else "",
+                    "habit": habit, "at": float(ts) if when else 0.0, "when": when, "task": c.get("task_summary", "") or "",
                     "source": c.get("origin_ref", "") or "",
                     "kind": {"seed": "trained", "lived": "learned", "user": "taught by you"}.get(
                         c.get("origin"), c.get("origin") or ""),
@@ -286,7 +425,7 @@ def lessons(name: str, lived_only: bool = False) -> list[dict]:
 def recent_learned(name: str, n: int = 10) -> list[dict]:
     """The newest things a pblock learned while working (active ones)."""
     rows = [r for r in lessons(name, lived_only=True) if r["status"] == "active"]
-    return sorted(rows, key=lambda r: r["when"], reverse=True)[:n]
+    return sorted(rows, key=lambda r: r["at"], reverse=True)[:n]
 
 
 def review_page(name: str) -> Path:
@@ -313,12 +452,17 @@ def review_page(name: str) -> Path:
 
 
 def apply_request(path: str) -> dict:
-    """Do exactly what a review page's request says: retire the ticked
-    lessons (kept as history, never used again) and keep the user's note as
-    a confirmed lesson of that pblock."""
+    """Read a review page's saved request (JSON file) and apply it."""
     import json
-    from .pblock_engine.store import PersonaStore
     req = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    return apply_review(req)
+
+
+def apply_review(req: dict) -> dict:
+    """Apply an already-parsed review request: retire the ticked lessons
+    (kept as history, never used again) and keep the user's note as a
+    confirmed lesson of that pblock."""
+    from .pblock_engine.store import PersonaStore
     name = str(req.get("pblock") or "")
     if name not in all_pblocks():
         raise ValueError(f"no pblock named '{name}'")
@@ -387,7 +531,7 @@ return ROWS.filter(r=>(old||r.status!=="retired")&&(!q||(r.text+" "+r.task+" "+r
 (f==="all"||(f==="learned"&&r.kind==="learned")||(f==="trained"&&r.kind==="trained")||(f==="you"&&r.kind==="taught by you")||(f==="worked"&&r.worked)||(f==="failed"&&!r.worked)));}
 function draw(){const s=shown(),pages=Math.max(1,Math.ceil(s.length/PER));page=Math.min(page,pages-1);
 document.getElementById('count').textContent=s.length+" lessons";document.getElementById('page').textContent="page "+(page+1)+" of "+pages;
-document.getElementById('list').innerHTML=s.slice(page*PER,(page+1)*PER).map(r=>`<label class="row"><input type="checkbox" data-id="${esc(r.id)}" ${picked.has(r.id)?"checked":""}><div class="t"><div>${esc(r.text)}</div><div class="small muted"><span class="${r.worked?"ok":"bad"}">${r.worked?"worked":"didn't work"}</span> · <span class="tag">${esc(r.kind)}</span>${r.when?" · "+esc(r.when):""}${r.task?" · task: "+esc(r.task):""}${r.source?" · source: "+esc(r.source):""}${r.status==="retired"?" · retired":""}</div></div></label>`).join("");
+document.getElementById('list').innerHTML=s.slice(page*PER,(page+1)*PER).map(r=>`<label class="row"><input type="checkbox" data-id="${esc(r.id)}" ${picked.has(r.id)?"checked":""}><div class="t"><div>${esc(r.text)}</div><div class="small muted">${r.habit?"your habit":`<span class="${r.worked?"ok":"bad"}">${esc(r.verdict||(r.worked?"worked":"didn't work"))}</span>`} · <span class="tag">${esc(r.kind)}</span>${r.when?" · "+esc(r.when):""}${r.task?" · task: "+esc(r.task):""}${r.source?" · source: "+esc(r.source):""}${r.status==="retired"?" · retired":""}</div></div></label>`).join("");
 document.querySelectorAll('#list input').forEach(b=>b.onchange=()=>{b.checked?picked.add(b.dataset.id):picked.delete(b.dataset.id);document.getElementById('picked').textContent=picked.size+" ticked";});}
 ['q','f','old'].forEach(i=>document.getElementById(i).oninput=()=>{page=0;draw();});
 document.getElementById('prev').onclick=()=>{page=Math.max(0,page-1);draw();};
@@ -411,9 +555,9 @@ def welcome_once() -> str:
         flag.write_text("1", encoding="utf-8")
     except OSError:
         return ""
-    return ("Persona is on: Aura keeps a private record of how you work, on this "
-            "computer only, and uses it to help you. Turn it off anytime with the "
-            "Persona switch (/persona).")
+    return ("Aura keeps a private record of how you like to work, on this computer "
+            "only, and uses it to help you. See it, change it or drop any of it in "
+            "Persona (/persona).")
 
 
 def enabled() -> bool:
@@ -737,7 +881,7 @@ def learn_habits(session, task: str, chat: str, llm=None, on_event=None,
                 f"noted: {g['habit']}" + ("" if g.get("trusted") else
                                           " (until it shows up again)")
                 + (f" — replaces: {g['replaced'][0]}" if g.get("replaced") else "")
-                + f" · undo: /persona forget {g['id']}")})
+                + f" · undo: /persona forget {g['id']}"), "undo_habit": g["id"]})
         return 1
     except Exception:                                   # noqa: BLE001
         return 0
@@ -769,14 +913,29 @@ def record_choice(question: str, choice: str, on_event=None) -> None:
         g = _rc(str(stores_dir()), question, choice, CURRENT_TASK.get("text") or "")
         if g and on_event is not None:
             on_event("notice", {"calm": True, "text": (
-                f"noted: you {g['habit']} · undo: /persona forget {g['id']}")})
+                f"noted: you {g['habit']} · undo: /persona forget {g['id']}"), "undo_habit": g["id"]})
     except Exception:                                   # noqa: BLE001
         pass
 
 
-def forget_habit(case_id: str) -> bool:
+def forget_habit(case_id: str, name: str = "") -> bool:
+    """Drop one thing a pblock learned or was taught (kept as history, never
+    used again). Without a name: the personal one first, then the others."""
     try:
         from .pblock_engine.habits import forget
-        return forget(str(stores_dir()), case_id)
+        if name in ("", PERSONAL) and forget(str(stores_dir()), case_id):
+            return True
+        for n in [name] if name else all_pblocks():
+            if any(r["id"] == case_id and r["status"] != "retired"
+                   for r in lessons(n, lived_only=True)):
+                return apply_review({"pblock": n, "lessons": [case_id]})["retired"] == 1
+        return False
     except Exception:                                   # noqa: BLE001
         return False
+
+
+def change_habit(case_id: str, words: str) -> bool:
+    """Say a habit better: the person's new words take the old ones' place."""
+    from .pblock_engine.habits import change
+    _point_env()
+    return change(str(stores_dir()), case_id, words)

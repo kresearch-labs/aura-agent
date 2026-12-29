@@ -582,34 +582,13 @@ def _trash_days() -> int:
 def _search_chats(eng, q: str) -> list:
     """Every message of every chat (not just the names), newest chat first;
     words in any order. [(chat, snippet)]."""
-    from .session_store import chat_path, list_all_sessions
-    words = [w.lower() for w in q.split() if w]
+    from .session_store import chat_path, find_chats, list_all_sessions
     out = []
-    for s in list_all_sessions(eng):
-        p = chat_path(s, eng) or eng / "sessions" / s["file"]
-        try:
-            text = p.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        hay = " ".join((_chat_name(s), s.get("title") or "")).lower()
-        body = ""
-        for ln in text.splitlines():
-            try:
-                r = json.loads(ln)
-            except ValueError:
-                continue
-            c = r.get("content")
-            if isinstance(c, list):
-                c = " ".join(str(x.get("text", "")) for x in c if isinstance(x, dict))
-            if isinstance(c, str) and r.get("role") in ("user", "assistant"):
-                body += " " + c
-        low = body.lower()
-        if all(w in low or w in hay for w in words):
-            i = low.find(words[0])
-            snip = " ".join(body[max(0, i - 40):i + 80].split()) if i >= 0 else ""
-            s = dict(s)
-            s["tasks"] = [f"…{snip}…"] + (s.get("tasks") or []) if snip else s.get("tasks")
-            out.append((s, snip))
+    for s, snip in find_chats(list_all_sessions(eng), q,
+                              lambda s: chat_path(s, eng) or eng / "sessions" / s["file"]):
+        if snip:
+            s = {**s, "tasks": [f"…{snip}…"] + (s.get("tasks") or [])}
+        out.append((s, snip))
     return out
 
 
@@ -709,7 +688,7 @@ def _storage(ctx, parts, line):
             ui.info("sweep off — nothing is swept automatically.")
         else:
             try:
-                days = max(1, int(arg))
+                days = min(3650, max(1, int(arg)))
             except ValueError:
                 ui.info("usage: /storage sweep on|off  (or a day count, e.g. 14)")
                 return

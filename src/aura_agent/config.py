@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import dataclass, fields
 from pathlib import Path
 
@@ -114,11 +115,28 @@ def _settings_path() -> Path:
 
 
 def load_saved_settings() -> dict:
+    p = _settings_path()
+    for f in (p, _good_copy(p)):       # A damaged file: the last good save of it
+        try:
+            d = _settings_in(f)
+        except FileNotFoundError:
+            return {}
+        except Exception:
+            continue
+        return d
+    return {}
+
+
+def _good_copy(p: Path) -> Path:
+    return p.with_name(p.name + ".good")
+
+
+def _settings_in(p: Path) -> dict:
     from .save_file import read_text
-    try:
-        return json.loads(read_text(_settings_path()))
-    except Exception:
-        return {}
+    d = json.loads(read_text(p))
+    if not isinstance(d, dict):
+        raise ValueError("not a settings file")
+    return d
 
 
 def save_saved_settings(d: dict) -> Path:
@@ -126,7 +144,19 @@ def save_saved_settings(d: dict) -> Path:
     p = _settings_path()
     # Atomic: a full disk or crash mid-write must never truncate the saved
     # settings. Either the whole new file lands or the old one stays.
-    write_text(p, json.dumps(d, indent=1, ensure_ascii=False))
+    text = json.dumps(d, indent=1, ensure_ascii=False)
+    try:
+        _settings_in(p)
+    except ValueError:                 # Damaged: kept beside it, never lost
+        import shutil
+        shutil.copy2(p, p.with_name(f"{p.name}.damaged-{int(time.time())}"))
+    except OSError:
+        pass
+    write_text(p, text)
+    try:
+        write_text(_good_copy(p), text)
+    except OSError:
+        pass
     return p
 
 

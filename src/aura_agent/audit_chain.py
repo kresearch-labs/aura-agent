@@ -36,6 +36,13 @@ def _fmt_ts(ts) -> str:
         return "??:??"
 
 
+def is_note(status: str) -> bool:
+    """A line about an action (you allowed it, a hook said something) — the
+    action itself has its own line, so this one never counts as another."""
+    return (status.startswith("OK_") and not status.startswith("OK_SLOW")) \
+        or status.startswith("HOOK_NOTE")
+
+
 def chain_summary(rows: list[dict]) -> list[dict]:
     """Per-target rollup: {target, ok, blocked, tools}."""
     rollup: dict[str, dict] = {}
@@ -43,7 +50,9 @@ def chain_summary(rows: list[dict]) -> list[dict]:
         t = r.get("target") or "(none)"
         e = rollup.setdefault(t, {"target": t, "ok": 0, "blocked": 0,
                                   "tools": set()})
-        if str(r.get("status", "")).startswith("OK"):
+        if is_note(str(r.get("status", ""))):
+            pass
+        elif str(r.get("status", "")).startswith("OK"):
             e["ok"] += 1
         elif str(r.get("status", "")).startswith("REFUSED"):
             e["blocked"] = e.get("blocked", 0) + 1
@@ -59,10 +68,11 @@ def chain_view(eng, limit: int = 40) -> str:
     rows = _load(eng)
     if not rows:
         return "no actions recorded yet — the audit chain fills as the agent works"
-    ok_n = sum(1 for r in rows if str(r.get("status", "")).startswith("OK"))
+    acts = [r for r in rows if not is_note(str(r.get("status", "")))]
+    ok_n = sum(1 for r in acts if str(r.get("status", "")).startswith("OK"))
     blocked_n = sum(1 for r in rows
                     if str(r.get("status", "")).startswith("REFUSED"))
-    head = f"audit chain: {len(rows)} actions · {ok_n} ok · {blocked_n} blocked"
+    head = f"audit chain: {len(acts)} actions · {ok_n} ok · {blocked_n} blocked"
     lines = [head]
     for r in rows[-limit:]:
         ts = _fmt_ts(r.get("ts"))
@@ -79,9 +89,9 @@ def chain_view(eng, limit: int = 40) -> str:
             extra = f" — {reason[:48]}" if reason and reason != status else ""
             lines.append(f"  ✘ {ts}  {call:14s} {target} — blocked{extra}")
         else:
-            lines.append(f"  · {ts}  {call:14s} {target} — {status[:40]}")
+            lines.append(f"  · {ts}  {call:14s} {target} — {' '.join(status.split())[:40]}")
     if len(rows) > limit:
-        lines.append(f"  … +{len(rows) - limit} earlier actions")
+        lines.append(f"  … +{len(rows) - limit} earlier lines")
     lines.append("full detail: the notebook's audit.jsonl (fixed schema, "
                  "args hashed — secrets never stored)")
     return "\n".join(lines)

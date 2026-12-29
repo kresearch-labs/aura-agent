@@ -78,7 +78,7 @@ aura init                      # optional: what it may reach on the network
 aura chat                      # or: aura run "fix the failing test"
 ```
 
-Something failed? Run `aura doctor`.
+Something failed? Run `aura doctor`. `aura doctor --report` makes a report you can share: no chats, keys or folder names.
 
 The chat screen keeps your terminal's own scrollback (scroll, search,
 copy as usual), streams formatted answers, shows each tool call with its
@@ -176,7 +176,8 @@ stop it with Esc, and shows approvals as cards with the change previewed.
   words — delete the chat to remove them.
 - **How you like to work** (short answers, your usual tools) is learned by
   your personal Persona, one habit at a time; each new habit is shown
-  with an undo (`/persona forget <id>`).
+  with an undo (`/persona forget <id>`), and you can say one better
+  (`/persona change <id> <new words>`).
 - **When the view is full, or you type `/compact`**, the oldest part of the
   chat leaves the model's view: the newest 20% of the window stays, plus
   what the current task needs. Nothing is summarized — it stays in the chat

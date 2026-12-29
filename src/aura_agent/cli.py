@@ -1669,6 +1669,12 @@ def cmd_doctor(args) -> int:
     # original live endpoint ping
     from .accessibility import strip_glyphs
     from .doctor_checks import run_checks, render
+    if getattr(args, "report", False):
+        from .problem_report import build, save
+        text = build(engagement_dir(args.dir))
+        print(text)
+        print(f"saved: {save(text)}\nRead it, then add it to your report on GitHub.")
+        return 0
     fix = bool(getattr(args, "fix", False))
     checks, fixed = run_checks(fix=fix)
     print("health checks:")
@@ -2893,6 +2899,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="health check (endpoint, profiles, cache)")
     dr.add_argument("--fix", action="store_true",
                     help="repair what is safely fixable (URL /v1, cache)")
+    dr.add_argument("--report", action="store_true",
+                    help="save a problem report you can share (no chats, keys or folder names)")
     dr.set_defaults(fn=cmd_doctor)
     sub.add_parser("profiles").set_defaults(fn=cmd_profiles)
     ini = sub.add_parser("init",

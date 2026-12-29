@@ -391,7 +391,8 @@ def empty_trash(engagement_root: Path, older_than_days: float | None = None) -> 
     """Remove trashed chats for good (older_than_days: only those deleted
     longer ago). Returns how many."""
     n = 0
-    cut = time.time() - older_than_days * 86400 if older_than_days is not None else None
+    # A day at least: a number like -5 in the settings must not empty everything
+    cut = time.time() - max(1, older_than_days) * 86400 if older_than_days is not None else None
     for s in trashed(engagement_root):
         if cut is None or s["deleted_ts"] < cut:
             try:
@@ -449,12 +450,52 @@ def resume_by_name(engagement_root: Path, name: str) -> Path | None:
     return None
 
 
-def search_sessions(engagement_root: Path, query: str) -> list[dict]:
-    """Filter list_sessions() by title (filename stem) OR first-user-line
-    preview match. Most recent first. Plain substring, case-insensitive."""
-    q = query.lower()
-    return [s for s in list_sessions(engagement_root)
-            if q in s["file"].lower() or q in s["preview"].lower()]
+def _said(path: Path, words: list[str]) -> str | None:
+    """Everything said in a chat, its closed parts too — or None when a plain
+    word isn't even in the files, so most chats are never read as JSON."""
+    from .chat_parts import parts_dir
+    raw = ""
+    for f in [*sorted(parts_dir(path).glob("part-*.jsonl")), path]:
+        try:
+            raw += f.read_text(encoding="utf-8", errors="replace") + "\n"
+        except OSError:
+            continue
+    low = raw.lower()
+    if any(w.isascii() and w.isalnum() and w not in low for w in words):
+        return None
+    said = []
+    for line in raw.splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict) or r.get("role") not in ("user", "assistant"):
+            continue
+        c = r.get("content")
+        if isinstance(c, list):
+            c = " ".join(str(x.get("text", "")) for x in c if isinstance(x, dict))
+        if isinstance(c, str):
+            said.append(c)
+    return " ".join(said)
+
+
+def find_chats(rows: list[dict], query: str, path_of) -> list[tuple[dict, str]]:
+    """The rows whose name or messages have every word, in any order:
+    [(row, the words around the first one)]. path_of: a row's chat file."""
+    from .session_titles import session_title
+    words = query.lower().split()
+    out = []
+    for s in rows:
+        name = " ".join((s.get("title") or "", s.get("preview") or "", *(s.get("tasks") or [])))
+        auto = session_title(s["file"])
+        name = (name if auto in ("chat", "(untitled)") else f"{name} {auto}").lower()
+        body = _said(path_of(s), [w for w in words if w not in name]) or ""
+        low = body.lower()
+        if not all(w in low or w in name for w in words):
+            continue
+        i = low.find(words[0]) if words else -1
+        out.append((s, " ".join(body[max(0, i - 40):i + 80].split()) if i >= 0 else ""))
+    return out
 
 
 def delete_session(engagement_root: Path, name: str) -> bool:

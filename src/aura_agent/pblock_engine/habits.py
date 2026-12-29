@@ -274,6 +274,27 @@ def forget(root, case_id: str) -> bool:
         return False
 
 
+def change(root, case_id: str, words: str) -> bool:
+    """The person corrects a habit's words. The same habit, better said."""
+    words = re.sub(r"\s+", " ", str(words or "")).strip().rstrip(".")
+    if len(words) < 8:
+        raise ValueError("say it in a few more words")
+    store = _store(root)
+    for c in store.cases:
+        if c["id"] == case_id and c.get("kind") == "habit" and c.get("status") != "retired":
+            emb = _embed(root, words)
+            c["framing"] = c["quote"] = words
+            if emb is not None:
+                emb = [float(x) for x in emb]
+                c["embedding"], c["framing_embedding"] = emb, list(emb)
+            c["status"], c["confirmed"] = "active", True
+            c["confidence"] = max(float(c.get("confidence") or 0), 0.9)
+            store.mark(c, "words changed by the user")
+            store.save()
+            return True
+    return False
+
+
 _LAST: dict = {}               # Chat -> the habit ids in its last briefing
 
 

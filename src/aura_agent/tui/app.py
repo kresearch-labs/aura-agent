@@ -1150,6 +1150,8 @@ class ChatApp:
         except KeyboardInterrupt:
             err = "stopped"
         except Exception as e:     # noqa: BLE001
+            from ..problem_report import note_error
+            note_error(e, "a task")
             err = str(e) or type(e).__name__
         self.events.put(("turn_done", rec, err))
 

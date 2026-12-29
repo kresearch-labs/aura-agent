@@ -14,6 +14,8 @@ one's files, or start training new ones.
   /persona delete <name> delete its files (asks first)
   /persona add <path> bring a pblock in (store file, folder or .zip)
   /persona train Aura plans new pblocks with you
+  /persona forget <id> drop one thing it learned
+  /persona change <id> <new words> say one of your habits better
 """
 from __future__ import annotations
 
@@ -66,7 +68,8 @@ def _chat(ctx) -> str:
 def _set_persona(on: bool) -> None:
     from . import options
     options.set_("pblocks.on", on, who="user")
-    ui.success("Persona is " + ("on" if on else "off — plain Aura, nothing used or learned"))
+    ui.success("Persona is " + ("on" if on else "off — your pblocks aren't used and don't learn; "
+                                "your personal one stays on"))
 
 
 def _confirm(ctx, title: str) -> bool:
@@ -116,7 +119,7 @@ def _picker(ctx) -> Result:
         state = P.chosen(chat)
         on = P.enabled()
         opts = [(("● " if on else "○ ") + "Persona", "toggle",
-                 "on: your pblocks judge and learn · off: plain Aura (your personal one stays on)", False),
+                 "on: your pblocks judge and learn · off: only your personal one", False),
                 ("+ add a pblock", "add", "a store file, a folder or a .zip", False),
                 ("+ train new pblocks", "train", "Aura plans them with you", False)]
         for name in P.all_pblocks():
@@ -130,7 +133,7 @@ def _picker(ctx) -> Result:
         elif pick == "add":
             path = ctx.ask("path to the pblock (store file, folder or .zip):").strip()
             if path:
-                _add(path)
+                _add(ctx, path)
         elif pick == "train":
             topic = ctx.ask("what do you want to work on? (Enter: Aura asks you)").strip()
             return Result(task=_train_task(topic, getattr(ctx.m, "mode", "act") == "plan"),
@@ -150,9 +153,11 @@ def _learned(name: str) -> None:
         return
     ui.info(f"{name} — the newest things it learned:")
     for r in rows:
-        ui.info(f"  {'✔' if r['worked'] else '✘'} {r['text']}"
-                + (f"  ({r['when']})" if r["when"] else ""))
-    ui.info(f"to change any of them: /persona review {name}")
+        ui.info(f"  {'•' if r['habit'] else '✔' if r['worked'] else '✘'} {r['text']}"
+                + (f"  ({r['when']} · {r['id']})" if r["when"] else f"  ({r['id']})"))
+    ui.info("to drop one: /persona forget <id>"
+            + (" · to say one better: /persona change <id> <new words>" if name == P.PERSONAL else "")
+            + f" · all of them: /persona review {name}")
 
 
 def _review(name: str) -> None:
@@ -169,16 +174,33 @@ def _review(name: str) -> None:
                "then /persona apply <the file>")
 
 
-def _add(path: str) -> None:
+def _add(ctx, path: str) -> None:
     try:
-        names = P.add(path)
+        try:
+            names = P.add(path)
+        except P.AlreadyHere as e:
+            if not _confirm(ctx, f"{e}. Replace? What it learned here stays"):
+                ui.info("nothing changed")
+                return
+            names = P.add(path, replace=True)
     except (OSError, ValueError) as e:
         ui.warn(f"couldn't add it: {e}")
         return
     if names:
         ui.success("added: " + ", ".join(names) + " — turn them on with /persona")
     else:
-        ui.warn("no pblock found there (a pblock is a <name>_store.jsonl file)")
+        ui.warn("no pblock found there")
+
+
+def _have(name: str) -> bool:
+    """The collection has this pblock; if not, say so with the nearest name."""
+    if name in P.all_pblocks():
+        return True
+    import difflib
+    near = difflib.get_close_matches(name, P.all_pblocks(), 1)
+    ui.warn(f"no pblock named '{name}'" + (f" — did you mean {near[0]}?" if near else
+                                           " — /persona shows them"))
+    return False
 
 
 @command("/persona")
@@ -190,6 +212,8 @@ def _persona(ctx, parts, line):
     chat = _chat(ctx)
     if sub in ("on", "off") and not rest:
         _set_persona(sub == "on")
+    elif sub in ("use", "stop", "discard", "delete") and rest and not _have(rest):
+        pass
     elif sub == "use" and rest:
         P.switch(chat, rest, True)
         ui.success(f"{rest} is on for this chat")
@@ -210,7 +234,7 @@ def _persona(ctx, parts, line):
             P.discard(chat, rest)
             ui.success(f"deleted {rest}: {', '.join(gone) or 'nothing found'}")
     elif sub == "add" and rest:
-        _add(rest)
+        _add(ctx, rest)
     elif sub == "train":
         return Result(task=_train_task(rest, getattr(ctx.m, "mode", "act") == "plan"),
                       shown="/persona train" + (f" — {rest}" if rest.strip() else ""))
@@ -218,7 +242,16 @@ def _persona(ctx, parts, line):
         ok = P.forget_habit(rest.strip())
         (ui.success if ok else ui.info)(
             f"forgotten: {rest.strip()} (kept as history, never used again)" if ok
-            else f"no habit {rest.strip()} — /persona learned personal lists them")
+            else f"nothing learned has the id {rest.strip()} — /persona learned lists them")
+    elif sub == "change" and len(parts) > 3:
+        try:
+            ok = P.change_habit(parts[2], " ".join(parts[3:]))
+        except ValueError as e:
+            ui.warn(str(e))
+        else:
+            (ui.success if ok else ui.info)(
+                f"changed: {' '.join(parts[3:])}" if ok
+                else f"no habit has the id {parts[2]} — /persona learned lists them")
     elif sub == "learned":
         _learned(rest or P.PERSONAL)
     elif sub == "review":
@@ -232,5 +265,5 @@ def _persona(ctx, parts, line):
             ui.success(f"{r['pblock']}: {r['retired']} lesson(s) retired"
                        + (", your note kept as a lesson" if r["taught"] else ""))
     else:
-        ui.info("usage: /persona · on|off · use|stop|discard|delete <name> · add <path> · train [what you want to work on] · learned|review [name] · apply <file>")
+        ui.info("usage: /persona · on|off · use|stop|discard|delete <name> · add <path> · train [what you want to work on] · learned|review [name] · forget <id> · change <id> <new words> · apply <file>")
     return Result()

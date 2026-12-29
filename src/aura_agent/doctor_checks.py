@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import json
 
-from .profile_store import _profiles_file, list_profiles, active_name
+from .profile_store import (_load_file, _profiles_file, active_name, good_copy, list_profiles,
+                            read_profiles, repair)
 
 
 def _check(name: str, ok: bool, detail: str,
@@ -38,32 +39,29 @@ def run_checks(fix: bool = False) -> tuple[list[dict], list[str]]:
     raw: dict = {}
     if pf.exists():
         try:
-            raw = json.loads(pf.read_text(encoding="utf-8"))
+            raw = read_profiles(pf)
             checks.append(_check("profiles file", True, str(pf)))
-        except json.JSONDecodeError as e:
-            # idiot-proofing: a corrupt file must be REPAIRABLE, not a dead end.
-            # fix = back up the corrupt file, write a valid empty profiles.json;
-            # the user then re-runs `aura setup quick` to add profiles.
+        except ValueError:
+            try:
+                read_profiles(good_copy(pf))
+                good = True
+            except (OSError, ValueError):
+                good = False
             if fix:
-                bak = pf.with_suffix(".json.corrupt-bak")
-                try:
-                    bak.write_text(pf.read_text(encoding="utf-8"),
-                                   encoding="utf-8")
-                except OSError:
-                    pass
-                pf.write_text("{}\n", encoding="utf-8")
-                fixed.append("profiles: backed up corrupt file to "
-                             f"{bak.name}, wrote fresh one")
-                checks.append(_check("profiles file", True,
-                                     f"repaired (backup: {bak.name})"))
-                raw = {}
+                kept = repair()
+                said = ("brought back your connections from the last good copy" if good else
+                        "started an empty list: add your model connection again")
+                fixed.append(f"connections: {said} (the damaged file is kept as {kept})")
+                checks.append(_check("profiles file", True, f"repaired — {said}"))
             else:
                 checks.append(_check(
                     "profiles file", False,
-                    f"corrupt JSON: {e} — fix with: aura doctor --fix "
-                    f"(backs it up and starts fresh)",
+                    "damaged — Aura uses the last good copy for now, and the fix brings it back"
+                    if good else
+                    "damaged, and there is no good copy — the fix keeps the file and starts an "
+                    "empty list, so your model connection has to be added again",
                     fixable=True))
-            raw = {}
+            raw = _load_file()
     else:
         checks.append(_check("profiles file", False,
                              "not found — run: aura setup quick"))
@@ -102,6 +100,26 @@ def run_checks(fix: bool = False) -> tuple[list[dict], list[str]]:
                 checks.append(_check(f"endpoint {name}", False,
                                      f"{url} missing /v1 (404 risk)",
                                      fixable=True))
+
+    # --- settings file --------------------------------------------------------
+    from . import config
+    sp = config._settings_path()
+    try:
+        config._settings_in(sp)
+        checks.append(_check("settings file", True, str(sp)))
+    except OSError:                        # None yet: the defaults are used
+        pass
+    except ValueError:
+        good = config._good_copy(sp).exists()
+        said = ("brought back from the last good copy" if good else "started again from the defaults")
+        if fix:
+            config.save_saved_settings(config.load_saved_settings())
+            fixed.append(f"settings: {said} (the damaged file is kept beside it)")
+            checks.append(_check("settings file", True, f"repaired — {said}"))
+        else:
+            checks.append(_check("settings file", False, "damaged — Aura uses "
+                                 + ("the last good copy" if good else "the defaults") + " for now",
+                                 fixable=True))
 
     # --- session dir writable -------------------------------------------------
     try:

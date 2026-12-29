@@ -3397,7 +3397,9 @@ class AgentLoop:
                 and step > 1 and "drift_check" in self._features:
             from ..intent import audit_calls
             drift = audit_calls(self.intent_calls, self.intent_contract,
-                                getattr(self, "work_dir", None) or self.root)
+                                getattr(self, "work_dir", None) or self.root,
+                                allowed=lambda site: self.m.scope.contains(site)
+                                or site in getattr(self.m, "scope_ok", set()))
             # Each finding once per run.
             seen = getattr(self, "_drift_seen", set())
             new = [d for d in drift if d not in seen]

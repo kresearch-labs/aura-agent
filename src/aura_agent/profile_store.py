@@ -37,17 +37,40 @@ def _load_file() -> dict:
     """The file as stored — keys appear as "@keystore". A key still in
     plain text (older Aura) is moved into the key store on the way."""
     pf = _profiles_file()
-    if pf.exists():
+    for f in (pf, good_copy(pf)):          # A damaged file: the last good save of it
         try:
-            data = json.loads(pf.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+            data = read_profiles(f)
+        except FileNotFoundError:
             return {}
+        except ValueError:
+            continue
         from .keystore import seal
         if seal(data, _KS_PREFIX, SECRET_FIELDS):
             _write(pf, data)
             _scrub_backups(pf)
         return data
     return {}
+
+
+def good_copy(pf: Path) -> Path:
+    return pf.with_name(pf.name + ".good")
+
+
+def read_profiles(f: Path) -> dict:
+    """One file as it is; ValueError when it is damaged."""
+    data = json.loads(f.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("not a connections file")
+    return data
+
+
+def repair() -> str:
+    """A damaged connections file: the last good copy comes back, or an empty
+    one when there is none. The damaged file stays beside it → its name."""
+    pf = _profiles_file()
+    _write(pf, _load_file())
+    kept = sorted(pf.parent.glob(pf.name + ".damaged-*"))
+    return kept[-1].name if kept else ""
 
 
 def load_unsealed() -> dict:
@@ -60,15 +83,21 @@ def _write(pf: Path, data: dict) -> None:
     pf.parent.mkdir(parents=True, exist_ok=True)
     try:
         if pf.exists():
-            json.loads(pf.read_text(encoding="utf-8"))
+            read_profiles(pf)
     except ValueError:
         # Unreadable, but the person's settings are still in it: keep a copy
         import time
         shutil.copy2(pf, pf.with_name(f"{pf.name}.damaged-{int(time.time())}"))
     except OSError:
         pass
-    pf.write_text(json.dumps(data, ensure_ascii=False, indent=1),
-                  encoding="utf-8")
+    from .save_file import write_text
+    text = json.dumps(data, ensure_ascii=False, indent=1)
+    write_text(pf, text)
+    if pf == _profiles_file():
+        try:
+            write_text(good_copy(pf), text)
+        except OSError:
+            pass
 
 
 def _scrub_backups(pf: Path) -> None:

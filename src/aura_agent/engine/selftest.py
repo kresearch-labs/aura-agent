@@ -970,7 +970,7 @@ class SelfTest:
                 assert s.tool_output == t["tool_output"], (name, s.tool_output)
                 assert abs(s.prune_pct - t["prune_pct"]) < 1e-9
                 assert abs(s.compact_pct - t["compact_pct"]) < 1e-9
-            root = self.project_root
+            root = Path(tempfile.mkdtemp())      # Never the person's folder
             big = b"P" * 120_000
             w_full = _wr(root, "t", big, inline_limit=1_000_000)
             assert w_full["truncated"] is False          # Full: 120K inline

@@ -67,6 +67,7 @@ def apply_weights(store, tallies: dict) -> list:
     card's starting confidence, so weighting never evicts young truth.
     GUARD C: every DECAY_PER attributed ok removes one failure mark.
     Returns modified case ids."""
+    store.refresh()
     changed = []
     for fid, t in tallies.items():
         c = find_case(store, fid)
@@ -99,6 +100,7 @@ def apply_scars(store, tallies: dict, failed_situation_emb: dict) -> list:
     to the card — only then does the failure-trap framing replace the
     old advice via the store's own supersede() (bi-temporal).
     Returns action dicts."""
+    store.refresh()
     actions = []
     dirty = False
     for fid, t in tallies.items():
