@@ -122,7 +122,7 @@ def _sandbox_cmd(ctx, parts, line):
         from .sandbox import will_box
         if val and not will_box():
             ui.success("sandbox auto-allow on — but this computer has no sandbox strong "
-                       "enough to trust, so commands still ask first")
+                       "enough to trust, so Aura asks as it did before")
         else:
             ui.success("sandbox auto-allow "
                        + ("on — boxed commands run without asking"

@@ -2089,8 +2089,9 @@ def cmd_acp(args) -> int:
 
 def cmd_selftest(args) -> int:
     from .engine.selftest import run_selftest
-    print(run_selftest())
-    return 0
+    result = run_selftest()
+    print(result)
+    return 0 if result.endswith("RELEASE OK") else 1
 
 
 def cmd_report(args) -> int:

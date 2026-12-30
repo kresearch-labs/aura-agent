@@ -165,7 +165,20 @@ class SelfTest:
                         r.content = st
                     return r
             return LLM()
-        doc = run_suite(some[:2], llm_factory=solver, max_steps=10)
+        # with the default settings: a user who chose to be asked before every
+        # change, or to start in plan mode, must not see this check fail
+        import os as _os
+        import shutil as _sh
+        prev = _os.environ.get("AURA_HOME")
+        _os.environ["AURA_HOME"] = tempfile.mkdtemp(prefix="aura-selftest-eval-")
+        try:
+            doc = run_suite(some[:2], llm_factory=solver, max_steps=10)
+        finally:
+            _sh.rmtree(_os.environ["AURA_HOME"], ignore_errors=True)
+            if prev is None:
+                _os.environ.pop("AURA_HOME", None)
+            else:
+                _os.environ["AURA_HOME"] = prev
         assert doc["passed"] == 2, [t["why"] for t in doc["tasks"]]
         # every score records the model-specific setup it was measured with
         assert doc.get("prompt") and doc.get("cache_mode"), doc
@@ -1114,6 +1127,7 @@ class SelfTest:
             finally:
                 if outside.exists():
                     outside.unlink()
+            self._keys_hidden(note, sandbox, run_sandboxed)
             # network off by default: an outbound connection must fail.
             # Landlock limits TCP only (from v4), so it is probed with a TCP
             # connect; a kernel without it says "NOT limited" in the note
@@ -1139,6 +1153,34 @@ class SelfTest:
             return f"fs+net containment verified via {engine} in sandbox root"
         finally:
             _sh.rmtree(sandbox, ignore_errors=True)
+
+    @staticmethod
+    def _keys_hidden(note: str, sandbox, run_sandboxed) -> None:
+        """A key in Aura's folder can't be read from inside the sandbox, and
+        Aura's program there can (its Python runs the code)."""
+        if "bwrap" not in note and "seatbelt" not in note:
+            return                       # Landlock can't hide; Docker shows only the project
+        import os as _os
+        import shutil as _sh
+        from shlex import quote as _quote
+        home = Path(tempfile.mkdtemp(prefix="aura-selftest-keys-"))
+        prev = _os.environ.get("AURA_HOME")
+        _os.environ["AURA_HOME"] = str(home)
+        try:
+            (home / "tools").mkdir()
+            (home / "tools" / "program").write_text("PROGRAM", encoding="utf-8")
+            (home / "key").write_text("SECRET", encoding="utf-8")
+            proc, _ = run_sandboxed(
+                f"cat {_quote(str(home / 'key'))}; cat {_quote(str(home / 'tools' / 'program'))}",
+                sandbox, cwd=str(sandbox), timeout=15)
+            assert "SECRET" not in (proc.stdout or ""), "sandbox leak: a key could be read"
+            assert "PROGRAM" in (proc.stdout or ""), "the sandbox hides Aura's own program"
+        finally:
+            if prev is None:
+                _os.environ.pop("AURA_HOME", None)
+            else:
+                _os.environ["AURA_HOME"] = prev
+            _sh.rmtree(home, ignore_errors=True)
 
     @staticmethod
     def _windows_box_probe(sandbox, run_sandboxed) -> str:
@@ -1307,6 +1349,10 @@ def run_selftest(project_root: str | None = None) -> str:
     # keychain (the checks that write keys also use a sandbox Aura home)
     prev = _os.environ.get("AURA_KEYSTORE")
     _os.environ["AURA_KEYSTORE"] = "file"
+    # the temp folder by its real name (/private/var on a Mac, no RUNNER~1 on
+    # Windows), as Aura always names a project folder
+    prev_tmp = tempfile.tempdir
+    tempfile.tempdir = str(Path(tempfile.gettempdir()).resolve())
     # the checks run tasks through the agent, and every task writes the pblock
     # diary and may learn — into a throwaway folder, never the user's real
     # pblocks (they had "bugfix-add" / "selftest" runs in their diary)
@@ -1318,6 +1364,7 @@ def run_selftest(project_root: str | None = None) -> str:
         st.run_all()
         return st.summary()
     finally:
+        tempfile.tempdir = prev_tmp
         for k, v in (("AURA_KEYSTORE", prev), ("AURA_PBSTORES", prev_pb)):
             if v is None:
                 _os.environ.pop(k, None)

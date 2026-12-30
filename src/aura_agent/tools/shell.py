@@ -35,6 +35,12 @@ _BOX_FAIL = re.compile(
     r"winerror 5\b|errno 13|eacces|eperm|cannot open shared object|"
     r"could not resolve host|temporary failure in name resolution|getaddrinfo|"
     r"network is unreachable|failed to establish a new connection|no route to host", re.I)
+# The same on a Mac, where the sandbox also refuses to open apps and to give
+# out what the keychain holds (git's sign-in, for one)
+_MAC_BOX_FAIL = re.compile(
+    r"failed .{0,200}with error -54\b|privilege violation occurred|\bSecKeychain|errSec[A-Z]|"
+    r"(from|in|the) keychain\b.{0,80}(error|fail|denied|not be found|\(-\d+)|"
+    r"could not read (username|password) for", re.I)
 _NET_FAIL = re.compile(
     r"could not resolve host|temporary failure in name resolution|name or service not known|"
     r"getaddrinfo|network is unreachable|failed to establish a new connection|urlopen error|"
@@ -224,7 +230,9 @@ def register(mediator: Mediator, dispatch: dict,
                                     is not False))
                 _boxed = str(sandbox_note or "").startswith("sandbox:") and \
                     "UNSANDBOXED" not in str(sandbox_note) and "none on" not in str(sandbox_note)
-                if _boxed and _BOX_FAIL.search((proc.stdout or "") + (proc.stderr or "")):
+                _said = (proc.stdout or "") + (proc.stderr or "")
+                if _boxed and (_BOX_FAIL.search(_said) or (
+                        "seatbelt" in str(sandbox_note) and _MAC_BOX_FAIL.search(_said))):
                     _cause = box_failure_cause(proc.stdout or "", proc.stderr or "",
                                                sandbox_note or "")
                     if proc.returncode != 0:

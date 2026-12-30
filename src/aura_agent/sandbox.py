@@ -268,17 +268,18 @@ def will_box() -> bool:
     unless the walls are real (AURA_SANDBOX=0 → no). Walks the same engines
     as run_sandboxed. Landlock does not count: it stops writes, but a command
     can still read every file (keys too), and on older kernels use the
-    network — so those commands ask first. run_sandboxed takes Landlock
-    before Docker, so Docker counts only where Landlock is missing.
+    network — so those commands ask first. A Mac's sandbox does not count
+    either: it starts from "everything is allowed" and closes the ways out we
+    know. run_sandboxed takes those two before Docker, so Docker counts only
+    where both are missing.
     """
     if os.environ.get("AURA_SANDBOX") == _SANDBOX_DISABLED:
         return False
     if bwrap_works():
         return True
     from . import sandbox_os as SO
-    if SO.seatbelt_available():
-        return True
-    return not SO.landlock_abi() and docker_available()
+    return (not SO.seatbelt_available() and not SO.landlock_abi()
+            and docker_available())
 
 
 def wrap_argv(cmd: str, engagement_root: Path,

@@ -275,7 +275,7 @@ Wikimedia asks of API clients.
   (commands run inside an OS sandbox that can only touch your project and
   says what it can reach) and **auto-allow** (boxed commands run without
   asking — the box IS the permission; where the computer has no box strong
-  enough to trust, such as Linux with only Landlock, commands still ask).
+  enough to trust, a Mac or Linux with only Landlock, Aura asks as before).
   Installs work inside the box: a
   shared build cache keeps tools' drawers writable and package registries
   stay reachable, so `pip install` and friends succeed on the first try.

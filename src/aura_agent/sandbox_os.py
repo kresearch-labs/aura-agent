@@ -36,8 +36,9 @@ def _sb_quote(p: str) -> str:
 
 
 def seatbelt_profile(root: Path, network: bool) -> str:
-    """Read everywhere; write only the project, temp and /dev; network off
-    unless allowed (local sockets stay open — tools talk to local servers)."""
+    """Read everything but what holds keys; write only the project, temp and
+    /dev; no way out through other programs; network off unless allowed (local
+    sockets stay open — tools talk to local servers)."""
     real = os.path.realpath(str(root))
     tmp = os.path.realpath(os.environ.get("TMPDIR") or "/tmp")
     rules = [
@@ -50,7 +51,53 @@ def seatbelt_profile(root: Path, network: bool) -> str:
     if not network:
         rules += ["(deny network-outbound)",
                   "(allow network-outbound (remote unix-socket) (remote ip \"localhost:*\"))"]
-    return "\n".join(rules)
+    return "\n".join(rules + _seatbelt_hidden(Path(real)) + _seatbelt_ways_out())
+
+
+# Where Docker and its Mac relatives listen (home folder, then the system's)
+_DOCKER_HOME = (".docker", ".colima", ".orbstack", ".rd")
+_DOCKER_SYSTEM = ("/var/run/docker.sock", "/var/run/docker.sock.raw", "/var/run/docker",
+                  "/Users/Shared/.docker")
+
+
+def _seatbelt_ways_out() -> list[str]:
+    """What would do a command's work outside the sandbox, or hand it a key:
+    opening or steering another app, the keychain (Aura's keys are there), and
+    Docker, which can show a container any folder. Other local sockets stay
+    open (databases, the ssh agent, which signs and never gives the key)."""
+    home = Path.home()
+    docker = [str(home / d) for d in _DOCKER_HOME] + list(_DOCKER_SYSTEM)
+    docker = dict.fromkeys(x for p in docker for x in (p, os.path.realpath(p)))
+    return ["(deny appleevent-send)",
+            "(deny lsopen)",
+            '(deny mach-lookup (global-name "com.apple.SecurityServer") '
+            '(global-name "com.apple.securityd.xpc"))',
+            "(deny file-read* file-write* (subpath %s))" % _sb_quote(str(home / "Library" / "Keychains")),
+            "(deny network-outbound %s)" % " ".join(
+                f"(remote unix-socket (subpath {_sb_quote(p)}))" for p in docker)]
+
+
+def _seatbelt_hidden(root: Path) -> list[str]:
+    """The same folders and files bubblewrap hides: keys, and Aura's own folder
+    except its program, which code in the sandbox runs with. Last in the
+    profile, because the last rule that matches wins. Every path is named as
+    written and as it really is (/var is /private/var on a Mac)."""
+    from .paths import aura_home
+    from .sandbox import hidden_paths
+
+    def named(kind: str, paths) -> str:
+        both = dict.fromkeys(x for p in paths for x in (str(p), os.path.realpath(str(p))))
+        return " ".join(f"({kind} {_sb_quote(p)})" for p in both)
+
+    hidden, own = hidden_paths(), aura_home()
+    rules = [f"(deny file-read* file-write* {named('subpath', hidden)})",
+             # A folder above a key can't be renamed to reach it by another name
+             f"(deny file-write-unlink {named('literal', {a for p in hidden for a in p.parents})})",
+             f"(allow file-read-metadata {named('literal', [own])})",
+             f"(allow file-read* {named('subpath', [own / 'tools', own / 'python'])})"]
+    if any(Path(os.path.realpath(str(p))) in (root, *root.parents) for p in hidden):
+        rules.append(f"(allow file-read* file-write* {named('subpath', [root])})")   # The project inside one
+    return rules
 
 
 def seatbelt_argv(cmd: str, root: Path, network: bool) -> list[str]:
