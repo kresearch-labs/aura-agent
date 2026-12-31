@@ -1,4 +1,4 @@
-# only what the image needs: pyproject.toml, README.md, LICENSE, src/
+# only what the image needs: pyproject.toml, README.md, LICENSE, src/, web/dist/
 .git
 **/__pycache__
 **/*.pyc
@@ -10,3 +10,7 @@ docs
 *.zip
 *.log
 engagement
+# copies of web/dist made by the page build; the package takes web/dist itself
+src/aura_agent/webui/dist
+src/aura_agent/webui/team
+web/node_modules

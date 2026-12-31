@@ -440,6 +440,8 @@ _CHECKS = {
     "ctx cache": ("Saved model sizes", ""),
     "command sandbox": ("Safe box for commands", "safety"),
     "required parts": ("Parts Aura needs", ""),
+    "persona on Windows": ("A Windows part Persona needs", ""),
+    "persona matching": ("How Persona finds lessons", ""),
 }
 
 
@@ -2012,7 +2014,9 @@ def _maintenance_action(h, app, body) -> None:
             _json(h, 422, {"ok": False, "error": "Confirm the doctor fixes first."})
             return
         checks, fixed = run_checks(fix=True)
-        _json(h, 200, {"ok": True, "checks": checks, "fixed": fixed})
+        still = next((c for c in checks if selected and c.get("name") == selected and not c.get("ok")), None)
+        _json(h, 200, {"ok": still is None, "checks": checks, "fixed": fixed,
+                       **({"error": still.get("detail") or "It couldn't be fixed."} if still else {})})
         return
     if operation == "storage_sweep":
         from .. import options as O

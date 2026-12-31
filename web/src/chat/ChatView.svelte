@@ -904,9 +904,9 @@ function streamJoin(): () => void {
       case "stopping": setStopping(true); break;
       case "steer": applySteerEvent(d); break;
       case "queue": applyQueueEvent(d); break;
-      case "notice": {                // Only a habit it just learned; the rest is in the right panel
-        const { text: t, undo_habit: habit } = d as { text?: string; undo_habit?: string };
-        if (typeof t !== "string" || !habit) break;
+      case "notice": {                // A habit it just learned, or how a thing you said yes to went; the rest is in the right panel
+        const { text: t, undo_habit: habit, asked } = d as { text?: string; undo_habit?: string; asked?: boolean };
+        if (typeof t !== "string" || !(habit || asked)) break;
         const id = `n${Date.now()}${Math.random()}`;
         notices = [...notices, { id, habit, text: t.split(" · undo: ")[0].replace(/^noted/, "Noted") }];
         setTimeout(() => { notices = notices.filter((n) => n.id !== id); }, 20_000);

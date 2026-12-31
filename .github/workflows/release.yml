@@ -148,6 +148,7 @@ jobs:
           export AURA_RELEASE_URL=http://127.0.0.1:8765/good
           curl -fsSL "$AURA_RELEASE_URL/install.sh" | sh -s -- --yes --no-setup
           aura --version
+          aura selftest                  # The installed copy, with the packages a user gets
       - name: tampered package refused (macOS / Linux)
         if: runner.os != 'Windows'
         shell: bash
@@ -169,6 +170,8 @@ jobs:
           & ([scriptblock]::Create($s)) -Yes -NoSetup
           & "$env:UV_TOOL_BIN_DIR\aura.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "aura doesn't run" }
+          & "$env:UV_TOOL_BIN_DIR\aura.exe" selftest      # The installed copy, with the packages a user gets
+          if ($LASTEXITCODE -ne 0) { throw "the self-test failed" }
       - name: tampered package refused (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

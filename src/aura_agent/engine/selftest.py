@@ -67,6 +67,7 @@ class SelfTest:
         self._check("office files")(self._office)
         self._check("everyday skills")(self._everyday)
         self._check("persona lessons")(self._persona_lessons)
+        self._check("persona matching")(self._persona_matching)
         self._check("operator approvals")(self._approvals)
         self._check("hooks fire")(self._hooks)
         self._check("eval suite")(self._evals)
@@ -320,6 +321,34 @@ class SelfTest:
         assert vl.join(diary, {"run": None}) == [], "an unchecked run proves nothing"
         assert len(vl.join(diary, {"run": True})) == 1
         return "labels, rebuild from the log, overridden and unchecked cases ok"
+
+    def _persona_matching(self) -> str:
+        """A saved lesson is found by its meaning, in other words than it was
+        written in — with the installed packages, not a fallback."""
+        from ..pblocks import matching_fault, missing_packages
+        from ..windows_part import needs_line
+        if missing_packages():
+            return "skipped — the persona packages are not installed"
+        assert not needs_line(), needs_line()
+        assert not matching_fault(), "lessons are matched by their words only: " + matching_fault()
+        from ..pblock_engine.orchestrator import Orchestrator
+        root = tempfile.mkdtemp(prefix="aura-selftest-matching-")
+        orch = Orchestrator(root)
+        st = orch.add_persona("t").store
+        pairs = (("Always write invoices for this client in euros, because their bank refuses other money",
+                  "make a bill for the customer"),
+                 ("The login test fails at night because it compares local time with server time",
+                  "why does signing in break in the evening"),
+                 ("Never push a change to the main branch without a review, because it goes live at once",
+                  "merge my work and ship it"))
+        for i, (lesson, _q) in enumerate(pairs):
+            st.propose_case(f"task {i}", lesson, "ok", origin_ref=str(i), embedding=orch.embedder.embed(lesson))
+            st.promote(st.cases[-1]["id"])
+        st = Orchestrator(root).add_persona("t").store       # As the next start reads it
+        for lesson, q in pairs:
+            hit = st.retrieve(orch.embedder.embed(q), k=1, min_similarity=0.0)
+            assert hit and hit[0][0]["framing"] == lesson, f"{q!r} didn't find its lesson"
+        return f"{len(pairs)} lessons found by their meaning"
 
     def _everyday(self) -> str:
         """everyday.py: a plain request gets its skill once, code never does,

@@ -18,9 +18,8 @@
 #     --add-host=host.docker.internal:host-gateway).
 #   - runs as a normal user (uid 1000), not root.
 #
-# The Teams hub's page is built, not kept in git: build it first (in web/:
-# pnpm install, then pnpm build) or the image's hub answers "the team page
-# isn't built here". The release builds it before the image.
+# The Desktop and Team pages are built, not kept in git: build them first (in
+# web/: pnpm install, pnpm build:team, then pnpm build). The release does it.
 #
 # Add-ons are the user's choice (none by default): --build-arg EXTRAS=vault,web adds
 # the key vault and the browser tool; its Chromium
@@ -36,6 +35,7 @@ ARG EXTRAS=
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
+COPY web/dist ./web/dist
 RUN uv venv /opt/aura \
  && uv pip install --python /opt/aura/bin/python ".${EXTRAS:+[${EXTRAS}]}"
 

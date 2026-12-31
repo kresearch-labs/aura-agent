@@ -225,6 +225,45 @@ class PersonaStore:
                         k: v for k, v in c.items()
                         if k not in ("embedding", "framing_embedding")}})
 
+    def rematch(self, embed) -> int:
+        """Lessons saved while MiniLM couldn't run carry a word-count embedding
+        that nothing finds afterwards. Give them a MiniLM one (`embed`), made
+        from the same text. Only the embeddings change. Returns how many."""
+        from .working_state import HashEmbedder, made_by_words
+        words = HashEmbedder()
+
+        def again(c: Case, old) -> list[float]:
+            texts = (c["framing"], (c.get("situation") or "")[:300] + " " + c["framing"],
+                     c.get("situation") or "")
+            old = np.asarray(old, dtype=np.float32).ravel()
+            same = [t for t in texts if len(old) == words.dim
+                    and float(old @ np.asarray(words.embed(t), dtype=np.float32)) > 0.999]
+            return embed(same[0] if same else texts[0] if c.get("kind") == "habit" else texts[1])
+
+        new = {}
+        for c in self.cases:
+            if c.get("origin") == "seed":
+                continue                       # Training always uses MiniLM
+            got = {k: again(c, c[k]) for k in ("embedding", "framing_embedding")
+                   if c.get(k) is not None and made_by_words(c[k])}
+            if got:
+                new[c["id"]] = (c["framing"], got)
+        if not new:
+            return 0
+        with self._locked():
+            if self._stamp() != self._seen:
+                self._take_in()
+            n = 0
+            for c in self.cases:
+                framing, got = new.get(c["id"], (None, None))
+                if got and c["framing"] == framing:       # Its words weren't changed meanwhile
+                    c.update(got)
+                    n += 1
+            self._write()
+            self._saw_disk()
+        self._mat_cache = None
+        return n
+
     def _write(self) -> None:
         if getattr(self, "_packed", False):
             self._save_packed()

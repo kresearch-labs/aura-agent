@@ -23,6 +23,7 @@ type Lesson = { id: string; text: string; worked: boolean; verdict?: string; hab
 let enabled = $state(true);
 let blocks = $state<Block[]>([]);
 let missing = $state<string[]>([]);
+let windowsPart = $state(false), wordsOnly = $state(false);
 let ready = $state(false);
 let loadFault = $state("");
 let find = $state("");
@@ -73,7 +74,7 @@ async function load() {
   try {
     const d = await call("/api/v1/persona" + (cid ? `?chat=${encodeURIComponent(cid)}` : ""));
     if (turn !== loadTurn) return;
-    enabled = d.enabled; blocks = d.blocks ?? []; missing = d.packages_missing ?? [];
+    enabled = d.enabled; blocks = d.blocks ?? []; missing = d.packages_missing ?? []; windowsPart = !!d.windows_part; wordsOnly = !!d.matching_fault;
     loadedChat = cid; loadFault = "";
   } catch (e) {
     if (turn !== loadTurn) return;
@@ -240,6 +241,10 @@ $effect(() => {
   {:else}
     {#if !enabled}<div class="sm">Persona is off: your pblocks aren't used and don't learn. Your personal one stays on.</div>{/if}
     {#if missing.length}<div class="sm warn">Part of Aura is missing ({missing.join(", ")}), so lessons can't be read. Installing Aura again brings it back.</div>{/if}
+    {#if wordsOnly}<div class="sm warn">Your lessons are matched by their words, not by their meaning, so some may be missed.
+      <a class="inlink" href="#/settings/advanced">Open Health to see why</a></div>{/if}
+    {#if windowsPart}<div class="sm warn">This PC doesn't have the Microsoft Visual C++ Runtime, so your lessons are matched by their words, not by their meaning.
+      <a class="inlink" href="#/settings/advanced">Open Health to add it</a></div>{/if}
     <div class="line tools">
       <Menu label="Add a pblock" buttonClass="act strong" float>
         {#snippet button()}Add a pblock{/snippet}
@@ -354,6 +359,7 @@ $effect(() => {
 </div>
 
 <style>
+.inlink { color: var(--text); text-decoration: underline; }
 .measure { max-width: 780px; margin: 0 auto; padding: 28px 24px 64px; display: grid; align-content: start; gap: 12px; color: var(--text); }
 h1 { margin: 0 0 2px; font: 600 22px/1.3 var(--display); }
 .tools { flex-wrap: wrap; }

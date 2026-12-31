@@ -581,6 +581,43 @@ def available() -> bool:
     return enabled() and not missing_packages()
 
 
+def matching_fault(try_now: bool = True) -> str:
+    """Why Persona matches lessons by their words and not by their meaning,
+    "" when all is well. A missing package or Windows part has its own message
+    and isn't told here. try_now=False: only what Persona met when it started."""
+    from .windows_part import missing as windows_missing
+    if missing_packages() or windows_missing():
+        return ""
+    from .pblock_engine import working_state as ws
+    before = ws.FAULT
+    if try_now and before != "":
+        ws.make_embedder()
+        if before and not ws.FAULT:
+            import sys
+            ground = sys.modules.get(f"{__package__}.pblock_engine.ground")
+            if ground:
+                ground._CACHE["orch"] = None            # It works again: the next task uses it
+    return ws.FAULT or ""
+
+
+def tell_matching_fault() -> str:
+    """The line for the chat, once per Aura version; "" when there's nothing to say."""
+    if not enabled() or not matching_fault(try_now=False):
+        return ""
+    from . import __version__
+    from .paths import aura_home
+    told = aura_home() / "persona-matching-told"
+    try:
+        if told.exists() and told.read_text(encoding="utf-8").strip() == __version__:
+            return ""
+        told.parent.mkdir(parents=True, exist_ok=True)
+        told.write_text(__version__, encoding="utf-8")
+    except OSError:
+        pass
+    return ("Persona can't match your saved lessons by their meaning on this computer, only by their "
+            "words, so it may miss some. `aura doctor` says why (in the app: Settings, Advanced)")
+
+
 def needs_line() -> str:
     """For the settings screen: what pblocks has and what it still needs."""
     miss = missing_packages()
@@ -588,7 +625,10 @@ def needs_line() -> str:
         return ("needs " + ", ".join(miss) + " (part of Aura's install — "
                 "reinstall Aura to add them)")
     n = len(all_pblocks())
-    return f"{n} pblock(s) in {stores_dir()} · /persona to choose"
+    from .windows_part import needs_line as windows
+    more = windows() or ("lessons are matched by their words, not by their meaning: aura doctor says why"
+                         if matching_fault() else "")
+    return f"{n} pblock(s) in {stores_dir()} · /persona to choose" + (f" · {more}" if more else "")
 
 
 def ground_seats(ground_text: str) -> list[tuple[str, int]]:

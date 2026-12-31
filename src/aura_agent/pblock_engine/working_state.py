@@ -70,13 +70,22 @@ class MiniLMEmbedder:
         return vec.tolist()
 
 
+FAULT: Optional[str] = None      # Why MiniLM didn't run; "" = it runs; None = not tried yet
+
+
 def make_embedder(prefer_minilm: bool = True):
-    """Tier-aware embedder factory: MiniLM if available, hash fallback."""
+    """Tier-aware embedder factory: MiniLM if it really reads a text, hash
+    fallback. The reason for a fallback is kept in FAULT, so it can be said."""
+    global FAULT
     if prefer_minilm:
         try:
-            return MiniLMEmbedder()
-        except Exception:
-            pass
+            e = MiniLMEmbedder()
+            if len(e.embed("ready")) != DIM:
+                raise ValueError("the matching model gave an answer of the wrong size")
+            FAULT = ""
+            return e
+        except Exception as err:               # noqa: BLE001
+            FAULT = " ".join(f"{type(err).__name__}: {err}".split())[:200]
     return HashEmbedder()
 
 
@@ -111,6 +120,13 @@ class HashEmbedder:
             v[i] += sign
         n = np.linalg.norm(v)
         return (v / n if n > 0 else v).tolist()
+
+
+def made_by_words(vec) -> bool:
+    """Did HashEmbedder make this one? It counts words into slots, so many
+    slots are exactly 0; in a MiniLM embedding none is."""
+    v = np.asarray(vec, dtype=np.float32).ravel()
+    return bool(v.any() and np.count_nonzero(v == 0) >= 4)
 
 
 def cosine(a: list[float], b: list[float]) -> float:

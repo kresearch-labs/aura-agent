@@ -166,6 +166,20 @@ def run_checks(fix: bool = False) -> tuple[list[dict], list[str]]:
                          "missing: " + ", ".join(missing) + " — python -m pip install "
                          + " ".join(missing) + (" (keys are kept in a file until keyring is "
                                                  "installed)" if "keyring" in missing else "")))
+    from . import windows_part
+    if windows_part.missing():
+        ok, said = windows_part.install() if fix else (False, "")
+        if ok:
+            fixed.append(said)
+        checks.append(_check("persona on Windows", ok, said or (
+            f"the {windows_part.NAME} is missing, so {windows_part.WITHOUT}. The fix installs it "
+            "(free, from Microsoft; Windows asks for your permission)"), fixable=not fix))
+    from . import pblocks
+    fault = pblocks.matching_fault() if pblocks.enabled() else ""
+    if fault:
+        checks.append(_check("persona matching", False,
+                             f"Persona matches your saved lessons by their words, not by their meaning ({fault}). "
+                             "Reinstall Aura; if it stays, tell us with /feedback"))
     return checks, fixed
 
 

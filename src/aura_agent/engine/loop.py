@@ -1809,12 +1809,31 @@ class AgentLoop:
         made once the answer is there — a card in the middle of the work
         breaks it up."""
         later, self._lsp_later = getattr(self, "_lsp_later", None), None
-        if not later or stopped or getattr(self, "parent_run", ""):
+        if stopped or getattr(self, "parent_run", ""):
+            return
+        asker = getattr(self.m, "asker", None)
+
+        def tell(t):                            # How it went, after a yes: shown in the chat
+            self.on_event("notice", {"text": t, "calm": True, "asked": True})
+        try:
+            from .. import windows_part
+            if windows_part.maybe_offer(asker, tell):
+                return                          # One card after an answer
+        except Exception as _swallowed:                # noqa: BLE001
+            log_swallowed("loop.windows_part", _swallowed)
+        if asker is not None:
+            try:
+                from ..pblocks import tell_matching_fault
+                line = tell_matching_fault()
+                if line:
+                    tell(line)
+            except Exception as _swallowed:            # noqa: BLE001
+                log_swallowed("loop.persona_matching", _swallowed)
+        if not later:
             return
         try:
             from ..lsp_offer import maybe_offer
-            maybe_offer(later[0], later[1], getattr(self.m, "asker", None),
-                        lambda t: self.on_event("notice", {"text": t, "calm": True}))
+            maybe_offer(later[0], later[1], asker, tell)
         except Exception as _swallowed:                # noqa: BLE001
             log_swallowed("loop.lsp_offer", _swallowed)
 

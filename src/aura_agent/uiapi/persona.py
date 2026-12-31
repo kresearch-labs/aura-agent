@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from .. import pblocks as P
+from .. import pblocks as P, windows_part
 from .errors import Refused
 
 
@@ -56,6 +56,8 @@ def _state(app, chat_id: str) -> dict:
         "chat": chat_id or "",
         "personal": P.PERSONAL,
         "packages_missing": P.missing_packages(),
+        "windows_part": windows_part.missing(),
+        "matching_fault": bool(P.matching_fault()),
         "folder": str(P.stores_dir()),
         "blocks": blocks,
     }

@@ -194,8 +194,22 @@ class Orchestrator:
 
     def add_persona(self, name: str) -> Persona:
         p = Persona(name, self.root, self.embedder)
+        self.rematch(name, p.store)
         self.personas[name] = p
         return p
+
+    def rematch(self, name: str, store: PersonaStore | None = None) -> None:
+        """Lessons saved while MiniLM couldn't run are found again (store.rematch)."""
+        if not isinstance(self.embedder, MiniLMEmbedder):
+            return
+        try:
+            if store is None:
+                if not os.path.exists(os.path.join(self.root, f"{name}_store.jsonl")):
+                    return
+                store = PersonaStore(name, self.root)
+            store.rematch(self.embedder.embed)
+        except Exception as e:                 # noqa: BLE001 - busy or read-only: the next start tries again
+            print(f"[orchestrator] {name}: lessons not rematched ({e})", flush=True)
 
     # -- panel selection (typed judgment; v0: similarity gate) ---------------
 

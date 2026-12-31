@@ -36,7 +36,9 @@ except ImportError:                                     # Standalone use
 
 def _orchestrator(root: str):
     if _CACHE["orch"] is None or _CACHE["root"] != root:
-        _CACHE["orch"] = Orchestrator(root)
+        orch = Orchestrator(root)
+        orch.rematch("personal")               # The person's habits are read from the file, not through a panel
+        _CACHE["orch"] = orch
         _CACHE["root"] = root
     return _CACHE["orch"]
 

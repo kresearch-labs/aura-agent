@@ -1464,8 +1464,11 @@ class ChatApp:
         cmds, self.later_cmds = self.later_cmds, []
         for c in cmds:
             self.run_command(c)
-        if getattr(self.loop, "_lsp_later", None):
-            # an offer this task brought up (an error checker to install):
+        from .. import pblocks, windows_part
+        if getattr(self.loop, "_lsp_later", None) or windows_part.wanted() \
+                or pblocks.matching_fault(try_now=False):
+            # an offer this task brought up (an error checker to install, a
+            # part of Windows that Persona needs) or a fault in Persona:
             # now, below the answer — its card waits for you like any other
             threading.Thread(target=self.loop._offer_checker_now,
                              kwargs={"stopped": stopped}, daemon=True).start()
