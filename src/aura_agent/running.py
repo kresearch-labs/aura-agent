@@ -2,7 +2,7 @@
 restarted like a service (`aura status`, `aura stop`, `aura restart`).
 
 Each long-running Aura process (an open chat, the team hub, the scheduled-jobs
-watcher, the dashboard, the proxy) writes one small file while it runs:
+watcher, the dashboard, the proxy, the desktop app) writes one small file while it runs:
 <aura home>/run/<pid>.json — what it is, since when, where, and how to start it
 again. It is removed when the process ends; a file whose process is gone
 (a crash) is cleaned up the next time the list is read.
@@ -24,7 +24,7 @@ from pathlib import Path
 from .paths import aura_home
 
 KINDS = {"chat": "chat", "hub": "team hub", "cron": "scheduled-jobs watcher",
-         "serve": "dashboard", "proxy": "model proxy"}
+         "serve": "dashboard", "proxy": "model proxy", "app": "desktop app"}
 
 
 def run_dir() -> Path:

@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
+from typing import Callable
 
 from .engine.governor import Governor
 from .eventlog import log_swallowed
@@ -52,7 +53,8 @@ def run_delegate(parent_root: Path, profile, scope: Scope,
                  role: dict | None = None,
                  steer_queue: list[str] | None = None,
                  workspace: Path | None = None,
-                 stop_with_user: bool = True) -> dict:
+                 stop_with_user: bool = True,
+                 kill_check: Callable[[], bool] | None = None) -> dict:
     """Run one child agent to completion. Returns {summary, session, steps}.
     role (G'2): {'role': name, 'system': extra system prompt, 'tools': set
     of tool names to KEEP (default all read-only), 'max_steps': override,
@@ -163,10 +165,12 @@ def run_delegate(parent_root: Path, profile, scope: Scope,
     # the user's stop reaches a helper working for this task: its reply is
     # cut off and its loop ends. A background helper (stop_with_user=False)
     # has its own stop and keeps going.
-    from .sandbox_os import STOP
+    from .sandbox_os import task_stop
+    stop = task_stop()
     if stop_with_user and getattr(llm, "cancel_event", None) is None:
-        llm.cancel_event = STOP
-    rec = child.run(session, task, kill_check=STOP.is_set if stop_with_user else None,
+        llm.cancel_event = stop
+    kc = kill_check or (stop.is_set if stop_with_user else None)
+    rec = child.run(session, task, kill_check=kc,
                     steer_queue=steer_queue, work_dir=ws)
     summary = rec.content or rec.error or "(no output)"
     if getattr(m, "tainted", False):
@@ -232,6 +236,7 @@ def register_delegate(mediator, fs_dispatch: dict, eng: Path,
                         f"(helpers.max_running = {cap}) — wait for one to finish")
             h = spawn_background(eng, _now, mediator.scope, eng / "audit.jsonl",
                                  task, name=name, role=_role(args),
+                                 workspace=getattr(mediator, "work_dir", None) or workspace,
                                  owner=str(getattr(getattr(mediator, "_history_session", None),
                                                    "path", "") or ""))
             _note(name, h["root"], None, [])

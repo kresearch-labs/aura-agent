@@ -319,6 +319,45 @@ class Terminal:
             time.sleep(0.01)
 
 
+# ---------------------------------------------------------------- injection --
+class TerminalAdapter(Terminal):
+    """Terminal-compatible I/O without owning a process TTY.
+
+    A full key queue applies backpressure to the caller; keys are never dropped.
+    The native Terminal defaults above are unchanged for existing CLI callers.
+    """
+
+    def __init__(self, stream, *, keys=None, size=None, key_queue_size=256):
+        super().__init__(stream=stream)
+        self.keys = keys if keys is not None else queue.Queue(maxsize=key_queue_size)
+        self._size = size or (lambda: (100, 40))
+
+    def size(self) -> tuple[int, int]:
+        c, r = self._size()
+        return max(20, int(c)), max(6, int(r))
+
+    def feed(self, key: Key, block: bool = True, timeout=None) -> None:
+        if not isinstance(key, Key):
+            raise TypeError("terminal input must be a Key")
+        self.keys.put(key, block=block, timeout=timeout)
+
+    def feed_text(self, text: str) -> None:
+        for ch in text:
+            self.feed(Key("char", ch))
+
+    def start(self) -> None:
+        self.active = True
+
+    def stop(self) -> None:
+        self.active = False
+
+    def alt_screen(self, on: bool) -> None:
+        self._alt = bool(on)
+
+    def query_background(self, timeout: float = 0.15) -> None:
+        return None
+
+
 # ---------------------------------------------------------------- helpers --
 _VK = {0x08: "backspace", 0x09: "tab", 0x0D: "enter", 0x1B: "escape",
        0x21: "pageup", 0x22: "pagedown", 0x23: "end", 0x24: "home",

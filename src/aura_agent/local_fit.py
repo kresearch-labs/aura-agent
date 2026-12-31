@@ -211,6 +211,12 @@ def installed(base_url: str) -> list[tuple[str, int]]:
             for m in d.get("models") or [] if m.get("name") or m.get("model")]
 
 
+def cloud_models(base_url: str) -> set[str]:
+    """The models this server only passes on to a cloud: nothing to fit here."""
+    from .ctx_probe import server_models
+    return {n for n, f in server_models(base_url).items() if f["cloud"]}
+
+
 def pull(base_url: str, name: str, say=print) -> tuple[bool, str]:
     """Download a model into Ollama (POST /api/pull), showing progress."""
     req = urllib.request.Request(_root(base_url) + "/api/pull",

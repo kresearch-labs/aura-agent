@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "servers": {
+      "type": "array"
+    },
+    "popular": {
+      "type": "array"
+    }
+  },
+  "required": [
+    "servers"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

@@ -1343,7 +1343,7 @@ class SelfTest:
         return "\n".join(lines)
 
 
-def run_selftest(project_root: str | None = None) -> str:
+def run_selftest(project_root: str | None = None, rows: bool = False):
     import os as _os
     # keys written by checks go to a plain file store, never the real OS
     # keychain (the checks that write keys also use a sandbox Aura home)
@@ -1362,7 +1362,7 @@ def run_selftest(project_root: str | None = None) -> str:
     try:
         st = SelfTest(project_root)
         st.run_all()
-        return st.summary()
+        return st.results if rows else st.summary()
     finally:
         tempfile.tempdir = prev_tmp
         for k, v in (("AURA_KEYSTORE", prev), ("AURA_PBSTORES", prev_pb)):

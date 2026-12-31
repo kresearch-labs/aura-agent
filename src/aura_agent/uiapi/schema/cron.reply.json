@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "jobs": {
+      "type": "array"
+    },
+    "runner": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "jobs"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

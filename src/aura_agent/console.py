@@ -228,6 +228,47 @@ def context_breakdown(gov, messages: list, schema_tools_sent: int = 0,
             if schema_tools_all else ""),
         blk("conversation history", hist_chars),
     ]
+
+    # B.20's six native categories, measured through this same governor.  The
+    # legacy three rows above stay byte-for-byte compatible with `/context`;
+    # Desktop consumes `categories` rather than maintaining its own arithmetic.
+    from .notes import is_note
+    names = ("system", "rules", "memory", "tools", "messages", "outputs")
+    category_chars = {name: 0 for name in names}
+    system_seen = False
+    memory_markers = (
+        "[MEMORY", "[AGENT JOURNAL", "[PAST CHATS", "[WHAT IS TRUE NOW",
+        "[YOUR MESSAGES", "[TASK STATE", "[COMPACTED",
+    )
+    for message in messages:
+        role = str(message.get("role") or "")
+        text = str(message.get("content") or "").lstrip()
+        if role == "tool":
+            category = "outputs"
+        elif role == "system":
+            is_memory = any(marker in text for marker in memory_markers)
+            if is_memory:
+                category = "memory"
+            elif not system_seen:
+                category = "system"
+                system_seen = True
+            else:
+                category = "rules"
+        elif is_note(message):
+            category = "memory"
+        else:
+            category = "messages"
+        category_chars[category] += est(gov, message)
+    category_chars["tools"] = schema_chars
+    categories = []
+    for name in names:
+        note = (f"{schema_tools_sent} of {schema_tools_all} tools sent"
+                if name == "tools" and schema_tools_all else "")
+        row = blk(name, category_chars[name], note)
+        row["category"] = row.pop("block")
+        row["chars"] = category_chars[name]
+        categories.append(row)
+
     free_at = max(0, gov.ctx - used - int(getattr(gov, "reply_reserve", 0)))
     out = {
         "used": used, "window": gov.ctx,
@@ -235,7 +276,7 @@ def context_breakdown(gov, messages: list, schema_tools_sent: int = 0,
         "fire_pct": fire,
         "fire_tokens": int(gov.ctx * fire / 100) if fire else None,
         "reply_reserve": int(getattr(gov, "reply_reserve", 0) or 0),
-        "free": free_at, "rows": rows,
+        "free": free_at, "rows": rows, "categories": categories,
     }
     return out
 

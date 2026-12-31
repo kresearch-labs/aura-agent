@@ -1,0 +1,61 @@
+{
+  "type": "object",
+  "properties": {
+    "ok": { "type": "boolean" },
+    "audit": {
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" },
+        "available": { "type": "boolean" },
+        "checked": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 0 },
+        "legacy": { "type": "integer", "minimum": 0 },
+        "breaks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "line": { "type": "integer", "minimum": 0 },
+              "reason": { "type": "string" },
+              "expected_prev": { "type": "string" }
+            },
+            "required": ["line", "reason"],
+            "additionalProperties": false
+          }
+        },
+        "note": { "type": "string" }
+      },
+      "required": ["ok", "available", "checked", "total", "legacy", "breaks", "note"],
+      "additionalProperties": false
+    },
+    "receipts": {
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" },
+        "checked": { "type": "integer", "minimum": 0 },
+        "breaks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "receipt": { "type": "string" },
+              "reason": { "type": "string" },
+              "expected_prev": { "type": "string" }
+            },
+            "required": ["receipt", "reason"],
+            "additionalProperties": false
+          }
+        },
+        "no_self_check": { "type": "integer", "minimum": 0 },
+        "available": { "type": "boolean" },
+        "note": { "type": "string" }
+      },
+      "required": ["ok", "checked", "breaks", "no_self_check"],
+      "additionalProperties": false
+    },
+    "audit_view": { "type": "string" }
+  },
+  "required": ["ok", "audit", "receipts", "audit_view"],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

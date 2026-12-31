@@ -14,6 +14,44 @@ import json
 from pathlib import Path
 
 
+def new_native_usage() -> dict:
+    """A token total where absent provider cache data stays unavailable (N/A)."""
+    return {"prompt": 0, "completion": 0, "total": 0, "cached": None,
+            "native_calls": 0, "cache_reports": 0}
+
+
+def add_native_usage(total: dict, usage: dict | None) -> bool:
+    """Fold one provider-reported usage object into a native-only total.
+
+    A synthetically populated or malformed usage shape is not a measurement.
+    In particular, an omitted cached-token field never becomes a zero-token hit.
+    """
+    if not usage or not isinstance(usage, dict):
+        return False
+    counts = {}
+    for key in ("prompt_tokens", "completion_tokens"):
+        value = usage.get(key, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return False
+        counts[key] = value
+    try:
+        from .model_facts import _cached_tokens
+        cached = _cached_tokens(usage)
+    except (TypeError, ValueError, AttributeError):
+        return False
+    if cached is not None and (isinstance(cached, bool)
+                               or not isinstance(cached, int) or cached < 0):
+        return False
+    total["prompt"] += counts["prompt_tokens"]
+    total["completion"] += counts["completion_tokens"]
+    total["total"] = total["prompt"] + total["completion"]
+    total["native_calls"] += 1
+    if cached is not None:
+        total["cached"] = (total["cached"] or 0) + cached
+        total["cache_reports"] += 1
+    return True
+
+
 def _session_usage(path: Path) -> dict:
     msgs = 0
     prompt = 0

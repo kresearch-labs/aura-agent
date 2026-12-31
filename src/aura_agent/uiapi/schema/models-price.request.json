@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "key": {"type": "string", "minLength": 1},
+    "in": {"type": "number"},
+    "out": {"type": "number"},
+    "cached": {"type": "number"}
+  },
+  "required": ["key", "in", "out"],
+  "additionalProperties": false
+}

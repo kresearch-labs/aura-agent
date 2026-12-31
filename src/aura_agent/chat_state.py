@@ -26,16 +26,65 @@ GRANT_KEYS = ("outside_box_ok", "granted_files", "granted_dirs",
               "granted_sites")
 
 
+def capture_authorization(m) -> dict:
+    """An immutable-by-convention, mutably disjoint mediator baseline."""
+    return {
+        "mode": m.mode,
+        "assist": m.assist,
+        "sandbox_on": m.sandbox_on,
+        "sandbox_auto": m.sandbox_auto,
+        "outside_box_ok": bool(getattr(m, "outside_box_ok", False)),
+        "outside_exact": set(m.outside_exact),
+        "outside_ok": set(m.outside_ok),
+        "scope_ok": set(getattr(m, "scope_ok", set())),
+        "declined": set(m._declined),
+        "cfg_ok": set(getattr(m, "_cfg_ok", set())),
+    }
+
+
+def reset_authorization(m, baseline: dict) -> None:
+    """Reset chat-lived state without dropping project-wide saved folders."""
+    from .outside import saved as saved_outside
+    m.mode = baseline["mode"]
+    m.assist = baseline["assist"]
+    m.sandbox_on = baseline["sandbox_on"]
+    m.sandbox_auto = baseline["sandbox_auto"]
+    m.outside_box_ok = baseline["outside_box_ok"]
+    m.outside_exact = set(baseline["outside_exact"])
+    m.outside_ok = set(baseline["outside_ok"]) | set(saved_outside(m.root))
+    m.scope_ok = set(baseline["scope_ok"])
+    m._declined = set(baseline["declined"])
+    m._cfg_ok = set(baseline["cfg_ok"])
+
+
+def restore_authorization(m, session, baseline: dict, *, confirm,
+                          rewind: bool) -> dict:
+    """Bind or rewind a session through the canonical authorization policy."""
+    reset_authorization(m, baseline)
+    saved = session.settings or {}
+    if saved.get("mode") in ("act", "plan", "discuss"):
+        m.mode = saved["mode"]
+    if saved.get("assist") in ("L1", "L2", "L3"):
+        m.assist = saved["assist"]
+    out = apply_chat_state(m, session.chat_state, confirm=confirm,
+                           ttl_days=0 if rewind else None)
+    if out["clear"]:
+        session.record_chat_state(out["clear"])
+    m._cs = dict(session.chat_state or {})
+    return out
+
+
 def apply_chat_state(m, cs: dict, confirm=None, ttl_days=None) -> dict:
     """Apply the chat's recorded state to a live mediator.
 
     confirm: None (nobody here) or callable(heads: list[str]) -> bool.
     ttl_days: None = read the chat.allow_ttl_days knob; 0 disables expiry.
-    Returns {"notes": [...], "clear": {...}|None} — `clear` is the patch
+    Returns {"notes": [...], "clear": {...}|None, "pending": bool} — `clear` is the patch
     to record back into the chat when the carry-over was declined, so the
-    next resume doesn't ask about dropped grants again.
+    next resume doesn't ask about dropped grants again. `pending` marks live
+    grants deliberately left parked when nobody confirmed them now.
     """
-    out: dict = {"notes": [], "clear": None}
+    out: dict = {"notes": [], "clear": None, "pending": False}
     cs = dict(cs or {})
     if not cs:
         return out
@@ -111,6 +160,7 @@ def apply_chat_state(m, cs: dict, confirm=None, ttl_days=None) -> dict:
         return out
 
     if confirm is None:                    # Nobody here: park, don't erase
+        out["pending"] = True
         out["notes"].append("this chat's permissions are parked, they ask "
                             "again fresh (nobody here to carry them over)")
         return out

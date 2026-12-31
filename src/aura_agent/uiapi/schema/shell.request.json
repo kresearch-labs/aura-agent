@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "properties": {
+    "cmd": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 10000
+    }
+  },
+  "required": [
+    "cmd"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

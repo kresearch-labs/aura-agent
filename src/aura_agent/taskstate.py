@@ -48,8 +48,9 @@ def save_ledger(root: Path, entries: list[dict]) -> None:
 
 
 def upsert_task(root: Path, task_id: str, desc: str,
-                status: str = "discussed") -> None:
-    """Add or update one ledger entry (operator/agent API in one call)."""
+                status: str = "discussed", chat: str = "") -> None:
+    """Add or update one ledger entry (operator/agent API in one call).
+    chat: the chat that works on it now."""
     if status not in _VALID:
         raise ValueError(f"status must be one of {sorted(_VALID)}")
     entries = load_ledger(root)
@@ -59,19 +60,27 @@ def upsert_task(root: Path, task_id: str, desc: str,
             e["desc"] = desc or e.get("desc", "")
             e["status"] = status
             e["updated"] = now
+            if chat:
+                e["chat"] = chat
             save_ledger(root, entries)
             return
     entries.append({"id": task_id, "desc": desc, "status": status,
-                    "updated": now})
+                    "updated": now, **({"chat": chat} if chat else {})})
     save_ledger(root, entries)
 
 
 LEDGER_KEEP = 50          # Most recent entries kept in tasks.json
 
 
-def new_task(root: Path, desc: str) -> str:
+def own_tasks(entries: list[dict], chat: str | None) -> list[dict]:
+    """The tasks given in one chat. The list is kept per project, so another
+    chat's unfinished task must not reach this one. chat None: every task."""
+    return entries if chat is None else [e for e in entries if e.get("chat") == chat]
+
+
+def new_task(root: Path, desc: str, chat: str = "") -> str:
     """Record a new instruction as an in-progress task; returns its id. The loop
-    calls this at the start of a run.
+    calls this at the start of a run. chat: the chat it was given in.
     """
     entries = load_ledger(root)
     nums = [int(e["id"][1:]) for e in entries
@@ -79,7 +88,8 @@ def new_task(root: Path, desc: str) -> str:
     tid = f"T{max(nums, default=0) + 1}"
     first = (desc or "").strip().splitlines()[0] if (desc or "").strip() else ""
     entries.append({"id": tid, "desc": first[:120], "status": "in-progress",
-                    "updated": time.strftime("%Y-%m-%d %H:%M")})
+                    "updated": time.strftime("%Y-%m-%d %H:%M"),
+                    **({"chat": chat} if chat else {})})
     save_ledger(root, entries[-LEDGER_KEEP:])
     return tid
 
@@ -233,9 +243,10 @@ def take_scope(messages: list) -> tuple[list, str]:
     return kept, last
 
 
-def render_ledger_block(root: Path) -> str:
-    """Ledger as a compact block; only NON-dead tasks are actionable."""
-    entries = load_ledger(root)
+def render_ledger_block(root: Path, chat: str | None = None) -> str:
+    """Ledger as a compact block (own_tasks). Built before the new task is
+    recorded, so an open entry is one that stopped before it was finished."""
+    entries = own_tasks(load_ledger(root), chat)
     if not entries:
         return ""
     lines = ["[TASK LEDGER — state, not suggestions]"]
@@ -245,22 +256,22 @@ def render_ledger_block(root: Path) -> str:
         mark = "x" if dead else " "
         suffix = " [SUPERSEDED — do not resume]" if st == "superseded" else ""
         lines.append(f"- [{mark}] {e.get('id','?')}: {e.get('desc','')} "
-                     f"({st}){suffix}")
+                     f"({'not finished' if st == 'in-progress' else st}){suffix}")
     lines.append(
-        "Tasks marked x are CLOSED — do not resume them. Only the [TASK] "
-        "above plus open (non-x) ledger entries approved for work are "
-        "in scope.")
+        "Tasks marked x are CLOSED — do not resume them. An open one stopped "
+        "before it was finished: go on with it only when the user asks for it.")
     return "\n".join(lines)
 
 
 def scope_message(current_task: str, root: Path, continues: str = "",
-                  ledger_too: bool = True, label: str = "TASK", question: str = "") -> str:
+                  ledger_too: bool = True, label: str = "TASK", question: str = "",
+                  chat: str | None = None) -> str:
     """One system message = block + (optional) ledger. ledger_too False: earlier
     tasks are left out of this task (task_view.py), so their names stay out
-    too. label / question: render_scope_block.
+    too. label / question: render_scope_block; chat: own_tasks.
     """
     block = render_scope_block(current_task, continues, label=label, question=question)
-    ledger = render_ledger_block(root) if ledger_too else ""
+    ledger = render_ledger_block(root, chat) if ledger_too else ""
     return block + ("\n\n" + ledger if ledger else "")
 
 def supersede_tasks(root, task_ids):

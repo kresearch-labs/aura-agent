@@ -29,19 +29,29 @@ def _since(spec: str | None) -> float:
     return parse_when(spec) or 0.0
 
 
-def table(dirs: list[Path], since: str | None = None, by: str = "day") -> list[str]:
+def usage_rows(dirs: list[Path], since: str | None = None, by: str = "day") -> list[dict]:
+    """Structured native receipt totals for CLI and Desktop adapters.
+
+    This is the sole aggregation used by both surfaces. Costs remain unknown
+    when every run in a group lacks a recorded price; mixed groups carry the
+    known subtotal plus the number of unpriced runs.
+    """
+    if by not in ("day", "model", "task"):
+        raise ValueError("usage can be grouped by day, model or task")
     start = _since(since)
-    rows: dict = {}
+    grouped: dict = {}
     for r in _receipts(dirs):
         ts = float(r.get("started_ts") or 0)
         if ts < start:
             continue
         key = (time.strftime("%Y-%m-%d", time.localtime(ts)) if by == "day"
-               else r.get("model") or "(model not recorded)")
-        t = r.get("tokens") or {}
-        row = rows.setdefault(key, {"runs": 0, "in": 0, "cached": 0, "out": 0,
-                                    "cost": 0.0, "unknown": 0})
+               else r.get(by) or f"({by} not recorded)")
+        row = grouped.setdefault(str(key), {
+            "runs": 0, "in": 0, "cached": 0, "out": 0,
+            "cost": 0.0, "unknown": 0,
+        })
         row["runs"] += 1
+        t = r.get("tokens") or {}
         row["in"] += int(t.get("prompt") or 0)
         row["cached"] += int(t.get("cached") or 0)
         row["out"] += int(t.get("completion") or 0)
@@ -50,16 +60,25 @@ def table(dirs: list[Path], since: str | None = None, by: str = "day") -> list[s
             row["cost"] += c
         else:
             row["unknown"] += 1
+    out = []
+    for key in sorted(grouped):
+        row = grouped[key]
+        out.append({by: key, **row,
+                    "cost": row["cost"] if row["runs"] > row["unknown"] else None})
+    return out
+
+
+def table(dirs: list[Path], since: str | None = None, by: str = "day") -> list[str]:
+    rows = usage_rows(dirs, since, by)
     if not rows:
         return ["no runs recorded" + (f" since {since}" if since else "")]
-    head = f"{'day' if by == 'day' else 'model':<28}{'runs':>6}{'input':>12}{'cached':>12}{'output':>11}{'cost':>12}"
+    head = f"{by:<28}{'runs':>6}{'input':>12}{'cached':>12}{'output':>11}{'cost':>12}"
     lines = [head, "-" * len(head)]
     tot = {"runs": 0, "in": 0, "cached": 0, "out": 0, "cost": 0.0, "unknown": 0}
-    for k in sorted(rows):
-        r = rows[k]
+    for r in rows:
         for f in tot:
-            tot[f] += r[f]
-        lines.append(_line(str(k)[:27], r))
+            tot[f] += (r[f] or 0) if f == "cost" else r[f]
+        lines.append(_line(str(r[by])[:27], r))
     lines.append("-" * len(head))
     lines.append(_line("total", tot))
     if tot["unknown"]:

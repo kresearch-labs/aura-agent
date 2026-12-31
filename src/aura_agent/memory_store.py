@@ -304,6 +304,7 @@ INJECT_BUDGET = 2400            # Chars of memory sent per task when it's big
 _META_RE = re.compile(r"\s*<!--m:(\{.*?\})-->")
 _PIN_RE = re.compile(r"\b(always|never|don'?t|do not|must|prefer|from now on)\b", re.I)
 REPLACED = "## Replaced"
+FORGET_LEDGER = ".memory-forgotten.jsonl"
 
 
 def _file_refs(text: str, workspace: Path | None) -> dict:
@@ -448,15 +449,39 @@ def _find_one(root: Path, match: str, include_replaced: bool = False):
 
 
 def forget(root: Path, match: str) -> str:
-    """Delete one remembered fact (the user asked to forget it: it is
-    removed, not kept somewhere else)."""
+    """Remove one fact from injected memory and retain an audit-only end record."""
     e, err = _find_one(root, match, include_replaced=True)
     if e is None:
         return f"not forgotten: {err}"
     lines = e["file"].read_text(encoding="utf-8").splitlines()
     del lines[e["line"]]
     e["file"].write_text("\n".join(lines) + "\n", encoding="utf-8")
+    forgotten_at = time.time()
+    audit = {"text": e["text"], "raw": e["raw"], "section": e["section"],
+             "meta": {**e.get("meta", {}), "forgotten-at": forgotten_at},
+             "replaced": False}
+    with (root / FORGET_LEDGER).open("a", encoding="utf-8") as out:
+        out.write(json.dumps(audit, ensure_ascii=False, separators=(",", ":")) + "\n")
     return f"forgotten: {e['text'][:80]}"
+
+
+def forgotten_entries(root: Path) -> list[dict]:
+    """Audit-only forgotten facts, never injected into model context."""
+    try:
+        lines = (root / FORGET_LEDGER).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return []
+    records = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and isinstance(record.get("text"), str):
+            records.append(record)
+    return records
 
 
 def _mark_replaced(root: Path, match: str, by: str) -> str | None:

@@ -45,6 +45,8 @@ curl -fsSL https://github.com/kresearch-labs/aura-agent/releases/latest/download
 irm https://github.com/kresearch-labs/aura-agent/releases/latest/download/install.ps1 | iex
 ```
 
+Want new things first? The [beta path](docs/GUIDE.md) has its own command, and `aura update --beta` or `--stable` switches at any time.
+
 **Then, in any project**
 
 ```bash
@@ -52,6 +54,17 @@ cd my-project && aura chat
 ```
 
 One command, every platform. The installer brings its own Python, refuses any package that doesn't match the release's checksums, and changes nothing outside `~/.aura` except the `aura` command in `~/.local/bin` (and, if that folder isn't on PATH yet, adds it: your user PATH on Windows, your shell's start-up file elsewhere). It ends in `aura setup` — point Aura at Ollama, vLLM, LM Studio, llama.cpp or any OpenAI-compatible API and you're working. From a clone, Docker, `pip`, updates and uninstall: [Guide → Install](docs/simple/GUIDE.md#-install-in-detail).
+
+## 🖥️ Desktop app
+
+The Desktop app is a browser view of the same Aura engine, active profile, projects, settings, sessions, and saved chats—not a separate setup. After the CLI installation and `aura setup`, open it from your project with:
+
+```sh
+cd my-project
+aura app
+```
+
+Use `aura app --no-browser` to print the local sign-in address without opening a browser. Read [what the Desktop app is and how to open it](docs/DESKTOP.md) for profile selection and the CLI/Desktop relationship.
 
 ## 🏆 Why Aura
 

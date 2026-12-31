@@ -89,8 +89,8 @@ def _record(shadow: Path, root: Path, path: Path, before: bytes | None, mediator
                   "after": store(shadow, after)})
 
 
-def edits(shadow: Path, root: Path, chat: str | None) -> list[dict]:
-    """This chat's edits (None = every chat's) that are not undone yet, oldest first."""
+def edits(shadow: Path, root: Path, chat: str | None, undone_too: bool = False) -> list[dict]:
+    """This chat's edits (None = every chat's), oldest first, without the undone ones."""
     try:
         lines = (Path(shadow) / "edits.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -105,7 +105,7 @@ def edits(shadow: Path, root: Path, chat: str | None) -> list[dict]:
             undone.add(row["undone"])
         else:
             rows.append(row)
-    return [r for r in rows if r["id"] not in undone and chat in (None, r["chat"])
+    return [r for r in rows if (undone_too or r["id"] not in undone) and chat in (None, r["chat"])
             and r["copy"] == _copy(root)]
 
 

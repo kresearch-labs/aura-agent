@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "schedule": {
+      "type": "object"
+    },
+    "words": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schedule",
+    "words",
+    "task"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

@@ -118,14 +118,16 @@ def close_for_update(rows: list[dict], hub_up: bool, out=print) -> None:
 
 def cmd_update(from_dir: str | None = None, check_only: bool = False,
                rollback: bool = False, assume_yes: bool = False, ask=input,
-               finish: bool = False) -> int:
+               finish: bool = False, to: str | None = None) -> int:
     """`aura update` (the same steps run when you ask Aura in the chat).
 
     From a release (installed by the installer from GitHub): read the
     release's SHA256SUMS, say what's new, and only on a yes download the
     package, check its SHA-256, install it. --check only looks;
     --rollback goes back to the newest kept older package. --from FOLDER
-    or a git checkout install that folder. Nothing installs while Aura runs:
+    or a git checkout install that folder. --beta / --stable choose which
+    versions come from now on (kept once the check worked, and only with
+    the update when there is one). Nothing installs while Aura runs:
     every other open chat and service is listed and closes first, on a yes.
     The new version is started once to check it; if it doesn't start, the
     version from before is put back by itself; then the services start again.
@@ -188,7 +190,7 @@ def cmd_update(from_dir: str | None = None, check_only: bool = False,
             return 1
         return done(U.install(wheel, v, lay, verb="went back"))
 
-    if from_dir or lay.get("kind") in ("folder", None, "") and not os.environ.get("AURA_RELEASE_URL"):
+    if from_dir or lay.get("kind") in ("folder", None, "") and not to and not os.environ.get("AURA_RELEASE_URL"):
         src = Path(from_dir or lay.get("source", "")).expanduser().resolve()
         if not (src / "pyproject.toml").exists():
             if from_dir:
@@ -217,17 +219,23 @@ def cmd_update(from_dir: str | None = None, check_only: bool = False,
                 (_aura_home() / "install.json").write_text(json.dumps(lay2, indent=1), encoding="utf-8")
             return done(res)
 
-    info = U.check(lay)
+    switch = to if to and to != U.path(lay) else None
+    info = U.check(dict(lay, channel=to) if to else lay)
     if not info["ok"]:
         print(f"update : ✗ {info['error']}")
         return 1
     if not info["newer"]:
-        print(f"update : Aura {__version__} is the newest release ✓")
+        if switch and not check_only:
+            U.set_path(switch)
+            print(f"update : from now on you get {switch} versions ✓")
+        print(f"update : {U.nothing_newer(info)} ✓")
         return 0
     print(f"update : Aura {__version__} → {info['latest']}")
     print(f"  from : {info['base']}")
     print("  check: the package's SHA-256 against the release's SHA256SUMS, before anything is installed")
     print("  stays: your chats, settings, keys and projects")
+    if switch:
+        print(f"  after: you get {switch} versions from now on")
     if check_only:
         return 0
     if not yes(f"update to {info['latest']}? [y/N] "):
@@ -241,6 +249,8 @@ def cmd_update(from_dir: str | None = None, check_only: bool = False,
     print(f"  ✓ checked (SHA-256): {wheel.name}")
     if not make_room():
         return 1
+    if switch:
+        lay = U.set_path(switch)
     return done(U.install(wheel, info["latest"], lay))
 
 

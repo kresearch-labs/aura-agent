@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "properties": {
+    "decision": {
+      "type": "string",
+      "enum": ["approve", "deny"]
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 300
+    },
+    "confirm": {
+      "type": "boolean"
+    }
+  },
+  "required": ["decision", "confirm"],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

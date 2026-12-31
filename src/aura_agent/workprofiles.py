@@ -54,7 +54,8 @@ def _models_file(name: str) -> Path:
     return p
 
 
-def _summary(name: str) -> str:
+def counts(name: str) -> tuple[int, int]:
+    """How many model setups and projects a profile has."""
     try:
         data = json.loads(_models_file(name).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -63,6 +64,11 @@ def _summary(name: str) -> str:
     proj = profile_dir(name) / "projects"
     projects = sum(1 for d in proj.iterdir() if d.is_dir()) \
         if proj.is_dir() else 0
+    return models, projects
+
+
+def _summary(name: str) -> str:
+    models, projects = counts(name)
     return (f"{models} model setup{'s' if models != 1 else ''}, "
             f"{projects} project{'s' if projects != 1 else ''}")
 
@@ -120,6 +126,28 @@ def create(name: str, copy_models: bool = False) -> tuple[bool, str]:
             note = (f"'{profile_name()}' has no model setups to copy — " +
                     note)
     return True, f"created profile '{name}' — {note}"
+
+
+def create_apart(name: str, copy_models: bool) -> tuple[bool, str]:
+    """create() in a program of its own. Copying keys changes which profile
+    the whole process works for, and a running app has chats open meanwhile."""
+    import os
+    import subprocess
+    if not valid_profile_name(name):
+        return create(name)                      # Its own words, nothing made
+    kwargs = {"creationflags": 0x08000000} if os.name == "nt" else {}
+    try:
+        done = subprocess.run(
+            [sys.executable, "-m", "aura_agent", "profile", "create", name]
+            + (["--copy-models"] if copy_models else []),
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=60,
+            env={**os.environ, "AURA_PROFILE": profile_name(), "PYTHONUTF8": "1"},
+            **kwargs)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)[:200]
+    said = (done.stdout.strip() or done.stderr.strip()).splitlines()
+    return done.returncode == 0, said[-1] if said else "the profile was not made"
 
 
 def use(name: str) -> tuple[bool, str]:

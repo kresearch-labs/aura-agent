@@ -175,6 +175,15 @@ def set_paused(eng: Path, job_id: str, paused: bool) -> bool:
     return _update(eng, job_id, change) is not None
 
 
+def edit_job(eng: Path, job_id: str, task: str, schedule: dict) -> dict | None:
+    def change(j):
+        if schedule != j.get("schedule"):
+            j["schedule"] = schedule
+            j["changed_ts"] = round(time.time(), 3)
+        j["task"] = task
+    return _update(eng, job_id, change)
+
+
 def mark_run(eng: Path, job_id: str, ok: bool, note: str = "",
              chat_id: str = "", secs: float | None = None) -> None:
     def change(j):
@@ -247,7 +256,7 @@ def _slot_due(job: dict, now: float) -> float | None:
 def due(job: dict, now: float | None = None) -> bool:
     """Is this job due to run? (pure predicate, clock injectable)"""
     now = now if now is not None else time.time()
-    if job.get("status") == "paused":
+    if is_paused(job):
         return False
     s = job.get("schedule", {})
     last = job.get("last_run_ts")
@@ -264,7 +273,7 @@ def due(job: dict, now: float | None = None) -> bool:
 def next_run_ts(job: dict, now: float | None = None) -> float | None:
     """When the job runs next (None: paused, or a one-time job already run)."""
     now = now if now is not None else time.time()
-    if job.get("status") == "paused":
+    if is_paused(job):
         return None
     s, last = job.get("schedule", {}), job.get("last_run_ts")
     if s.get("kind") == "interval":
@@ -354,6 +363,10 @@ def run_job(eng: Path, job_id: str, profile_name: str | None = None,
 
 _HERE: set = set()              # (notebook, job) running in this process
 _WAITING: set = set()           # … of them, waiting for the person's yes
+
+
+def running_here() -> bool:
+    return bool(_HERE)
 
 
 def _run_job(eng: Path, job: dict, began: float, profile_name, profile) -> dict:
@@ -561,6 +574,143 @@ def _hook_dirs(eng: Path) -> list[Path]:
     return [d for d in dirs if d.is_dir()]
 
 
+def hook_scripts(eng: Path, event: str) -> list[Path]:
+    """The scripts an event runs, in order: hooks/<event>.* and hooks/<event>/*."""
+    out: list[Path] = []
+    for d in _hook_dirs(eng):
+        out.extend(p for p in sorted(d.glob(f"{event}.*")) if p.is_file())
+        if (d / event).is_dir():
+            out.extend(p for p in sorted((d / event).iterdir()) if p.is_file())
+    return list(dict.fromkeys(out))
+
+
+def hooks_state_path(eng: Path, workspace: Path | None = None) -> Path:
+    """The one per-workspace switch store shared by Library and execution."""
+    from .paths import workspace_for
+    root = Path(workspace) if workspace is not None else workspace_for(Path(eng))
+    return root / ".aura-hooks.json"
+
+
+def hook_lock_path(path: Path) -> Path:
+    """Its lock, in Aura's own folder: nothing extra lands in the project."""
+    import hashlib
+    from .paths import aura_home
+    name = hashlib.sha256(os.path.normcase(str(Path(path).resolve())).encode()).hexdigest()[:16]
+    return aura_home() / "locks" / f"hooks-{name}.lock"
+
+
+class HookStateError(RuntimeError):
+    """The persisted hook switches cannot safely be interpreted."""
+
+
+@contextmanager
+def _hook_state_lock(path: Path):
+    """Serialize switch changes and launch checks across CLI/Desktop processes."""
+    lock_path = hook_lock_path(path)
+    fd = None
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as error:
+        raise HookStateError(f"hook lock is unavailable: {lock_path}: {error}") from error
+    locked = False
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError as error:
+            raise HookStateError(f"hook lock failed: {lock_path}: {error}") from error
+        locked = True
+        yield
+    finally:
+        try:
+            if locked:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _read_hooks_state(path: Path) -> dict:
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}                         # Legacy default: hooks are enabled.
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise HookStateError(f"hook state is unreadable: {path}: {error}") from error
+    if not isinstance(state, dict):
+        raise HookStateError(f"hook state is not a JSON object: {path}")
+    for event, value in state.items():
+        if event in HOOK_EVENTS and type(value) is not bool:
+            raise HookStateError(
+                f"hook switch {event!r} is not a boolean: {path}")
+    return state
+
+
+def _write_hooks_state(path: Path, state: dict) -> None:
+    """Persist one complete restrictive state image with crash-safe replacement."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp",
+                                    dir=path.parent)
+    tmp = Path(temporary)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(state, out, indent=1)
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass                          # Best effort on filesystems without POSIX modes.
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        if os.name != "nt":
+            try:
+                directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+            except OSError:
+                pass                      # Some filesystems cannot fsync directories.
+    finally:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def hooks_state(eng: Path, workspace: Path | None = None) -> dict:
+    path = hooks_state_path(eng, workspace)
+    with _hook_state_lock(path):
+        return _read_hooks_state(path)
+
+
+def set_hook_enabled(eng: Path, event: str, on: bool,
+                     workspace: Path | None = None) -> dict:
+    if event not in HOOK_EVENTS:
+        raise ValueError(f"no such hook event: {event}")
+    path = hooks_state_path(eng, workspace)
+    with _hook_state_lock(path):
+        state = _read_hooks_state(path)
+        state[event] = bool(on)
+        _write_hooks_state(path, state)
+    return state
+
+
 def run_hooks(eng: Path, event: str, payload: dict) -> dict:
     """Fire user scripts for an event. Event payload → stdin JSON.
     Exit 0 = allow; exit 2 = BLOCK (caller turns it into a Violation);
@@ -569,34 +719,63 @@ def run_hooks(eng: Path, event: str, payload: dict) -> dict:
     Returns {ran, blocked, note}."""
     if event not in HOOK_EVENTS:
         return {"ran": 0, "blocked": False, "note": None, "reason": None}
+    try:
+        enabled = hooks_state(eng).get(event, True)
+    except HookStateError as error:
+        # A corrupt switch file is not an absent switch file. In particular,
+        # tool_start must deny the tool when its execution controls are unknown.
+        return {"ran": 0, "blocked": True, "note": None,
+                "reason": f"hook state failed closed: {error}",
+                "error": str(error)}
+    if not enabled:
+        return {"ran": 0, "blocked": False, "note": None, "reason": None}
     body = json.dumps({"event": event, **payload}, ensure_ascii=False,
                       default=str).encode()
     ran = 0
     blocked = False
     note = None
     reason = None
-    for d in _hook_dirs(eng):
-        for script in sorted(d.glob(f"{event}.*")):
-            cmd = hook_command(script)
-            if cmd is None:
-                continue
-            ran += 1
+    for script in hook_scripts(eng, event):
+        cmd = hook_command(script)
+        if cmd is None:
+            continue
+        state_path = hooks_state_path(eng)
+        try:
+            # The enabled check and process creation are one launch
+            # decision. Once communicate() starts, the lock is released:
+            # disable may finish and this process may finish naturally,
+            # but no subsequent script can pass the next enabled check.
+            with _hook_state_lock(state_path):
+                if not _read_hooks_state(state_path).get(event, True):
+                    break
+                process = subprocess.Popen(
+                    cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, cwd=str(eng))
+        except HookStateError as error:
+            return {"ran": ran, "blocked": True, "note": note,
+                    "reason": f"hook state failed closed: {error}",
+                    "error": str(error)}
+        except Exception:
+            continue                  # Broken hook ≠ loop death
+        ran += 1
+        try:
+            stdout, stderr = process.communicate(input=body, timeout=10)
+        except Exception:
+            if process.poll() is None:
+                process.kill()
+            process.communicate()
+            continue                  # Broken hook ≠ loop death
+        if process.returncode == 2:
+            blocked = True
+            # what the hook said is why — the model is told
+            said = (stderr or stdout or b"").decode(
+                "utf-8", errors="replace").strip()
+            reason = reason or (said[:300] or f"{script.name} exit 2")
+        elif event == "tool_done" and process.returncode == 0 and stdout:
             try:
-                r = subprocess.run(cmd, input=body, capture_output=True,
-                                   timeout=10, cwd=str(eng))
+                note = json.loads(stdout.decode()).get("note")
             except Exception:
-                continue                      # Broken hook ≠ loop death
-            if r.returncode == 2:
-                blocked = True
-                # what the hook said is why — the model is told
-                said = (r.stderr or r.stdout or b"").decode(
-                    "utf-8", errors="replace").strip()
-                reason = reason or (said[:300] or f"{script.name} exit 2")
-            elif event == "tool_done" and r.returncode == 0 and r.stdout:
-                try:
-                    note = json.loads(r.stdout.decode()).get("note")
-                except Exception:
-                    note = r.stdout.decode("utf-8", errors="replace")[:200]
+                note = stdout.decode("utf-8", errors="replace")[:200]
     return {"ran": ran, "blocked": blocked, "note": note, "reason": reason}
 
 

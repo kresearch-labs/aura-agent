@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "chat": {"type": "string", "minLength": 1},
+    "name": {"type": "string", "minLength": 1},
+    "on": {"type": "boolean"}
+  },
+  "required": ["chat", "name", "on"],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

@@ -275,6 +275,30 @@ def save_aside(eng: Path, chat_id: str, name: str, text: str) -> Path:
     return p
 
 
+_SHOWN = re.compile(r"(?:^|\n)\[(?:file (?P<file>[^\n]+?)(?: \([^()\n]*\))? — [^\n]*"
+                    r"|image: (?P<image>[^\n\]]+))\](?=\n|$)")
+
+
+def shown(text: str) -> tuple[str, list[dict]]:
+    """A sent message as the person wrote it, and its files as chips — the
+    files' contents are for the model, not for the chat."""
+    first = _SHOWN.search(text)
+    if first is None:
+        return text, []
+    files, at = [], first.start()
+    while (m := _SHOWN.match(text, at)) is not None:
+        name = m["file"] or m["image"]
+        files.append({"name": name, "chip": name, "note": "image" if m["image"] else "file"})
+        at = m.end()
+        if text.startswith("\n```\n", at):          # Its contents, up to the closing fence
+            rest = [n.start() for n in _SHOWN.finditer(text, at)
+                    if text[:n.start()].endswith("\n```")]
+            at = rest[0] if rest else len(text)
+    if at < len(text):                               # Not a message Aura put together
+        return text, []
+    return text[:first.start()], files
+
+
 def aside_ref(p: Path, what: str, text: str) -> str:
     lines = text.count("\n") + 1
     return (f"[{what} — {lines:,} lines, ~{tokens(text):,} tokens — too big to put in this "

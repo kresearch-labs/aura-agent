@@ -24,6 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .. import pblocks as P
 from ..mediator import BlastRadius, Mediator, ToolSpec
 
 PROPOSE, TRAIN = "pblock_propose", "pblock_train"
@@ -211,6 +212,8 @@ def register(mediator: Mediator, dispatch: dict) -> None:
         data = str(args.get("data") or "").strip()
         if not _NAME.match(name):
             return "error: name must be lowercase letters, digits and _ (e.g. clause_risk)"
+        if name == P.PERSONAL:
+            return "refused: 'personal' is the reserved personal pblock and can't be replaced by training"
         if not purpose or not data:
             return "error: give what this pblock judges (purpose) and the kind of training data (data)"
         st = _state(mediator)
@@ -246,6 +249,8 @@ def register(mediator: Mediator, dispatch: dict) -> None:
 
     def train(args) -> str:
         name = str(args.get("name") or "").strip().lower()
+        if name == P.PERSONAL:
+            return "refused: 'personal' is the reserved personal pblock and can't be replaced by training"
         st = _state(mediator)
         if name not in st["approved"]:
             return (f"refused: the user has not answered 'Yes, train it' for '{name}' in "
@@ -258,7 +263,6 @@ def register(mediator: Mediator, dispatch: dict) -> None:
             return (f"error: no corpus plan at {spec}. Write the corpus plan (craft_truths, "
                     "dimensions, negations, vocabulary, real_records with a source each) "
                     "as the guides say; the size falls out of it.")
-        from .. import pblocks as P
         lib = P.stores_dir()
         work = lib / "training" / name
         work.mkdir(parents=True, exist_ok=True)

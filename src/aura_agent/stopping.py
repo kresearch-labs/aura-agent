@@ -13,6 +13,7 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 
 from .mediator import Violation
 from .sandbox_os import STOP, stop_requested
@@ -32,6 +33,8 @@ def stopped_text() -> str:
 # command's latest output line), shown live under the chat's activity line so
 # a long step never looks frozen. One slot: the tool the user is waiting on.
 _PROGRESS = {"text": "", "t": 0.0}
+# The desktop runs several chats at once: each one's thread sets who hears its steps
+PROGRESS_TO: ContextVar = ContextVar("aura_progress_to", default=None)
 
 
 def progress(text: str) -> None:
@@ -41,6 +44,8 @@ def progress(text: str) -> None:
         return                       # A background helper's work isn't what the user waits on
     _PROGRESS["text"] = str(text)[:300]
     _PROGRESS["t"] = time.monotonic()
+    if (hears := PROGRESS_TO.get()) is not None:
+        hears(_PROGRESS["text"])
 
 
 def current_progress(max_age: float = 15.0) -> str:

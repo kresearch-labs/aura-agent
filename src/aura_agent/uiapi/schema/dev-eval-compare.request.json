@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "before": {"type": "string", "minLength": 1},
+    "after": {"type": "string", "minLength": 1}
+  },
+  "required": ["before", "after"],
+  "additionalProperties": false
+}

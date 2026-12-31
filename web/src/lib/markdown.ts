@@ -1,83 +1,77 @@
-// markdown.ts — E.11's shape verbatim: the GFM parse, then neutralise:
-// html nodes → text, link href + image src checked, image src limited to
-// /api/v1/files/<hash> (the hub's own file-lane) — Markdown.svelte walks
-// the tree with a {#snippet} per node type; text nodes are plain text.
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfm } from "micromark-extension-gfm";
 import { gfmFromMarkdown } from "mdast-util-gfm";
-import type { Root, RootContent } from "mdast";
 
-const FILES_ONLY = /^\/api\/v1\/files\/[A-Za-z0-9-]+$/;
-const SAFE_LINK = /^(https?:|mailto:|\/(?!\/))/i;
+export type MdNode = {
+  type: string;
+  value?: string;
+  url?: string;
+  alt?: string | null;
+  lang?: string | null;
+  depth?: number;
+  ordered?: boolean;
+  start?: number | null;
+  checked?: boolean | null;
+  align?: (string | null)[];
+  position?: { start?: { offset?: number } };
+  children?: MdNode[];
+};
 
-export function parse(src: string): Root {
+// links: only these schemes render as links at all
+const SAFE_LINK = /^(https?:|mailto:)/i;
+// Images: only Aura's own file store; anything remote must never load
+const SAFE_IMAGE = /^\/api\/v1\/files\//;
+
+function plainText(node: MdNode): string {
+  if (value(node) != null) return value(node) as string;
+  return (node.children ?? []).map(plainText).join("");
+}
+function value(node: MdNode): string | undefined {
+  return node.value;
+}
+
+function neutraliseNode(node: MdNode, out: MdNode[]): void {
+  switch (node.type) {
+    case "html":
+      // raw markup is shown as the text it is, never interpreted
+      out.push({ type: "text", value: node.value ?? "" });
+      return;
+    case "link": {
+      const url = node.url ?? "";
+      if (SAFE_LINK.test(url)) out.push(node);
+      else out.push({ type: "text", value: plainText(node) });
+      return;
+    }
+    case "image": {
+      const url = node.url ?? "";
+      if (SAFE_IMAGE.test(url)) out.push(node);
+      else if (SAFE_LINK.test(url))
+        out.push({
+          type: "link",
+          url,
+          children: [{ type: "text", value: node.alt ? `${node.alt} (${url})` : url }],
+        });
+      else out.push({ type: "text", value: node.alt ? `${node.alt} (${url})` : url });
+      return;
+    }
+    default: {
+      if (node.children) {
+        const kids: MdNode[] = [];
+        for (const c of node.children) neutraliseNode(c, kids);
+        out.push({ ...node, children: kids });
+      } else {
+        out.push(node);
+      }
+    }
+  }
+}
+
+export function parse(src: string): MdNode {
   const tree = fromMarkdown(src, {
     extensions: [gfm()],
     mdastExtensions: [gfmFromMarkdown()],
-  });
-  nearTheDefinitions(tree);
-  return neutralise(tree);
-}
-
-function nearTheDefinitions(root: Root): void {
-  const walkD = (node: Root | RootContent): void => {
-    if ("children" in node && Array.isArray(node.children)) {
-      const kept: RootContent[] = [];
-      for (const child of node.children) {
-        if (child.type === "definition") {
-          const url = (child as { url?: string }).url ?? "";
-          if (!SAFE_LINK.test(url)) continue;      // never speaks
-        }
-        walkD(child);
-        kept.push(child);
-      }
-      node.children = kept;
-    }
-  };
-  walkD(root);
-}
-
-function neutralise(root: Root): Root {
-  const walk = (node: Root | RootContent): void => {
-    if ("children" in node && Array.isArray(node.children)) {
-      const kept: RootContent[] = [];
-      for (const child of node.children) {
-        // raw HTML becomes TEXT — the doc: "html → text"
-        if (child.type === "html") {
-          kept.push({ type: "text", value: (child as { value?: string }).value ?? "" });
-          continue;
-        }
-        // link & image URL policy
-        if (child.type === "link") {
-          const url = (child as { url?: string }).url ?? "";
-          if (!SAFE_LINK.test(url)) {
-            // Demote to the children — THROUGH the policy, not around it
-            const inner = { children:
-              [...((child as { children?: RootContent[] }).children ?? [])] };
-            walk(inner as Root);
-            for (const t of inner.children) kept.push(t);
-            continue;
-          }
-          walk(child);
-          kept.push(child);
-          continue;
-        }
-        if (child.type === "image") {
-          const img = child as { url?: string; alt?: string };
-          if (!img.url || !FILES_ONLY.test(img.url)) {
-            kept.push({ type: "text", value: img.alt ?? "image" });
-            continue;                // out-of-lane sources become text
-          }
-          walk(child);
-          kept.push(child);
-          continue;
-        }
-        walk(child);
-        kept.push(child);
-      }
-      node.children = kept;
-    }
-  };
-  walk(root);
-  return root;
+  }) as unknown as MdNode;
+  const out: MdNode[] = [];
+  for (const c of tree.children ?? []) neutraliseNode(c, out);
+  return { type: "root", children: out };
 }

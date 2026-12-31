@@ -111,7 +111,7 @@ def finding_card(rec: dict, scale: str = "full") -> str:
                      f"(re-run the PROOF command from a clean state)")
     if scale == "key":
         # exec-summary strip: MEANS+PROOF only
-        cut = lines.index("NEXT")
+        cut = next(i for i, line in enumerate(lines) if line.startswith("NEXT"))
         return "\n".join(lines[:cut])
     return "\n".join(lines)
 

@@ -81,6 +81,14 @@ class RunReceipt:
         if not ok:
             self.data["tool_errors"] += 1
 
+    def record_guard(self, name: str, usage: dict | None) -> None:
+        """Record a guard that really returned, without inventing native usage."""
+        from .usage_stats import add_native_usage, new_native_usage
+        native = new_native_usage()
+        add_native_usage(native, usage)
+        self.data.setdefault("guards", []).append(
+            {"name": str(name), "native": native})
+
     # ------------------------------------------------------------- outputs
     def record_output(self, path: Path) -> None:
         """Hash a file the run produced (content-addressed, Nettle-style)."""
@@ -228,6 +236,31 @@ def _sha_sha(path: Path) -> str:
         return _sha(path.read_bytes())
     except OSError:
         return "?"
+
+
+def guard_usage_audit(receipt: dict) -> dict:
+    """Native uncached input spent by guards whose calls actually returned.
+
+    Missing usage/cache fields stay unavailable. Mixed native and unreported
+    calls are explicit rather than being silently treated as zero-token work.
+    """
+    guards = list((receipt or {}).get("guards") or [])
+    empty = {"calls": len(guards), "native": False, "input_tokens": None,
+             "cached_tokens": None, "uncached_input_tokens": None}
+    native = [g.get("native") or {} for g in guards]
+    measured = [n for n in native if n.get("native_calls")]
+    if not measured:
+        return empty
+    status = True if len(measured) == len(guards) else "partial"
+    prompt = sum(int(n.get("prompt") or 0) for n in measured)
+    fully_cached = len(measured) == len(guards) and all(
+        n.get("cache_reports") == n.get("native_calls")
+        and n.get("cached") is not None for n in measured)
+    cached = sum(int(n.get("cached") or 0) for n in measured) if fully_cached else None
+    return {"calls": len(guards), "native": status, "input_tokens": prompt,
+            "cached_tokens": cached,
+            "uncached_input_tokens": max(0, prompt - cached)
+            if cached is not None else None}
 
 
 def render_summary(rec: dict) -> str:

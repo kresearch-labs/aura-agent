@@ -308,13 +308,66 @@ def _engine(headless: bool = True):
 def close() -> None:
     eng = _STATE.get("engine")
     if eng is not None:
+        now = view_state(str(_STATE.get("chat") or ""))          # The last page stays to look at
+        if now["url"] not in ("", "about:blank"):
+            _STATE["past"] = {k: now[k] for k in ("url", "jpeg", "chat") if now.get(k)}
         eng.close()
-    _STATE.update(engine=None, refs={}, last=[], submits=set(), vault=False)
+    _STATE.update(engine=None, refs={}, last=[], submits=set(), vault=False, shot=None)
     try:
         from .. import site_vault
         site_vault.forget_filled()
     except Exception:                                    # noqa: BLE001
         pass
+
+
+def view_state(chat: str = "") -> dict:
+    """The browser tab's payload (the panel's view route): what the page
+    shows, never a vault value — every string passes through scrub so a
+    filled value can't ride the tab."""
+    from .. import site_vault
+    eng = _STATE.get("engine")
+    if eng is None:                                      # Closed: its last page, for its own chat
+        past = _STATE.get("past") or {}
+        yours = bool(past) and past.get("chat", "") in ("", chat)
+        return {"running": False, "url": "", "login": {}, "last": [], "yours": yours,
+                **(past if yours else {})}
+    owner = str(_STATE.get("chat") or "")
+    if owner and chat != owner:
+        return {"running": True, "url": "", "login": {}, "last": [], "yours": False}
+    url = ""
+    jpeg = None
+    if isinstance(eng, _OwnThread):
+        # Asked from the page's own thread. While an action runs, the last
+        # picture stays: this view never waits for the browser.
+        if not eng.busy:
+            try:
+                url = eng._call(eng._eng.url, _wait=3)
+                _STATE["shot"] = (url, eng._call(eng._eng.screenshot, _wait=5))
+            except Exception:                            # noqa: BLE001 - shot rides when it can
+                pass
+        last_url, jpeg = _STATE.get("shot") or ("", None)
+        url = url or str(last_url)
+    elif eng is not None:
+        page = getattr(eng, "page", None)
+        if page is not None:
+            url = str(getattr(page, "url", "") or "")
+            try:
+                jpeg = page.screenshot()
+            except Exception:                            # noqa: BLE001 - shot rides when it can
+                jpeg = None
+    login = _STATE.get("login") or {}
+    out: dict = {
+        "running": True,
+        "yours": True,
+        "chat": owner,
+        "url": site_vault.scrub(url),
+        "login": {k: site_vault.scrub(v) for k, v in login.items()}
+                 if isinstance(login, dict) else {},
+        "last": [site_vault.scrub(ln) for ln in _STATE.get("last") or []],
+    }
+    if jpeg:
+        out["jpeg"] = jpeg
+    return out
 
 
 def snapshot_lines(aria: str) -> tuple[list[str], dict, set]:
@@ -446,6 +499,8 @@ def register(mediator: Mediator, dispatch: dict) -> None:
         if ENGINE_FACTORY is None and not playwright_available():
             return json.dumps({"status": "unavailable", "message": browser_missing_msg()})
         eng = _engine(bool(args.get("headless", True)) and not _show())
+        from ..undo_log import chat_of
+        _STATE["chat"] = chat_of(mediator)
         results = []
         for i, act in enumerate(actions):
             op = act.get("op")

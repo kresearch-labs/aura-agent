@@ -11,8 +11,148 @@ never break it.
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
+
+
+_LOCK_WAIT = 2.0
+
+
+def _lock(stream) -> bool:
+    """Take the same audit-file lock as sessions.locked_append."""
+    started = time.monotonic()
+    while True:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            if time.monotonic() - started >= _LOCK_WAIT:
+                return False
+            time.sleep(0.02)
+
+
+def _unlock(stream) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+def append_record(path: Path, record: dict) -> None:
+    """Append one mediator record, sealing it to the preceding sealed record.
+
+    Reading the predecessor and writing happen under the shared audit-file lock,
+    so concurrent project writers cannot silently fork the new verifiable suffix.
+    A writer that cannot get the lock retains the old unsealed-record behavior;
+    verification then says that link is unavailable instead of inventing a pass.
+    """
+    from .receipts import _digest_obj
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as stream:
+        locked = _lock(stream)
+        line_record = dict(record)
+        if locked:
+            stream.seek(0)
+            previous_sha = None
+            for raw in reversed(stream.read().decode("utf-8", errors="replace").splitlines()):
+                if not raw.strip():
+                    continue
+                try:
+                    previous = json.loads(raw)
+                except json.JSONDecodeError:
+                    break
+                if isinstance(previous, dict):
+                    previous_sha = previous.get("self_sha")
+                break
+            line_record.pop("self_sha", None)
+            line_record.pop("prev_sha", None)
+            if previous_sha:
+                line_record["prev_sha"] = previous_sha
+            line_record["self_sha"] = _digest_obj(line_record)
+        stream.seek(0, os.SEEK_END)
+        stream.write((json.dumps(line_record, ensure_ascii=False) + "\n").encode("utf-8"))
+        stream.flush()
+        if locked:
+            _unlock(stream)
+
+
+def verify_chain(eng: Path) -> dict:
+    """Verify the audit log's sealed suffix without blessing legacy JSONL rows.
+
+    Old audit records carry no content/link fingerprints. They remain visible in
+    the timeline and are counted as legacy, but cannot produce an intact verdict.
+    Malformed records are verification failures rather than being skipped like
+    the narrative-only loader.
+    """
+    from .receipts import _digest_obj
+
+    path = Path(eng) / "audit.jsonl"
+    breaks: list[dict] = []
+    total = checked = legacy = 0
+    previous_sha = None
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    except OSError:
+        lines = []
+        breaks.append({"line": 0, "reason": "unreadable"})
+    for number, raw in enumerate(lines, 1):
+        if not raw.strip():
+            continue
+        try:
+            record = json.loads(raw)
+            if not isinstance(record, dict):
+                raise ValueError("record is not an object")
+        except (json.JSONDecodeError, ValueError):
+            breaks.append({"line": number, "reason": "unreadable"})
+            previous_sha = None
+            continue
+        total += 1
+        own = record.get("self_sha")
+        if not isinstance(own, str) or not own:
+            legacy += 1
+            previous_sha = None
+            continue
+        checked += 1
+        unsigned = dict(record)
+        unsigned.pop("self_sha", None)
+        if own != _digest_obj(unsigned):
+            breaks.append({"line": number, "reason": "content changed"})
+        linked = record.get("prev_sha")
+        if previous_sha is not None and linked != previous_sha:
+            breaks.append({"line": number, "reason": "chain break",
+                           "expected_prev": previous_sha})
+        elif previous_sha is None and linked:
+            breaks.append({"line": number, "reason": "chain break",
+                           "expected_prev": "no sealed predecessor"})
+        previous_sha = own
+    available = bool(checked or breaks)
+    note = "no audit actions recorded"
+    if breaks:
+        note = "audit chain verification found unreadable, changed or unlinked records"
+    elif not checked and legacy:
+        note = "audit integrity unavailable: legacy records have no tamper-evident links"
+    elif checked and legacy:
+        note = f"sealed audit links verified; {legacy} legacy record(s) remain unavailable"
+    elif checked:
+        note = "tamper-evident audit links verified"
+    return {"ok": available and not breaks, "available": available,
+            "checked": checked, "total": total, "legacy": legacy,
+            "breaks": breaks, "note": note}
 
 
 def _load(eng) -> list[dict]:
@@ -41,6 +181,36 @@ def is_note(status: str) -> bool:
     action itself has its own line, so this one never counts as another."""
     return (status.startswith("OK_") and not status.startswith("OK_SLOW")) \
         or status.startswith("HOOK_NOTE")
+
+
+_ALLOWED = {"OK_APPROVED": "you allowed it", "OK_SCOPE": "you allowed it", "OK_OUTSIDE": "you allowed it",
+            "OK_GRANT": "allowed earlier", "OK_BOX": "ran in the safe box"}
+_STOPPED = {"REFUSED_OPERATOR": "you didn't allow it", "REFUSED_MODE": "not allowed while planning",
+            "REFUSED_SCOPE": "this address isn't allowed", "REFUSED_HOOK": "one of your hooks stopped it",
+            "REFUSED_OUTSIDE": "outside the project folder", "REFUSED_ASSIST": "it needed your yes",
+            "REFUSED_PACK": "not part of this kind of task", "REFUSED_PATH": "this file is protected"}
+
+
+def history(rows: list[dict], limit: int = 60) -> list[dict]:
+    """The actions in plain words, newest first: {ts, call, target, state, why}.
+    state: done | stopped | failed."""
+    out: list[dict] = []
+    allowed: dict[str, str] = {}
+    for r in rows:
+        status, call = str(r.get("status", "")), str(r.get("call") or "?")
+        head = status.split(":", 1)[0]
+        if is_note(status):
+            if head == "HOOK_NOTE" and out:
+                out[-1]["why"] = " ".join(("hook: " + status.partition(":")[2]).split())[:160]
+            elif head in _ALLOWED:
+                allowed[call] = _ALLOWED[head]
+            continue
+        state = "done" if status.startswith("OK") else "stopped" if head.startswith("REFUSED") else "failed"
+        why = (allowed.pop(call, "") if state == "done" else _STOPPED.get(head, "stopped") if state == "stopped"
+               else (status.split(":") + [""])[1])
+        out.append({"ts": r.get("ts"), "call": call, "target": str(r.get("target") or "")[:200],
+                    "state": state, "why": why})
+    return out[::-1][:limit]
 
 
 def chain_summary(rows: list[dict]) -> list[dict]:
@@ -85,8 +255,8 @@ def chain_view(eng, limit: int = 40) -> str:
             lines.append(f"  ✘ {ts}  {call:14s} {target} — outside what "
                          "I'm allowed to touch")
         elif status.startswith("REFUSED"):
-            reason = status.split(":", 1)[-1] if ":" in status else ""
-            extra = f" — {reason[:48]}" if reason and reason != status else ""
+            reason = status.split(":", 1)[-1] if ":" in status else status
+            extra = f" — {reason[:48]}" if reason else ""
             lines.append(f"  ✘ {ts}  {call:14s} {target} — blocked{extra}")
         else:
             lines.append(f"  · {ts}  {call:14s} {target} — {' '.join(status.split())[:40]}")

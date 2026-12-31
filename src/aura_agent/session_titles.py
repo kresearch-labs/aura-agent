@@ -1,8 +1,9 @@
-"""session_titles.py — human-readable session titles + markdown export.
+"""session_titles.py — human-readable session titles + transcript export.
 
 Title = humanized slug from the filename (auto-titled from the first user
 message at creation — new_session already slugs it). Export = session jsonl →
-readable markdown transcript (roles, tool calls, results).
+readable markdown transcript (roles, tool calls, results), or the canonical
+JSONL records unchanged before the caller's shared secret-scrubbing pass.
 """
 from __future__ import annotations
 
@@ -18,6 +19,11 @@ def session_title(filename: str) -> str:
     stem = re.sub(r"^\d{8}-\d{6}-", "", stem)
     return (stem.replace("-", " ").replace("_", " ").strip()
             or "(untitled)")
+
+
+def export_jsonl(session_path: Path) -> str:
+    """Return the session's canonical JSONL records, not a Markdown rendering."""
+    return session_path.read_text(encoding="utf-8")
 
 
 def export_markdown(session_path: Path, title: str | None = None) -> str:

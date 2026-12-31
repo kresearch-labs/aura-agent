@@ -305,8 +305,13 @@ def register(mediator: Mediator, dispatch: dict) -> None:
         except (TypeError, ValueError):
             want = 1
         try:
-            from ..config import resolve_settings
-            cap = resolve_settings().web_depth
+            loop = getattr(mediator, "_loop", None)
+            settings = getattr(loop, "settings", None)
+            if settings is not None:
+                cap = getattr(settings, "web_depth", 100)
+            else:
+                from ..config import resolve_settings
+                cap = resolve_settings().web_depth
         except Exception:                            # noqa: BLE001
             cap = 100
         if cap:

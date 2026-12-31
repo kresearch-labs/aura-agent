@@ -1680,6 +1680,15 @@ def _mcp_entry(sp: dict) -> dict | None:
     return None
 
 
+def _left_behind(skills: Path, memories) -> list[str]:
+    """What another agent has that this import doesn't bring, in plain words."""
+    n = len(list(skills.glob("*/SKILL.md")))
+    m = len({p.parent for p in memories})
+    return ([f"{n} skill{'s' * (n != 1)} (outside code — review one, then add it in Library "
+             "or with aura skills add --local)"] if n else []) + (
+            [f"memories it kept for {m} project{'s' * (m != 1)}"] if m else [])
+
+
 def find_agents(home: Path | None = None, env: dict | None = None) -> dict:
     """What each other agent on this machine has that Aura can bring over:
     {agent: {"where", "instructions": [(file, text)], "memory": [(file, text)],
@@ -1709,6 +1718,7 @@ def find_agents(home: Path | None = None, env: dict | None = None) -> dict:
                 e = _mcp_entry(sp)
                 if e:
                     cl["project_mcp"].setdefault(folder, {}).setdefault(n, e)
+    cl["not"] += _left_behind(cdir / "skills", cdir.glob("projects/*/memory/*.md"))
     if cl["instructions"] or cl["mcp"] or cl["project_mcp"] or cdir.is_dir() or cfiles:
         out["claude-code"] = cl
     xdir = Path(env.get("CODEX_HOME") or (h / ".codex"))
@@ -1728,6 +1738,7 @@ def find_agents(home: Path | None = None, env: dict | None = None) -> dict:
             e = _mcp_entry(sp)
             if e:
                 cx["mcp"][n] = e
+    cx["not"] += _left_behind(xdir / "skills", (xdir / "memories").glob("*.md"))
     if cx["instructions"] or cx["mcp"] or xdir.is_dir():
         out["codex"] = cx
     hd = h / ".hermes"
@@ -2331,6 +2342,29 @@ STEPS: list[Step] = [
     Step("team", 9, "Team work", True, "aura setup team  ·  aura teams",
          asks=_team_asks, save=_team_save, check=_team_check),
 ]
+
+# ------------------------------------------------------------ open the app --
+def _app_check(ctx) -> Proof:
+    """the app command is real: the app ships with the package, so
+    `python -m aura_agent app` opens it on a plain machine (the UI may be
+    unbuilt; the command then serves the no-UI warning, it never fails)."""
+    try:
+        import importlib.util
+        have = importlib.util.find_spec("aura_agent.uiserver") is not None \
+            and importlib.util.find_spec("aura_agent") is not None
+    except Exception:                                # noqa: BLE001
+        have = False
+    if have:
+        return Proof(True, "aura app command ready — open the app with: "
+                           "python -m aura_agent app")
+    return Proof(False, "the app module is missing (the package did not install)",
+                 "reinstall the package, then open the app",
+                 "pip install -e .   then:  python -m aura_agent app")
+
+
+STEPS.append(Step("app", 10, "Open the app", False, "python -m aura_agent app",
+                  check=_app_check))
+
 from .editions import teams_present as _teams_present  # noqa: E402
 if not _teams_present():                    # Shipped without Aura Teams
     STEPS = [s for s in STEPS if s.id != "team"]

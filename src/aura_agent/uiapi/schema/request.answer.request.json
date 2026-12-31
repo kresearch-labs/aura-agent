@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "hash": {
+      "type": "string",
+      "minLength": 32,
+      "maxLength": 32
+    },
+    "answer": {},
+    "reason": {
+      "type": "string",
+      "maxLength": 2000
+    }
+  },
+  "required": [
+    "hash",
+    "answer"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

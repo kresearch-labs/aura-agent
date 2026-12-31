@@ -21,17 +21,135 @@ not match the jsonl is ignored and the chat is read from the start.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import re
 import shutil
+import threading
 import time
+import weakref
 from pathlib import Path
+
+_LAZY_PATHS: set[Path] = set()
+_LAZY_PATH_LOCK = threading.Lock()
+_LAZY_RESERVATIONS = ".lazy-reservations"
+_LAZY_ID = re.compile(r"[0-9a-f]{6,64}")
 
 _IS_WIN = os.name == "nt"
 
-VIEW_VERSION = 2
+
+class _FileReservation:
+    """A persistent marker whose live lock, not its pathname, is exclusive."""
+
+    def __init__(self, fd: int):
+        self._fd: int | None = fd
+
+    def close(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            if _IS_WIN:
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+
+def _try_file_reservation(path: Path) -> _FileReservation | None:
+    """Take a nonblocking lifetime lock without ever unlinking its marker."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0)
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(path, flags, 0o600)
+    try:
+        if _IS_WIN:
+            import msvcrt
+            if os.lseek(fd, 0, os.SEEK_END) == 0:
+                os.write(fd, b"\0")
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(fd)
+        if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            return None
+        raise
+    return _FileReservation(fd)
+
+
+def _path_reservation(sessions_dir: Path, path: Path) -> Path:
+    normalized = os.path.normcase(os.path.abspath(path))
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    return sessions_dir / _LAZY_RESERVATIONS / f"path-{digest}.lock"
+
+
+def _reserved_ids(sessions_dir: Path) -> set[str]:
+    """IDs already reserved by the lazy-allocation protocol."""
+    result = set()
+    for marker in (sessions_dir / _LAZY_RESERVATIONS).glob("id-*.lock"):
+        cid = marker.stem.removeprefix("id-")
+        if _LAZY_ID.fullmatch(cid):
+            result.add(cid)
+    return result
+
+
+def _reserve_id(sessions_dir: Path) -> tuple[str, _FileReservation]:
+    coordinator = None
+    for attempt in range(128):
+        coordinator = _try_file_reservation(
+            sessions_dir / _LAZY_RESERVATIONS / "allocation.lock")
+        if coordinator is not None:
+            break
+        time.sleep(0.005)
+    if coordinator is None:
+        raise RuntimeError("could not coordinate lazy session id allocation")
+    try:
+        for attempt in range(32):
+            cid = new_id(sessions_dir)
+            if attempt >= 4:
+                cid = hashlib.sha256(f"{cid}:{attempt}".encode("utf-8")).hexdigest()[:6]
+            if not _LAZY_ID.fullmatch(cid):
+                continue
+            used = _used_ids(sessions_dir) | _reserved_ids(sessions_dir)
+            if any(u.startswith(cid) or cid.startswith(u) for u in used if u):
+                continue
+            reservation = _try_file_reservation(
+                sessions_dir / _LAZY_RESERVATIONS / f"id-{cid}.lock")
+            if reservation is not None:
+                return cid, reservation
+    finally:
+        coordinator.close()
+    raise RuntimeError("could not reserve a unique lazy session id")
+
+
+def _discard_lazy_reservation(
+        path: Path, reservations: tuple[_FileReservation, ...] = ()) -> None:
+    """Release an unused lazy reservation without retaining the Session."""
+    with _LAZY_PATH_LOCK:
+        _LAZY_PATHS.discard(path)
+    for reservation in reservations:
+        reservation.close()
+
+
+def _release_lazy_reservation(session: "Session") -> None:
+    finalizer = getattr(session, "_lazy_finalizer", None)
+    if finalizer is not None:
+        session._lazy_finalizer = None
+        finalizer()
+
+VIEW_VERSION = 3
 VIEW_TAIL = 4096               # Bytes before the view's offset that must still match
 VIEW_FROM_BYTES = 256 * 1024   # A chat read in full this big gets a view for next time
 
@@ -99,10 +217,7 @@ def legacy_id(filename: str) -> str:
     return hashlib.sha1(Path(filename).stem.encode("utf-8")).hexdigest()[:6]
 
 
-def new_id(sessions_dir: Path | None = None) -> str:
-    """A new chat's id: 6 random hex characters, not one already in use in
-    this project (a 7th when the 6 ever run out of room)."""
-    import secrets
+def _used_ids(sessions_dir: Path | None) -> set[str]:
     used: set[str] = set()
     try:
         if sessions_dir is not None and Path(sessions_dir).exists():
@@ -110,6 +225,14 @@ def new_id(sessions_dir: Path | None = None) -> str:
             used = {s.get("id", "") for s in list_sessions(Path(sessions_dir).parent)}
     except Exception:                                # noqa: BLE001
         used = set()
+    return used
+
+
+def new_id(sessions_dir: Path | None = None) -> str:
+    """A new chat's id: 6 random hex characters, not one already in use in
+    this project (a 7th when the 6 ever run out of room)."""
+    import secrets
+    used = _used_ids(sessions_dir)
     for n in (6, 6, 6, 7, 8):
         cid = secrets.token_hex(4)[:n]
         if not any(u.startswith(cid) or cid.startswith(u) for u in used if u):
@@ -122,10 +245,12 @@ def slugify(s: str, n: int = 24) -> str:
     return s[:n] or "session"
 
 
-# what a message keeps in memory; `by` (user | aura) is stripped before
-# anything is sent to the model (notes.for_wire)
-_MSG_KEYS = ("role", "content", "tool_calls", "tool_call_id", "name", "by",
+# what a message keeps in memory. The original record seq is preserved for the
+# API; internal metadata (including seq, by and ts) is stripped by
+# notes.for_wire before anything is sent to the model.
+_MSG_KEYS = ("seq", "role", "content", "tool_calls", "tool_call_id", "name", "by",
              "native",      # wire_native: thinking / reasoning to send back
+             "shown",       # What the person typed, when the text is a command's (never sent)
              "talk")        # Said in discuss mode — sent with the [TALK] label # wire_native: thinking / reasoning to send back
 
 # A tool result longer than this is kept short in the chat file (memory
@@ -136,9 +261,50 @@ _ERR_LINE = re.compile(r"(?i)(error|exception|traceback|failed|fatal|denied|not 
                        r"exit(?:ed)?(?: with)?(?: code)? [1-9])")
 
 
+def _short_structured_failure(text: str) -> str | None:
+    """Bound a canonical non-ok result without clipping its JSON syntax."""
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("status"), str) \
+            or parsed["status"] == "ok":
+        return None
+    status = parsed["status"]
+    key = "result" if parsed.get("result") else "error"
+    value = parsed.get("result") or parsed.get("error") or text
+    if not isinstance(value, str):
+        value = json.dumps(value, ensure_ascii=False, default=str)
+
+    def encoded(body: str) -> str:
+        return json.dumps({"status": status, key: body}, ensure_ascii=False)
+
+    if len(encoded(value)) <= TOOL_KEEP_CHARS:
+        return encoded(value)
+    lo, hi = 0, len(value)
+    best = None
+    while lo <= hi:
+        keep = (lo + hi) // 2
+        head = min(500, keep)
+        tail_start = max(head, len(value) - keep + head)
+        candidate = value[:head]
+        if keep < len(value):
+            candidate += " …[truncated]… "
+        candidate += value[tail_start:]
+        if len(encoded(candidate)) <= TOOL_KEEP_CHARS:
+            best = candidate
+            lo = keep + 1
+        else:
+            hi = keep - 1
+    return encoded(best) if best is not None else None
+
+
 def short_tool_output(text: str) -> str:
     """How a long tool output is kept in the chat file: its start, its error
     lines (whether it worked), and how much was left out."""
+    structured = _short_structured_failure(text)
+    if structured is not None:
+        return structured
     lines = text.splitlines()
     errs = [ln.strip()[:200] for ln in lines if _ERR_LINE.search(ln)][:6]
     head = text[:500].rstrip()
@@ -148,8 +314,9 @@ def short_tool_output(text: str) -> str:
 
 
 class Session:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, persist_view: bool = True):
         self.path = path
+        self._persist_view = persist_view
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.seq = 0
         self.messages: list[dict] = []
@@ -162,6 +329,7 @@ class Session:
         # Chat-lived state (mode, allowances, nos) — the newest
         # `chatstate` record in the file wins (see record_chat_state).
         self.chat_state: dict = {}
+        self.branch_epoch: int = 0       # Transcript branch generation (rewinds)
         # a new chat holds its lines until the user's first message: opening
         # Aura and leaving writes nothing (hold())
         self._held: list[str] | None = None
@@ -175,6 +343,8 @@ class Session:
         self._head_dirty: set[str] = set()
         self._kinds_seen: set[str] = set()
         self._size = None
+        self._reserved_id: str | None = None
+        self._lazy_finalizer = None
         self.part = 1                    # Which part of the chat this file is
         self._load()
 
@@ -200,7 +370,8 @@ class Session:
                     continue  # Partial write from a crash — skip
                 self._take(rec)
         self._fill_missing_kinds()
-        if not start and self.compacts and self.path.stat().st_size > VIEW_FROM_BYTES:
+        if (self._persist_view and not start and self.compacts
+                and self.path.stat().st_size > VIEW_FROM_BYTES):
             self._save_view()               # The next open starts from here
 
     def _fill_missing_kinds(self) -> None:
@@ -227,7 +398,7 @@ class Session:
             pass
 
     _HEAD_KINDS = frozenset(
-        {"meta", "title", "settings", "flags", "chatstate"})
+        {"meta", "title", "settings", "flags", "chatstate", "branch"})
 
     def _take(self, rec: dict) -> None:
         """One jsonl record into the in-memory state."""
@@ -251,11 +422,15 @@ class Session:
                 self.meta = {k: rec.get(k) for k in ("id", "created", "parent", "forked_at")}
             return
         if rec.get("record") == "flags":
-            self.flags.update({k: bool(v) for k, v in (rec.get("flags") or {}).items()})
+            self.flags.update({k: v if k == "copy" else bool(v)
+                               for k, v in (rec.get("flags") or {}).items()})
             return
         if rec.get("record") == "chatstate":
             if isinstance(rec.get("state"), dict):
                 self.chat_state = dict(rec["state"])   # The newest record wins
+            return
+        if rec.get("record") == "branch":
+            self.branch_epoch = max(self.branch_epoch, int(rec.get("epoch") or 0))
             return
         if rec.get("record") == "part":
             self.part = int(rec.get("n") or 1)
@@ -267,9 +442,9 @@ class Session:
             return
         msg = {k: v for k, v in rec.items()
                if k in _MSG_KEYS and v is not None}
-        if rec.get("ts") and msg.get("role") == "user":
+        if rec.get("ts") and msg.get("role") in ("user", "assistant", "tool"):
             from .notes import is_users_words
-            if is_users_words(rec):
+            if msg.get("role") in ("assistant", "tool") or is_users_words(rec):
                 msg["ts"] = rec["ts"]
         if msg.get("role"):
             self.messages.append(msg)
@@ -291,8 +466,9 @@ class Session:
                 if rec.get("record"):
                     continue
                 m = {k: v for k, v in rec.items() if k in _MSG_KEYS and v is not None}
-                if rec.get("ts") and m.get("role") == "user" and is_users_words(rec):
-                    m["ts"] = rec["ts"]
+                if rec.get("ts") and m.get("role") in ("user", "assistant", "tool"):
+                    if m.get("role") in ("assistant", "tool") or is_users_words(rec):
+                        m["ts"] = rec["ts"]
                 # the roll counted only the chat (system blocks are not carried):
                 # read back the same kind, or the count is off
                 if m.get("role") and m.get("role") != "system":
@@ -328,6 +504,7 @@ class Session:
             self.compacts = list(v.get("compacts") or [])
             self.settings = dict(v.get("settings") or {})
             self.chat_state = dict(v.get("chat_state") or {})
+            self.branch_epoch = int(v.get("branch_epoch") or 0)
             self.title = str(v.get("title") or "")
             self.meta = dict(v.get("meta") or {})
             self.flags = dict(v.get("flags") or {})
@@ -340,6 +517,7 @@ class Session:
             self.seq, self.messages, self.compacts = 0, [], []
             self.settings, self.title, self.meta, self.flags = {}, "", {}, {}
             self.chat_state = {}
+            self.branch_epoch = 0
             return 0
 
     def _save_view(self) -> None:
@@ -350,6 +528,7 @@ class Session:
             v = {"v": VIEW_VERSION, "offset": off, "tail": self._tail_hash(off),
                  "seq": self.seq, "messages": self.messages, "compacts": self.compacts,
                  "settings": self.settings, "chat_state": self.chat_state,
+                 "branch_epoch": self.branch_epoch,
                  "title": self.title, "meta": self.meta,
                  "flags": self.flags}
             tmp = self.view_path.with_suffix(".tmp")
@@ -423,12 +602,33 @@ class Session:
         the first time it is opened (ensure_meta)."""
         return str(self.meta.get("id") or legacy_id(self.path.name))
 
+    def native_usage(self) -> dict:
+        """Native provider totals across every raw part, including compacted turns.
+
+        No provider usage means zero calls, not an estimate; omitted cache fields
+        remain None so resumed synthetic sessions cannot become cache hits.
+        """
+        from .usage_stats import add_native_usage, new_native_usage
+        total = new_native_usage()
+        for record in self._records():
+            if record.get("role") != "assistant":
+                continue
+            parts = record.get("usage_parts")
+            if isinstance(parts, list):
+                for usage in parts:
+                    if isinstance(usage, dict):
+                        add_native_usage(total, usage)
+            elif record.get("usage"):
+                add_native_usage(total, record["usage"])
+        return total
+
     def ensure_meta(self, parent: str = "", forked_at: int = 0) -> None:
         """Write the chat's own record if it has none yet."""
         if self.meta:
             return
         has = self._held is None and self.path.exists() and self.path.stat().st_size > 0
-        cid = legacy_id(self.path.name) if has else new_id(self.path.parent)
+        reserved_id, self._reserved_id = self._reserved_id, None
+        cid = legacy_id(self.path.name) if has else reserved_id or new_id(self.path.parent)
         self.meta = {"id": cid, "created": round(time.time(), 3),
                      "parent": parent or None, "forked_at": forked_at or None}
         self._head_dirty.add("meta")
@@ -437,9 +637,10 @@ class Session:
         self._write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     def record_flags(self, **flags) -> None:
-        """pinned / archived (the newest record wins on load)."""
-        flags = {k: bool(v) for k, v in flags.items()}
-        if all(self.flags.get(k, False) == v for k, v in flags.items()):
+        """pinned / archived, and `copy`: the separate git copy this chat works
+        in, by name (the newest record wins on load)."""
+        flags = {k: str(v or "") if k == "copy" else bool(v) for k, v in flags.items()}
+        if all((self.flags.get(k) or type(v)()) == v for k, v in flags.items()):
             return
         self.seq += 1
         rec = {"seq": self.seq, "ts": round(time.time(), 3), "record": "flags", "flags": flags}
@@ -494,6 +695,7 @@ class Session:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         for ln in lines:
             self._write(ln)
+        _release_lazy_reservation(self)
 
     def _write(self, line: str) -> None:
         if self._held is not None:
@@ -525,6 +727,8 @@ class Session:
                if k in _MSG_KEYS and v is not None}
         if role == "user" and kw.get("by") == "user":
             msg["ts"] = rec["ts"]           # When it arrived (notes.for_wire stamps it)
+        elif role in ("assistant", "tool"):
+            msg["ts"] = rec["ts"]           # Read-back timestamps; tool calls join results here
         self.messages.append(msg)
         return rec
 
@@ -581,21 +785,41 @@ class Session:
                 continue
         return out
 
-    def state_at_seq(self, seq: int) -> dict:
+    @staticmethod
+    def _records_are_seq_ordered(records: list[dict]) -> bool:
+        """Whether the normal replay early-exit is safe for this file chain."""
+        previous = 0
+        for rec in records:
+            current = int(rec.get("seq") or 0)
+            if current < previous:
+                return False
+            previous = current
+        return True
+
+    def state_at_seq(self, seq: int, *, preserve_history: bool = False) -> dict:
         """Full-state restore: rebuild (messages, seq, compacts) from the jsonl
         prefix up to and including `seq`. Pure replay — identical logic to
-        _load, bounded by seq.
+        _load, bounded by seq. `preserve_history` retains older raw messages
+        without applying compaction to the user-visible projection.
         """
         messages: list[dict] = []
         compacts: list[dict] = []
         max_seq = 0
         settings: dict = {}
         chat_state: dict = {}
-        for rec in self._records():
+        records = self._records()
+        ordered = self._records_are_seq_ordered(records)
+        for rec in records:
             r_seq = rec.get("seq", 0)
             if r_seq > seq:
-                break
+                if ordered:
+                    break
+                # Late head records may precede lower-seq replacement records.
+                continue
             max_seq = max(max_seq, r_seq)
+            # Legacy physical carry rows repeat a projection, not a new event.
+            if rec.get("carried"):
+                continue
             if rec.get("record") == "settings":
                 settings = rec.get("settings") or {}
                 continue
@@ -604,14 +828,15 @@ class Session:
                 continue
             if rec.get("record") == "compact":
                 compacts.append(rec)
-                messages = self._replay_compact(messages, rec)
+                if not preserve_history:
+                    messages = self._replay_compact(messages, rec)
                 continue
             # the same keys a normal load keeps — `by` too, so after a rewind
             # Aura's notes are still told apart from the user's words
             msg = {k: v for k, v in rec.items() if k in _MSG_KEYS and v is not None}
-            if rec.get("ts") and msg.get("role") == "user":
+            if rec.get("ts") and msg.get("role") in ("user", "assistant", "tool"):
                 from .notes import is_users_words
-                if is_users_words(rec):
+                if msg.get("role") in ("assistant", "tool") or is_users_words(rec):
                     msg["ts"] = rec["ts"]
             if msg.get("role"):
                 messages.append(msg)
@@ -640,26 +865,39 @@ class Session:
                            f"{time.strftime('%H%M%S')}.jsonl")
         records = self._records()
         if self.path.exists():
-            shutil.copy2(self.path, snap)
+            n = 1
+            while True:
+                try:
+                    with self.path.open("rb") as src, snap.open("xb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    shutil.copystat(self.path, snap)
+                    break
+                except FileExistsError:
+                    snap = snap_dir / (f"{self.path.stem}-pre-rewind-"
+                                       f"{time.strftime('%H%M%S')}-{n:02d}.jsonl")
+                    n += 1
         state = self.state_at_seq(seq)
         self.drop_view()                    # The file is rewritten.
-        head = [r for r in records if r.get("seq")]
         from .chat_parts import part_files
+        current_records = []
+        for line in (self.path.read_text(encoding="utf-8").splitlines()
+                     if self.path.exists() else []):
+            try:
+                current_records.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        project_current = False
         if part_files(self.path):
-            first_here = 0
-            for line in (self.path.read_text(encoding="utf-8").splitlines()
-                         if self.path.exists() else []):
-                try:
-                    first_here = int(json.loads(line).get("seq") or 0)
-                    break
-                except (ValueError, AttributeError):
-                    continue
+            first_here = next((int(r.get("seq") or 0) for r in current_records
+                               if r.get("seq")), 0)
             if seq < first_here:
-                # back into an earlier part: the chat becomes one file up to
-                # there; the parts (and their index) are kept with the snapshot
+                # Back into an earlier part: preserve all parts with the snapshot.
                 shutil.move(str(self.parts_dir), str(snap.with_suffix(".parts")))
                 self.part = 1
-        del head
+            else:
+                # Completed files stay authoritative; rewrite only this part.
+                records = current_records
+                project_current = True
         with self.path.open("w", encoding="utf-8") as f:
             for rec in records:
                 if rec.get("seq", 0) > seq:
@@ -668,10 +906,28 @@ class Session:
             for rec in records:             # The chat's own records stay
                 if rec.get("seq", 0) > seq and rec.get("record") in ("meta", "flags", "title"):
                     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        self.messages = state["messages"]
-        self.seq = state["seq"]
-        self.compacts = state["compacts"]
-        self.settings = state["settings"]
+        if project_current:
+            restored = Session(self.path)
+            self.messages = restored.messages
+            self.seq = restored.seq
+            self.compacts = restored.compacts
+            self.settings = restored.settings
+            self.chat_state = restored.chat_state
+        else:
+            self.messages = state["messages"]
+            self.seq = state["seq"]
+            self.compacts = state["compacts"]
+            self.settings = state["settings"]
+            self.chat_state = state["chat_state"]
+        # A durable generation distinguishes a replacement branch when its
+        # message sequence ids reuse the abandoned branch's identities.
+        next_epoch = self.branch_epoch + 1
+        self.seq += 1
+        self._write(json.dumps({"seq": self.seq, "ts": round(time.time(), 3),
+                                "record": "branch", "epoch": next_epoch},
+                               ensure_ascii=False) + "\n")
+        self.branch_epoch = next_epoch
+        self._head_dirty.add("branch")
         return str(snap)
 
     def roll_part(self, keep: list[dict], note: bool = True) -> dict | None:
@@ -700,6 +956,8 @@ class Session:
              if self.flags else None),
             (("chatstate", lambda: {"record": "chatstate", "state": self.chat_state})
              if self.chat_state else None),
+            (("branch", lambda: {"record": "branch", "epoch": self.branch_epoch})
+             if self.branch_epoch else None),
         )
         lines = []
         for entry in ordered:
@@ -762,10 +1020,14 @@ class Session:
         branch = Session(dest_dir / (
             f"{time.strftime('%Y%m%d-%H%M%S')}-{slugify(label)}.jsonl"))
         branch.path.touch()
+        records = self._records()
+        ordered = self._records_are_seq_ordered(records)
         with branch.path.open("w", encoding="utf-8") as f:
-            for rec in self._records():
+            for rec in records:
                 if rec.get("seq", 0) > seq:
-                    break
+                    if ordered:
+                        break
+                    continue
                 if rec.get("record") in ("meta", "flags", "title"):
                     continue               # The parent's id, pins and title stay its own
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -776,21 +1038,59 @@ class Session:
         branch.ensure_meta(parent=self.id, forked_at=seq)
         if self.title:
             branch.record_title(f"{self.title} (fork)", by="fork")
+        if self.flags.get("copy"):         # It goes on where this chat works
+            branch.record_flags(copy=self.flags["copy"])
         return branch
 
 
 def new_session(sessions_dir: Path, task: str, lazy: bool = False) -> Session:
     ts = time.strftime("%Y%m%d-%H%M%S")
-    s = Session(sessions_dir / f"{ts}-{slugify(task)}.jsonl")
-    n = 1
-    while s.path.exists():
-        s = Session(sessions_dir / f"{ts}-{n:02d}-{slugify(task)}.jsonl")
-        n += 1
-    if lazy:
-        s.hold()                    # Written at the first message
-    else:
-        s.path.touch()              # Touch: empty session still listable
-    s.ensure_meta()                 # Its id, from the first line on
+    with _LAZY_PATH_LOCK:
+        if lazy:
+            n = 0
+            while True:
+                prefix = ts if n == 0 else f"{ts}-{n:02d}"
+                path = sessions_dir / f"{prefix}-{slugify(task)}.jsonl"
+                n += 1
+                if path.exists() or path in _LAZY_PATHS:
+                    continue
+                path_reservation = _try_file_reservation(
+                    _path_reservation(sessions_dir, path))
+                if path_reservation is None:
+                    continue
+                id_reservation = None
+                try:
+                    if path.exists():
+                        path_reservation.close()
+                        continue
+                    s = Session(path)
+                    cid, id_reservation = _reserve_id(sessions_dir)
+                    s._reserved_id = cid
+                    _LAZY_PATHS.add(path)
+                    s._lazy_finalizer = weakref.finalize(
+                        s, _discard_lazy_reservation, path,
+                        (path_reservation, id_reservation))
+                    s.hold()
+                except Exception:
+                    _LAZY_PATHS.discard(path)
+                    path_reservation.close()
+                    if id_reservation is not None:
+                        id_reservation.close()
+                    raise
+                break
+        else:
+            s = Session(sessions_dir / f"{ts}-{slugify(task)}.jsonl")
+            n = 1
+            while s.path.exists() or s.path in _LAZY_PATHS:
+                s = Session(sessions_dir / f"{ts}-{n:02d}-{slugify(task)}.jsonl")
+                n += 1
+            s.path.touch()
+    try:
+        s.ensure_meta()
+    except Exception:
+        if lazy:
+            _release_lazy_reservation(s)
+        raise
     return s
 
 

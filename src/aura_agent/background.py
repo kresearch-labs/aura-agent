@@ -38,7 +38,7 @@ def spawn_background(parent_root: Path, profile, scope,
                      audit_path: Path, task: str, name: str = "sub",
                      max_steps: int | None = None, role: dict | None = None,
                      steer_queue: list[str] | None = None,
-                     owner: str = "") -> dict:
+                     workspace: Path | None = None, owner: str = "") -> dict:
     """Start a child in a daemon thread. Returns the handle dict at once:
     {handle, name, root, session(dir), status='running', steer: queue}."""
     role = role or {}
@@ -71,6 +71,8 @@ def spawn_background(parent_root: Path, profile, scope,
         lane_profile = lanes.get(lane, profile)
 
     from .paths import workspace_for as _workspace_for
+    stop_switch = threading.Event()
+    handle["_switch"] = stop_switch
 
     def _run():
         from .sandbox_os import detach_from_user_stop
@@ -80,14 +82,15 @@ def spawn_background(parent_root: Path, profile, scope,
                                audit_path, task, name=name,
                                max_steps=max_steps, role=role,
                                steer_queue=handle["steer"],
-                               workspace=_workspace_for(parent_root),
-                               stop_with_user=False)
+                               workspace=workspace or _workspace_for(parent_root),
+                               stop_with_user=False,
+                               kill_check=stop_switch.is_set)
             handle["summary"] = out.get("summary", "")
             handle["steps"] = out.get("steps")
             handle["changes"] = out.get("changes") or []
             handle["write"] = bool(role.get("write"))
             handle["session"] = out.get("session", "")
-            handle["status"] = "done"
+            handle["status"] = "stopped" if stop_switch.is_set() else "done"
         except Exception as e:                 # Child failure ≠ registry death
             handle["status"] = "failed"
             handle["error"] = f"{type(e).__name__}: {e}"
@@ -106,15 +109,38 @@ def list_handles() -> list[dict]:
                 for h in _HANDLES.values()]
 
 
-def steer(h_id: str, message: str) -> bool:
-    """Live steer: append into a RUNNING child's queue. Returns False when
-    the child already finished (the steer would never be consumed)."""
+def steer(h_id: str, message: str | None) -> bool:
+    """Queue non-empty guidance in a running child's existing delegate list."""
+    if not isinstance(message, str) or not message.strip():
+        return False
     with _LOCK:
         h = _HANDLES.get(h_id)
         if h is None or h["status"] != "running":
             return False
         h["steer"].append(message)
         return True
+
+
+def stop(h_id: str) -> bool:
+    """Request a background child's stop. True when the id is known (the
+    child's loop honours the kill check at its next step and the handle
+    settles to 'stopped'); False for an unknown id."""
+    with _LOCK:
+        h = _HANDLES.get(h_id)
+        if h is None:
+            return False
+    h["_switch"].set()
+    return True
+
+
+def collect(h_id: str) -> dict | None:
+    """A finished handle's dict (sans the thread) for the panel's collect
+    route; None when the id is unknown or the child still runs."""
+    with _LOCK:
+        h = _HANDLES.get(h_id)
+        if h is None or h["status"] == "running":
+            return None
+        return {k: v for k, v in h.items() if k != "thread"}
 
 
 def drain_finished(owner: str | None = None) -> list[dict]:
@@ -127,5 +153,16 @@ def drain_finished(owner: str | None = None) -> list[dict]:
         for h in mine:
             h["_drained"] = True
     return done
+
+
+def clear_finished() -> int:
+    """Take the ended helpers off the list (their chats stay). One whose
+    result its chat hasn't been told yet is kept."""
+    with _LOCK:
+        gone = [k for k, h in _HANDLES.items() if h["status"] != "running"
+                and (h["status"] == "stopped" or h.get("_drained") or not h.get("owner"))]
+        for k in gone:
+            del _HANDLES[k]
+    return len(gone)
 
 

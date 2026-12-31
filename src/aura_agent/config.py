@@ -180,8 +180,8 @@ def resolve_settings(preset: str | None = None) -> RunSettings:
     # wrinkle = UNDISCUSSED — saved always applies for now.
     if not preset:
         for k in SETTINGS_KEYS:
-            if k in saved and saved[k] is not None:
-                vals[k] = saved[k]
+            if k in saved:
+                vals[k] = saved[k]  # Presence, not truthiness: null is explicit.
     # power-user env shadows everything
     env_map = {"tool_output": "AURA_TOOL_OUTPUT", "prune_pct": "AURA_PRUNE_PCT",
                "compact_pct": "AURA_COMPACT_PCT", "web_depth": "AURA_WEB_DEPTH",

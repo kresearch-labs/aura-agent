@@ -15,25 +15,13 @@ def _shadow_dir(eng: Path) -> Path:
     return Path(eng) / ".shadow"
 
 
-def list_snapshots(eng: Path, limit: int = 12) -> list[dict]:
-    """Newest-first snapshot timeline: {sha, file, ts}."""
-    shadow = _shadow_dir(eng)
-    out = []
-    for d in shadow.glob("*"):
-        meta = d / "meta.json"
-        if not d.is_dir() or not meta.exists():
-            continue
-        try:
-            m = json.loads(meta.read_text(encoding="utf-8"))
-            out.append({"sha": d.name, "file": m.get("file", "?"),
-                        "ts": m.get("ts", 0)})
-        except Exception:
-            continue
-    out.sort(key=lambda x: x["ts"], reverse=True)
-    return out[:limit]
+def list_snapshots(eng: Path, limit: int = 12, root: Path | None = None) -> list[dict]:
+    """Seq-ordered timeline shared with the desktop and terminal commands."""
+    from .shadow_bridge import list_snapshots as canonical
+    return canonical(eng, limit, root)
 
 
-def diff_snapshot(eng: Path, sha: str) -> str:
+def diff_snapshot(eng: Path, sha: str, root: Path | None = None) -> str:
     """Unified diff: shadowed content (before) vs current file (after)."""
     shadow = _shadow_dir(eng) / sha
     meta = shadow / "meta.json"
@@ -41,7 +29,7 @@ def diff_snapshot(eng: Path, sha: str) -> str:
         return f"no such snapshot: {sha}"
     m = json.loads(meta.read_text(encoding="utf-8"))
     from .paths import workspace_for
-    target = workspace_for(eng) / m["file"]
+    target = (root or workspace_for(eng)) / m["file"]
     before = next((f for f in shadow.iterdir() if f.name != "meta.json"), None)
     if before is None:
         return f"snapshot {sha} is empty"

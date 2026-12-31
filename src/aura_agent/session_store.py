@@ -159,7 +159,7 @@ def _scan_file(path: Path, cached: dict | None) -> dict:
     return {"offset": end, "tail": tail, "state": st}
 
 
-def list_sessions(engagement_root: Path) -> list[dict]:
+def list_sessions(engagement_root: Path, *, persist_cache: bool = True) -> list[dict]:
     """Last used first (the time of the last message), with message count,
     the user's first words, when it was made and how big it is."""
     root = Path(engagement_root)
@@ -192,7 +192,7 @@ def list_sessions(engagement_root: Path) -> list[dict]:
                     "made_ts": first_ts or f.stat().st_mtime, "used_ts": used,
                     "tokens": st["chars"] // 4,
                     "age_min": round((time.time() - used) / 60, 1)})
-    if new != old and (root / "sessions").is_dir():
+    if persist_cache and new != old and (root / "sessions").is_dir():
         try:
             tmp = cache_path.with_suffix(".tmp")
             tmp.write_text(json.dumps({"v": _LIST_CACHE_V, "files": new}, ensure_ascii=False),
@@ -222,7 +222,7 @@ def notebooks() -> list[Path]:
     return out
 
 
-def list_all_sessions(current: Path | None = None) -> list[dict]:
+def list_all_sessions(current: Path | None = None, *, persist_cache: bool = True) -> list[dict]:
     """Every chat, whatever folder it worked in — one list, last used first.
     Each row carries its notebook ("root"): a chat brings back its own folder."""
     roots = notebooks()
@@ -231,7 +231,7 @@ def list_all_sessions(current: Path | None = None) -> list[dict]:
         roots.append(Path(current))            # A same-folder notebook
     out = []
     for r in roots:
-        for s in list_sessions(r):
+        for s in list_sessions(r, persist_cache=persist_cache):
             s["root"] = str(r)
             out.append(s)
     out.sort(key=lambda s: s["used_ts"], reverse=True)
@@ -244,6 +244,24 @@ def chat_path(s: dict, fallback: Path | None = None) -> Path | None:
     for base in (root / "sessions", root):
         if (base / s["file"]).exists():
             return base / s["file"]
+    return None
+
+
+def written_id(path: Path) -> str:
+    """The id a chat file carries in its first record ("" when it has none)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return str(json.loads(f.readline()).get("id") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def helper_chat(engagement_root: Path, ref: str) -> Path | None:
+    """A helper's own chat, by its id or file name. Helpers keep their chats in
+    their own folder under the notebook, so no chat list shows them."""
+    for f in (Path(engagement_root) / "delegates").glob("*/sessions/*.jsonl"):
+        if f.stem == ref or (len(ref) >= 6 and written_id(f) == ref):
+            return f
     return None
 
 
@@ -260,7 +278,7 @@ REOPEN: dict = {}
 
 # ------------------------------------------------------------------ lookup --
 def resolve(engagement_root: Path, ref: str, include_archived: bool = True,
-            everywhere: bool = True) -> tuple[Path | None, list[dict]]:
+            everywhere: bool = True, *, persist_cache: bool = True) -> tuple[Path | None, list[dict]]:
     """A chat from what the user typed: its id (#a1b2c3, or a unique start of it,
     like git), "latest", a number from the list, its title, or its file name.
     (path, []) found; (None, candidates) when several match; (None, []) when
@@ -268,8 +286,13 @@ def resolve(engagement_root: Path, ref: str, include_archived: bool = True,
     """
     ref = (ref or "").strip()
     root = Path(engagement_root)
-    rows = list_all_sessions(root) if everywhere else list_sessions(root)
+    rows = (list_all_sessions(root, persist_cache=persist_cache) if everywhere
+            else list_sessions(root, persist_cache=persist_cache))
     chats = [s for s in rows if include_archived or not s.get("archived")]
+    if ref and not everywhere:             # The app opens a helper's chat from its result
+        helper = None if any(s.get("id") == ref for s in chats) else helper_chat(root, ref)
+        if helper is not None:
+            return helper, []
     if not ref or not chats:
         return None, []
 

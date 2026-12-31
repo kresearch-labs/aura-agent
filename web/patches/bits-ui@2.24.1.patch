@@ -1,0 +1,26 @@
+diff --git a/dist/bits/command/components/command-group-items.svelte b/dist/bits/command/components/command-group-items.svelte
+index e97e11091ec06d928dd036e0b3d87d51b49d1ad6..1b855b60506330c03e74b59d67e9efe2a3ae6255 100755
+--- a/dist/bits/command/components/command-group-items.svelte
++++ b/dist/bits/command/components/command-group-items.svelte
+@@ -25,7 +25,7 @@
+ 	const mergedProps = $derived(mergeProps(restProps, groupItemsState.props));
+ </script>
+ 
+-<div style="display: contents;">
++<div class="bits-command-group-items-wrapper">
+ 	{#if child}
+ 		{@render child({ props: mergedProps })}
+ 	{:else}
+diff --git a/dist/bits/command/components/command-item.svelte b/dist/bits/command/components/command-item.svelte
+index 9c440eac05433f69a438e897fab7e7a837176cbb..6606cea9fa2e5547347deaf8bf7f335590bf06e9 100755
+--- a/dist/bits/command/components/command-item.svelte
++++ b/dist/bits/command/components/command-item.svelte
+@@ -37,7 +37,7 @@
+ </script>
+ 
+ {#key itemState.root.key}
+-	<div style="display: contents;" data-item-wrapper data-value={itemState.trueValue}>
++	<div class="bits-command-item-wrapper" data-item-wrapper data-value={itemState.trueValue}>
+ 		{#if itemState.shouldRender}
+ 			{#if child}
+ 				{@render child({ props: mergedProps })}

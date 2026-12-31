@@ -224,7 +224,7 @@ def utf8_streams() -> None:
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 
 
-def build_agent(eng: Path, profile_name: str | None):
+def build_agent(eng: Path, profile_name: str | None, folder: Path | None = None):
     utf8_streams()
     from .config import resolve_settings
     settings = resolve_settings()   # Default layer; per-task flag = UNDISCUSSED
@@ -244,7 +244,7 @@ def build_agent(eng: Path, profile_name: str | None):
     # where files, commands and tests work. Same folder in old-style
     # engagements and when not in a project.
     from .paths import workspace_for
-    workspace = workspace_for(eng)
+    workspace = Path(folder).resolve() if folder else workspace_for(eng)
     m.work_dir = workspace
     m.same_folder = workspace == Path(eng).resolve()
     register_fs(m, workspace, shadow=eng / ".shadow")
@@ -1013,7 +1013,7 @@ def cmd_update(args) -> int:
     from .lifecycle import cmd_update as _u
     return _u(getattr(args, "from_dir", None), check_only=getattr(args, "check", False),
               rollback=getattr(args, "rollback", False), assume_yes=getattr(args, "yes", False),
-              finish=getattr(args, "finish", False))
+              finish=getattr(args, "finish", False), to=getattr(args, "to", None))
 
 
 def cmd_uninstall(args) -> int:
@@ -1997,6 +1997,12 @@ def _chat_ref(eng, ref: str | None) -> tuple[str | None, int]:
     path, many = resolve(eng, ref)
     if path is not None:
         return str(path), 0
+    import re
+    want = ref.lstrip("#")
+    if want and re.fullmatch(r"[0-9a-fA-F]{3,12}", want):
+        # A live lazy session may have no file yet. Let the owning core resolve
+        # this exact identifier/reference instead of rejecting it locally.
+        return want, 0
     if many:
         ui.warn(f"{len(many)} chats match {ref!r}: "
                 + ", ".join(f"#{s['id']}" for s in many[:6]) + " — give more of the id")
@@ -2022,10 +2028,12 @@ def cmd_chat(args) -> int:
         args.session, code = _chat_ref(eng, ref)
         if code:
             return code
-    if getattr(args, "session", None):
-        # A chat opens in its own folder, with everything it had there
+    session_arg = getattr(args, "session", None)
+    if isinstance(session_arg, str) and session_arg.endswith(".jsonl"):
+        # A chat opened by file returns to its own folder. An ID/prefix is
+        # resolved by the owning backend, never converted into notebook(.).
         from .session_store import notebook_of
-        nb = notebook_of(Path(args.session))
+        nb = notebook_of(Path(session_arg))
         if nb.is_dir() and nb.resolve() != Path(eng).resolve():
             from .paths import workspace_for
             ws = workspace_for(nb)
@@ -2089,6 +2097,12 @@ def cmd_acp(args) -> int:
 
 def cmd_selftest(args) -> int:
     from .engine.selftest import run_selftest
+    if getattr(args, "json", False):           # The desktop's own run of it
+        import json
+        rows = [{"name": r.name, "ok": bool(r.ok), "detail": str(r.detail or "")[:500]}
+                for r in run_selftest(rows=True)]
+        print("\n" + json.dumps(rows))
+        return 0
     result = run_selftest()
     print(result)
     return 0 if result.endswith("RELEASE OK") else 1
@@ -2543,6 +2557,7 @@ def _stop_all(force: bool, yes: bool, restart: bool) -> int:
     rows = R.entries()
     chats = [r for r in rows if r.get("kind") == "chat"]
     services = [r for r in rows if r.get("kind") != "chat"]
+    apps = [r for r in services if r.get("kind") == "app"]      # Chats are open inside it
     hub_up = False
     try:
         from . import teams_server as TS
@@ -2553,9 +2568,10 @@ def _stop_all(force: bool, yes: bool, restart: bool) -> int:
         print("nothing of Aura is running" + (" — nothing to restart" if restart else ""))
         return 0
     mode = "force" if force else ("safe" if yes else "")
-    if chats and not mode:
-        print(f"{len(chats)} chat{'s are' if len(chats) > 1 else ' is'} open:")
-        for r in chats:
+    if (chats or apps) and not mode:
+        print(f"{len(chats)} chat{'s are' if len(chats) > 1 else ' is'} open:" if not apps
+              else "open now:")
+        for r in chats + apps:
             print("  " + R.describe(r))
         import sys as _sys
         if not _sys.stdin.isatty():
@@ -2575,7 +2591,7 @@ def _stop_all(force: bool, yes: bool, restart: bool) -> int:
             return 1
     for r in chats + services:
         R.ask_stop(int(r["pid"]))                  # Each is asked first, even with force
-    if chats and mode == "safe":
+    if (chats or apps) and mode == "safe":
         print("asking the open chats to save and close…")
     left = R.wait_gone([int(r["pid"]) for r in chats + services],
                        timeout=5.0 if mode == "force" else 30.0)
@@ -2592,7 +2608,7 @@ def _stop_all(force: bool, yes: bool, restart: bool) -> int:
             print(f"  stopped: {R.KINDS.get(r.get('kind'), r.get('kind'))}")
         if hub_up:
             print("  stopped: team hub")
-        if chats:
+        if chats or apps:
             print("open Aura again and resume brings the chats back where they were")
         return 0
     again = services + ([{"kind": "hub"}] if hub_up else [])
@@ -2877,6 +2893,10 @@ def build_parser() -> argparse.ArgumentParser:
                        "your data and settings stay")
     upd.add_argument("--check", action="store_true", help="only say whether a newer release exists")
     upd.add_argument("--rollback", action="store_true", help="go back to the version kept from before")
+    upd.add_argument("--beta", dest="to", action="store_const", const="beta",
+                     help="get test versions from now on: new things first, still being tested")
+    upd.add_argument("--stable", dest="to", action="store_const", const="stable",
+                     help="get only finished versions from now on")
     upd.add_argument("--yes", "-y", action="store_true", help="don't ask (scripts)")
     upd.add_argument("--from", dest="from_dir", metavar="FOLDER",
                      help="install an unzipped Aura folder instead")
@@ -2991,7 +3011,9 @@ def build_parser() -> argparse.ArgumentParser:
         apv.add_argument("id", nargs="?")
         apv.add_argument("reason", nargs="*")
         apv.set_defaults(fn=cmd_approve, approve=_yes)
-    sub.add_parser("selftest").set_defaults(fn=cmd_selftest)
+    slf = sub.add_parser("selftest", help="Aura checks itself, offline")
+    slf.add_argument("--json", action="store_true", help="the result as JSON")
+    slf.set_defaults(fn=cmd_selftest)
     sub.add_parser("acp", help="run as an editor's agent (Zed, JetBrains, Neovim … — "
                    "Agent Client Protocol)").set_defaults(fn=cmd_acp)
     rp = sub.add_parser("report", help="write report.md from the proven "
@@ -3156,6 +3178,62 @@ def build_parser() -> argparse.ArgumentParser:
     vtr.add_argument("site")
     vtr.add_argument("--user")
     vt.set_defaults(fn=cmd_vault)
+    # The Desktop is another view of the CLI's shared engine and profile.
+    dap = sub.add_parser("app", help="open the Aura desktop app (the browser "
+                                     "chat) for this machine")
+    dap.add_argument("--no-browser", action="store_true",
+                     help="print the sign-in URL without opening a browser")
+    dap.add_argument("--test", action="store_true",
+                     help="test harness: ephemeral server, no lock, no browser")
+    dap.add_argument("-p", "--profile", default=argparse.SUPPRESS,
+                     help="the profile the app serves (default: the active one)")
+    dap.add_argument("--model", dest="model_profile", default=argparse.SUPPRESS,
+                     help=argparse.SUPPRESS)
+
+    def cmd_desktop_app(args) -> int:
+        from . import keystore
+        keystore.ASK_IN_TERMINAL = False       # A locked vault is opened in the window
+        from .uiserver.launch import open_app
+        from .uiserver.attach import AttachError
+        try:
+            launch = open_app(profile_name=None,
+                              model_profile=(getattr(args, "model_profile", None)
+                                             or getattr(args, "profile", None)),
+                              no_browser=getattr(args, "no_browser", False),
+                              test=getattr(args, "test", False))
+        except (FileNotFoundError, AttachError) as e:
+            print(str(e))
+            return 1
+        if launch.reused:
+            print(f"the app is already running — {launch.url}")
+            if "code=" in launch.url:
+                print("(the sign-in code expires in 60 s)")
+            return 0
+        print(f"the app is up at {launch.url}", flush=True)
+        print("(open the address in any browser on this machine; the sign-in "
+              "code expires in 60 s)", flush=True)
+        if not launch.servers:
+            return 0
+        if launch.stop_event is not None and not getattr(args, "test", False):
+            from . import running as _running
+            _running.register("app")
+
+            def close_when_asked() -> None:      # aura stop, restart or update
+                while not launch.stop_event.wait(0.5):
+                    if _running.stop_requested():
+                        launch.servers[0].app.on_quit()
+                        return
+            threading.Thread(target=close_when_asked, daemon=True, name="aura-app-stop").start()
+        try:
+            if launch.stop_event is None:
+                threading.Event().wait()
+            else:
+                launch.stop_event.wait()
+        except KeyboardInterrupt:
+            launch.servers[0].app.on_quit()
+        return 0
+
+    dap.set_defaults(fn=cmd_desktop_app)
     _drop_teams_parser(sub)
     return ap
 

@@ -43,6 +43,17 @@ jobs:
         run: |
           v=$(python -c "import re;print(re.search(r'^__version__ = \"([^\"]+)\"', open('src/aura_agent/__init__.py').read(), re.M).group(1))")
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME but __version__ is $v"; exit 1; }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: web/.nvmrc
+          package-manager-cache: false
+      - name: the Desktop and Team pages needed by source installs
+        working-directory: web
+        run: |
+          npm install -g "$(node -p "require('./package.json').packageManager")"
+          pnpm install --frozen-lockfile
+          pnpm build:team
+          pnpm build
       - name: install
         run: python -m pip install .
       - name: selftest
@@ -72,19 +83,35 @@ jobs:
         with:
           node-version-file: web/.nvmrc
           package-manager-cache: false
-      - name: the team page (the hub serves it; git keeps only its source)
+      - name: the Desktop and Team pages (git keeps only their source)
         working-directory: web
         run: |
           npm install -g "$(node -p "require('./package.json').packageManager")"
           pnpm install --frozen-lockfile
+          pnpm build:team
           pnpm build
+      - name: what the beta release has now
+        env:
+          BETA: https://github.com/${{ github.repository }}/releases/download/beta/SHA256SUMS
+        run: |
+          code=$(curl -sSL --retry 3 -o beta-now.txt -w '%{http_code}' "$BETA")
+          case "$code" in
+            200) cat beta-now.txt ;;
+            404) rm -f beta-now.txt; echo "no beta release yet" ;;
+            *) echo "::error::couldn't read the beta release ($code)"; exit 1 ;;
+          esac
       - name: the release's files
-        run: python scripts/make_release.py --uv uv --out dist/release
+        run: python scripts/make_release.py --uv uv --out dist/release --beta dist/beta --beta-has beta-now.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
           path: dist/release/
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beta
+          path: dist/beta/
+          if-no-files-found: ignore      # beta already has a newer version
 
   install-check:
     # the real installers against the built files, served the way GitHub
@@ -158,6 +185,7 @@ jobs:
     needs: install-check
     runs-on: ubuntu-latest
     permissions:
+      actions: read            # the beta files of this run
       contents: write          # create the release
       id-token: write          # sign (public repositories)
       attestations: write
@@ -189,6 +217,32 @@ jobs:
           } > notes.md
           gh release create "$TAG" dist/release/* --repo "$REPO" --title "Aura ${TAG#v}" \
             --notes-file notes.md --verify-tag $pre
+      - name: the beta path (the newest version, test or stable)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          has=$(gh api "repos/$REPO/actions/runs/$RUN/artifacts" --jq '[.artifacts[] | select(.name == "beta")] | length')
+          [ "$has" = 0 ] && { echo "beta already has a newer version"; exit 0; }
+          gh run download "$RUN" --repo "$REPO" --name beta --dir beta
+          {
+            echo "The newest Aura for testers, now ${TAG#v}. New things come here first and are still being tested."
+            echo
+            echo '- Windows (PowerShell): `irm https://github.com/'"$REPO"'/releases/download/beta/install.ps1 | iex`'
+            echo '- macOS / Linux: `curl -fsSL https://github.com/'"$REPO"'/releases/download/beta/install.sh | sh`'
+            echo '- Already installed: `aura update --beta`. Back to finished versions: `aura update --stable`.'
+          } > beta.md
+          gh release view beta --repo "$REPO" >/dev/null 2>&1 || \
+            gh release create beta --repo "$REPO" --title "Aura beta" --notes-file beta.md --prerelease
+          # the packages first, then the list that names them, then the old ones go
+          gh release upload beta beta/aura_agent-* beta/install.* --repo "$REPO" --clobber
+          gh release upload beta beta/SHA256SUMS --repo "$REPO" --clobber
+          gh release view beta --repo "$REPO" --json assets --jq '.assets[].name' | while read -r f; do
+            [ -e "beta/$f" ] || gh release delete-asset beta "$f" --repo "$REPO" --yes
+          done
+          gh release edit beta --repo "$REPO" --title "Aura beta (${TAG#v})" --notes-file beta.md --prerelease
 
   container:
     needs: install-check
@@ -206,11 +260,12 @@ jobs:
         with:
           node-version-file: web/.nvmrc
           package-manager-cache: false
-      - name: the team page (the hub serves it; git keeps only its source)
+      - name: the Desktop and Team pages (git keeps only their source)
         working-directory: web
         run: |
           npm install -g "$(node -p "require('./package.json').packageManager")"
           pnpm install --frozen-lockfile
+          pnpm build:team
           pnpm build
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0

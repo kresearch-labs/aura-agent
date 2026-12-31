@@ -243,6 +243,38 @@ def _job_for(pid: int):
         return None
 
 
+def _job_left(job) -> list[str]:
+    """The programs still running in the job, by name; those about to end by
+    themselves get a moment."""
+    import time
+    names: list[str] = []
+    try:
+        k32 = ctypes.windll.kernel32
+        for _ in range(4):
+            buf = (ctypes.c_size_t * 130)()          # Two counts, then the process ids
+            if not k32.QueryInformationJobObject(job, 3, ctypes.byref(buf), ctypes.sizeof(buf), None):
+                return []
+            count = ctypes.cast(buf, ctypes.POINTER(ctypes.c_uint32))[1]
+            names = []
+            for pid in list(buf)[8 // ctypes.sizeof(ctypes.c_size_t):][:count]:
+                h = k32.OpenProcess(0x1000, False, ctypes.c_uint32(pid))
+                if not h:
+                    continue
+                room = ctypes.c_uint32(1024)
+                text = ctypes.create_unicode_buffer(1024)
+                if k32.QueryFullProcessImageNameW(h, 0, text, ctypes.byref(room)):
+                    name = text.value.replace("/", "\\").rsplit("\\", 1)[-1]
+                    if name.lower() != "conhost.exe" and name not in names:
+                        names.append(name)
+                k32.CloseHandle(h)
+            if not names:
+                return []
+            time.sleep(0.1)
+    except Exception:                                    # noqa: BLE001 - a note, never a failure
+        return []
+    return names
+
+
 def _close_job(job) -> None:
     if job:
         try:
@@ -320,9 +352,19 @@ STOP_WHY = {"why": "task"}
 _DETACHED = _contextvars.ContextVar("aura_stop_detached", default=False)
 
 
+# The desktop runs several chats at once: each chat's thread sets its own stop
+# here, so stopping one chat never ends another chat's command
+CHAT_STOP = _contextvars.ContextVar("aura_chat_stop", default=None)
+
+
+def task_stop() -> _threading.Event:
+    """The stop of the task this code works for."""
+    return CHAT_STOP.get() or STOP
+
+
 def stop_requested() -> bool:
     """The user stopped the task — not counted inside a background helper."""
-    return STOP.is_set() and not _DETACHED.get()
+    return task_stop().is_set() and not _DETACHED.get()
 
 
 def detach_from_user_stop() -> None:
@@ -419,6 +461,7 @@ def _run_tree_in(cmd, shell, timeout, cwd, env, preexec_fn, on_timeout, keep, fo
     else:
         p = subprocess.Popen(cmd, start_new_session=True, preexec_fn=preexec_fn, **kw)
         job = None
+    stopped_names: list[str] = []
     try:
         import time as _time
         end = _time.monotonic() + timeout
@@ -426,6 +469,8 @@ def _run_tree_in(cmd, shell, timeout, cwd, env, preexec_fn, on_timeout, keep, fo
         while True:
             try:
                 p.wait(timeout=max(0.01, min(0.25, end - _time.monotonic())))
+                if job is not None:
+                    stopped_names = _job_left(job)
                 break
             except subprocess.TimeoutExpired:
                 if taker is not None and _time.monotonic() - shown >= 1.0:
@@ -459,7 +504,7 @@ def _run_tree_in(cmd, shell, timeout, cwd, env, preexec_fn, on_timeout, keep, fo
     finally:
         if job is not None:
             _close_job(job)                      # What it left running ends with it
-    left = False
+    left = bool(stopped_names)
     if os.name != "nt":
         try:                                     # Anything it started still there?
             os.killpg(p.pid, 0)
@@ -472,6 +517,7 @@ def _run_tree_in(cmd, shell, timeout, cwd, env, preexec_fn, on_timeout, keep, fo
     done = subprocess.CompletedProcess(cmd, p.returncode, out, err)
     done.out_bytes = n_out + n_err
     done.left_running = left
+    done.stopped_names = stopped_names
     return done
 
 

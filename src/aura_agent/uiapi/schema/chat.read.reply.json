@@ -1,0 +1,145 @@
+{
+  "type": "object",
+  "properties": {
+    "meta": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "settings": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "settings"
+      ],
+      "additionalProperties": false
+    },
+    "messages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "integer"
+          },
+          "role": {
+            "type": "string"
+          },
+          "by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "number"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "reasoning": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "role",
+          "text",
+          "ts"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "more": {
+      "type": "boolean"
+    },
+    "live": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "running": {
+          "type": "boolean"
+        },
+        "stopping": {
+          "type": "boolean"
+        },
+        "authorization_pending": {
+          "type": "boolean"
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "queue": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "queue_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "full_text": {
+                "type": "string"
+              },
+              "position": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "queue_id",
+              "kind",
+              "text",
+              "full_text",
+              "position"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "running",
+        "stopping",
+        "authorization_pending",
+        "cursor",
+        "queue"
+      ],
+      "additionalProperties": false
+    },
+    "last_run": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "meta",
+    "messages",
+    "more"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

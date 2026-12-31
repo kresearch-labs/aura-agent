@@ -18,7 +18,7 @@ import shutil
 import time
 from pathlib import Path
 
-from ..mediator import BlastRadius, Mediator, ToolSpec, Violation
+from ..mediator import RUNNING, BlastRadius, Mediator, ToolSpec, Violation
 from ..eventlog import log_swallowed
 from ..tool_names import EDIT_FILE, LIST_FILES, READ_FILE, WRITE_FILE
 
@@ -57,6 +57,16 @@ ALLOWED: dict[Path, set] = {}
 EXACT: dict[Path, set] = {}
 
 
+def _granted(root: Path) -> tuple[set, set]:
+    """(folders, single files) the user allowed. Two chats can work in one
+    project, so the chat whose tool is running decides."""
+    m = RUNNING.get()
+    if m is not None:
+        return m.outside_ok, m.outside_exact
+    r = root.resolve()
+    return ALLOWED.get(r, set()), EXACT.get(r, set())
+
+
 def _resolve_in_root(root: Path, rel: str, read: bool = False) -> Path:
     """Resolve rel against root and refuse any escape, except into a folder
     the user allowed (outside.py) — or, to read, Aura's own program files
@@ -67,7 +77,8 @@ def _resolve_in_root(root: Path, rel: str, read: bool = False) -> Path:
     root_r = root.resolve()
     if p != root_r and root_r not in p.parents:
         from ..outside import inside, never_reason
-        if p in EXACT.get(root_r, ()):
+        folders, files = _granted(root)
+        if p in files:
             return p                    # Exactly this file was given (a big paste kept aside)
         if read:
             from ..outside import aura_program
@@ -76,7 +87,7 @@ def _resolve_in_root(root: Path, rel: str, read: bool = False) -> Path:
         why = never_reason(p)
         if why:
             raise Violation(f"path: '{rel}' can't be used — {why}")
-        if not inside(p, ALLOWED.get(root_r, ())) and p not in EXACT.get(root_r, ()):
+        if not inside(p, folders):
             raise Violation(f"path: '{rel}' is outside the project folder and wasn't "
                             "allowed — Aura asks the user when a tool reaches it; if they "
                             "said no, don't retry: continue another way")
@@ -89,11 +100,12 @@ def _base(root: Path, p: Path) -> Path:
     root_r = root.resolve()
     if p == root_r or root_r in p.parents:
         return root
-    for f in ALLOWED.get(root_r, ()):
+    folders, files = _granted(root)
+    for f in folders:
         f = Path(f).resolve()
         if p == f or f in p.parents:
             return f
-    if p in EXACT.get(root_r, ()):                 # A file / a drive allowed exactly
+    if p in files:                 # A file / a drive allowed exactly
         return p if p.is_dir() else p.parent
     from ..outside import aura_program
     if aura_program(p):                            # Aura's own guides: shown from the package
@@ -121,16 +133,30 @@ def _snapshot(root: Path, path: Path, shadow_dir: Path) -> str | None:
     write/edit. Returns snapshot id (hash) or None if file didn't exist."""
     if not path.exists():
         return None
+    from ..worktree import copy_name
     digest = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
     dest = shadow_dir / digest
     if not dest.exists():  # Dedupe identical snapshots
         dest.mkdir(parents=True)
-        shutil.copy2(path, dest / path.name)
+        content = dest / path.name
+        blob_dir = shadow_dir / "blobs" / digest
+        blob_dir.mkdir(parents=True, exist_ok=True)
+        blob = blob_dir / "content"
+        if blob.exists():
+            source = blob
+        else:
+            shutil.copy2(path, blob)
+            source = path
+        try:
+            os.link(blob, content)
+        except OSError:
+            shutil.copy2(source, content)
         (dest / "meta.json").write_text(json.dumps({
             "file": (str(path.relative_to(root)) if root.resolve() in path.resolve().parents
                      else str(path.resolve())),
             "ts": round(time.time(), 3),
             "sha": digest,
+            "copy": copy_name(root),
         }))
     return digest
 
@@ -190,7 +216,7 @@ def list_files(root: Path, args: dict) -> list[str]:
     sub = _resolve_in_root(root, args.get("path", "."), read=True)
     if not sub.exists():
         raise _missing(root, args.get("path", "."), "path")
-    exact = sub in EXACT.get(root.resolve(), ())
+    exact = sub in _granted(root)[1]
     root = _base(root, sub)
     out = []
     if exact and sub.is_dir():
@@ -954,6 +980,8 @@ def restore(shadow: Path, root: Path, snapshot_id: str | None = None) -> str:
         snaps = [d for d in snaps if d.name == snapshot_id]
     if not snaps:
         return "no snapshots to restore"
+    from ..worktree import copy_name
+    here = copy_name(root)
     latest: dict[Path, Path] = {}
     skipped = 0
     for d in snaps:
@@ -961,6 +989,8 @@ def restore(shadow: Path, root: Path, snapshot_id: str | None = None) -> str:
         # meta.json — skip it instead of failing the whole undo
         try:
             meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+            if (meta.get("copy") or "") != here:
+                continue                 # Made in another copy of the project
             latest[root / meta["file"]] = d
         except (OSError, ValueError, KeyError, TypeError):
             skipped += 1

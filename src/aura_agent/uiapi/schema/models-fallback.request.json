@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "chain": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 12
+    },
+    "clear": {
+      "type": "boolean",
+      "description": "true with an empty chain: no backup models"
+    }
+  },
+  "required": [
+    "chain"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

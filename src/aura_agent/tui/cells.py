@@ -23,6 +23,21 @@ _LINE_NO = re.compile(r"^\d+(?::[0-9a-f]{2})?\|")
 
 
 # ------------------------------------------------------------------ titles --
+def _browser_words(actions, refs: dict | None = None) -> str:
+    """What a browser call will do: "click “Sign in”, press Enter"."""
+    from ..tools.browser import _STATE
+    refs, out = (_STATE.get("refs") or {}) if refs is None else refs, []
+    for act in actions if isinstance(actions, list) else []:
+        if not isinstance(act, dict):
+            continue
+        op, ref = str(act.get("op") or ""), refs.get(str(act.get("ref") or "").lstrip("@"))
+        on = f" “{ref[1]}”" if ref and len(ref) > 1 and ref[1] else ""
+        out.append({"navigate": f"open {act.get('url', '')}", "login": "sign in with your login",
+                    "fill": f"fill in{on or ' a field'}", "press": f"press {act.get('key') or 'Enter'}",
+                    "snapshot": "read the page"}.get(op, op + on))
+    return ", ".join(w for w in out if w)[:160]
+
+
 def tool_title(name: str, args: dict) -> tuple[str, str]:
     """(verb, target) in plain words for a tool call."""
     a = args or {}
@@ -53,7 +68,7 @@ def tool_title(name: str, args: dict) -> tuple[str, str]:
     if name in ("web_crawl", "web_fetch"):
         return "Fetch", str(a.get("url") or a.get("target") or "")
     if name == "browser_run":
-        return "Browse", str(a.get("url") or "")
+        return "Browse", str(a.get("url") or "") or _browser_words(a.get("actions"))
     if name == "delegate":
         return "Helper", str(a.get("task", ""))
     if name == "todo_write":
@@ -128,6 +143,37 @@ def looking_command(cmd: str) -> list[str] | None:
         if x not in seen:
             seen.append(x)
     return seen
+
+
+def writing_words(name: str, data: dict) -> str:
+    """While the model still writes a step: "writing snake.html · 214 lines"."""
+    path = str((data or {}).get("path") or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if name not in ("write_file", "edit_file", "make_office_file", "notebook_edit"):
+        return f"preparing {tool_title(name, {})[0].lower()}"
+    lines = int((data or {}).get("lines") or 0)
+    return (("editing " if name in ("edit_file", "notebook_edit") else "writing ") + (path or "a file")
+            + (f" · {lines:,} line{'' if lines == 1 else 's'}" if lines else ""))
+
+
+def step_words(name: str, args: dict, live: bool = True) -> tuple[str, str, str]:
+    """(while it runs, once it's done, target): "Run", "Ran", "npm test". A saved
+    step (not live) doesn't name page parts: the page open now is another one."""
+    verb, target = tool_title(name, args)
+    if name == "browser_run" and not live:
+        target = str((args or {}).get("url") or "") or _browser_words((args or {}).get("actions"), {})
+    return verb, PAST.get(verb, verb), " ".join(str(target).split())[:500]
+
+
+def step_ended(name: str, args: dict, status: str, result) -> str:
+    """How a step reads once it ended: ok, failed, or empty — a command that only
+    looks (grep, ls) and ended without finding everything isn't a failure."""
+    if status != "ok":
+        return "failed"
+    if name == "run_command":
+        code = command_output(str(result or ""))[0]
+        if code not in (None, 0):
+            return "failed" if kind_of(name, args) == "ran" else "empty"
+    return "ok"
 
 
 def kind_of(name: str, args: dict | None = None, blast: str = "") -> str:

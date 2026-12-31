@@ -47,6 +47,8 @@ class Option:
     # how much oversight the model gets — only the user changes it (the
     # model's settings_set refuses; setup / chat commands are the way)
     user_only: bool = False
+    # a value that is well formed but can't work raises ValueError here
+    check: Callable[[Any], None] | None = None
 
 
 # --------------------------------------------------------------- storage --
@@ -85,6 +87,39 @@ def _tri(getter):
             return "off"
         return v
     return g
+
+
+def _setups_exist(names: str) -> None:
+    from .profile_store import list_profiles
+    have = {n for n, p in list_profiles().items() if (p or {}).get("model")}
+    bad = [n for n in (x.strip() for x in names.split(",")) if n and n not in have]
+    if bad:
+        raise ValueError(f"no model setup called {', '.join(bad)}"
+                         + (f" — there is {', '.join(sorted(have))}" if have else ""))
+
+
+def _helper_exists(name: str) -> None:
+    """A model setup, or a model the server in use has. A server that doesn't
+    answer can't be asked: the name is kept."""
+    from .profile_store import get_profile, list_profiles
+    have = list_profiles()
+    if not name or name in have or name in {(p or {}).get("model") for p in have.values()}:
+        return
+    from .config import resolve
+    from .fallback import _active
+    from .setup import _fetch_models
+    p = get_profile(_active()) or {}
+    try:
+        if name == resolve(None).model:
+            return                           # The model in use, however it was set
+    except Exception:                                # noqa: BLE001
+        pass                                 # No model is set up yet
+    ok, ids, *_ = _fetch_models(p.get("base_url", ""), p.get("api_key"))
+    if ok and ids and name not in ids:
+        import difflib
+        near = difflib.get_close_matches(name, ids, 3, 0.4)
+        raise ValueError(f"no model called {name}"
+                         + (f" — did you mean {', '.join(near)}?" if near else ""))
 
 
 def _lsp_state() -> str:
@@ -282,7 +317,7 @@ def _options() -> list[Option]:
                       "of a model setup (aura model list) or a model on the same server; "
                       "used only after Aura checks it keeps names and numbers exact "
                       "(aura eval helper) — otherwise the main model does them",
-                      "text", "", getter=g, setter=s,
+                      "text", "", getter=g, setter=s, check=_helper_exists,
                       needs=lambda: _helper_state(),
                       words=("helper", "cheap", "second", "small", "model", "summary",
                              "titles", "auxiliary")))
@@ -368,7 +403,7 @@ def _options() -> list[Option]:
     g, s = _plain("skills.off")
     out.append(Option("skills.off", "Assist", "skills turned off",
                       "names, separated by commas: Aura doesn't use or offer these — "
-                      "/skills off <name> · /skills on <name>",
+                      "/skills off <name>, or the switch in the Library",
                       "text", "", getter=g, setter=s,
                       words=("skill", "off", "disable", "hide")))
     g, s = _plain("skills.everyday")
@@ -394,6 +429,14 @@ def _options() -> list[Option]:
                       "that one request",
                       "bool", False, getter=g, setter=s,
                       words=("update", "updates", "new version", "check for updates", "daily check")))
+    from . import updater
+    out.append(Option("updates.path", "Updates", "which versions you get",
+                      "stable = finished versions; beta = new things first, still being tested. "
+                      "Changing it installs nothing, and an update never puts in an older version — "
+                      "aura update --beta or --stable switches and updates in one go",
+                      "choice", "stable", choices=updater.PATHS,
+                      getter=lambda d: updater.path(), setter=lambda d, v: updater.set_path(v),
+                      words=("beta", "stable", "channel", "test version", "early", "preview", "updates")))
     g, s = _plain("machine.watch")
     out.append(Option("machine.watch", "Machine", "watch memory while Aura works",
                       "on = while a task runs Aura checks free memory every second (no model "
@@ -460,9 +503,11 @@ def _options() -> list[Option]:
                       "bool", True, getter=g, setter=s, words=("mouse", "select", "copy", "wheel")))
     g, s = _plain("look.theme")
     out.append(Option("look.theme", "Look", "colour theme",
-                      "the terminal colours (AURA_THEME overrides it for one launch)",
-                      "choice", "dark", choices=tuple(_themes()), getter=g, setter=s,
-                      env="AURA_THEME", words=("theme", "colour", "color", "dark", "light")))
+                      "auto = Desktop matches the computer (the terminal keeps its dark fallback); "
+                      "the other choices set the shared terminal colours (AURA_THEME overrides "
+                      "them for one launch)",
+                      "choice", "dark", choices=("auto", *_themes()), getter=g, setter=s,
+                      env="AURA_THEME", words=("theme", "colour", "color", "dark", "light", "automatic")))
     g, s = _plain("look.show_thinking")
     out.append(Option("look.show_thinking", "Look", "show the model's thinking",
                       "a model that thinks before answering: its thinking shows dimmed "
@@ -481,6 +526,28 @@ def _options() -> list[Option]:
                       "no spinners or moving bars (AURA_REDUCE_MOTION overrides it)",
                       "bool", False, getter=g, setter=s, env="AURA_REDUCE_MOTION",
                       words=("motion", "animation", "spinner", "accessibility")))
+    g, s = _plain("look.contrast")
+    out.append(Option("look.contrast", "Look", "high contrast",
+                      "stronger borders and text contrast in Desktop",
+                      "bool", False, getter=g, setter=s,
+                      words=("contrast", "accessibility", "vision")))
+    g, s = _plain("look.colour_blind")
+    out.append(Option("look.colour_blind", "Look", "colour-blind palette",
+                      "blue/orange status colours with distinct shapes in Desktop",
+                      "bool", False, getter=g, setter=s,
+                      words=("colour blind", "color blind", "accessibility", "vision")))
+    g, s = _plain("desktop.notify")
+    out.append(Option("desktop.notify", "Desktop", "when the desktop notifies you",
+                      "all = when Aura needs your answer or finishes, while its window is "
+                      "hidden · questions = only when it needs your answer · off = never",
+                      "choice", "all", choices=("all", "questions", "off"), getter=g, setter=s,
+                      words=("notification", "notifications", "notify", "alert", "sound")))
+    g, s = _plain("desktop.send_key")
+    out.append(Option("desktop.send_key", "Desktop", "key that sends in the desktop",
+                      "enter = Enter sends, Shift+Enter starts a new line · ctrl-enter = "
+                      "Ctrl+Enter (Cmd on a Mac) sends, Enter starts a new line",
+                      "choice", "enter", choices=("enter", "ctrl-enter"), getter=g, setter=s,
+                      words=("enter", "send", "newline", "new line", "keyboard")))
     g, s = _plain("model.max_reply_tokens")
     out.append(Option("model.max_reply_tokens", "Model", "longest reply",
                       "the most tokens one reply may use; 0 = the model server's own "
@@ -492,7 +559,7 @@ def _options() -> list[Option]:
     out.append(Option("model.fallbacks", "Model", "fallback model setups",
                       "model setups to switch to when this one fails, comma-separated "
                       "(`aura model list` names them; AI_FALLBACKS overrides it)",
-                      "text", "", getter=g, setter=s, env="AI_FALLBACKS",
+                      "text", "", getter=g, setter=s, env="AI_FALLBACKS", check=_setups_exist,
                       words=("fallback", "backup", "failover", "model")))
     g, s = _plain("tools.budget_pct")
     out.append(Option("tools.budget_pct", "Tools", "room for tool descriptions",
@@ -665,21 +732,47 @@ def set_(key: str, raw: Any, who: str = "user") -> tuple[Any, Any]:
     goes to the undo log."""
     o = by_key(key)
     new = parse(o, raw)
+    if o.check:
+        o.check(new)
     old = get(o.key)
     d = _load()
     stored_before = o.getter(d) if o.getter else None
     (o.setter or (lambda dd, vv: None))(d, new)
     _save(d)
+    _log({"key": o.key, "before": stored_before, "old": old, "new": new, "by": who})
+    return old, new
+
+
+def _log(row: dict) -> None:
     try:
         p = _undo_path()
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a", encoding="utf-8") as f:
-            f.write(json.dumps({"ts": round(time.time()), "key": o.key,
-                                "before": stored_before, "old": old, "new": new,
-                                "by": who}) + "\n")
+            f.write(json.dumps({"ts": round(time.time()), **row}) + "\n")
     except OSError:
         pass
-    return old, new
+
+
+def log_saved(key: str, saved: dict) -> None:
+    """A change kept outside the options (feature switches, the status line):
+    the saved values it replaces, so undo takes back whatever came last."""
+    _log({"key": key, "saved": saved})
+
+
+def _undo_saved(last: dict) -> str:
+    d = _load()
+    for k, v in last["saved"].items():
+        if v is None:
+            d.pop(k, None)
+        else:
+            d[k] = v
+    _save(d)
+    if last["key"].startswith("features"):
+        from . import features as F
+        if F._SESSION is not None:             # A chat with its own switches follows too
+            F.set_session(None)
+            F.set_session(F.active())
+    return f"undone: {last['key']} back to what it was"
 
 
 def reset(key: str) -> tuple[Any, Any]:
@@ -690,6 +783,8 @@ def reset(key: str) -> tuple[Any, Any]:
         _group_set(o.key.split(".", 1)[1])(d, "auto")
     elif o.key == "web.open_sources":
         _consent_set(d, "ask")
+    elif o.key == "updates.path":
+        o.setter(d, o.default)
     else:
         (d.get("options") or {}).pop(o.key, None)
     _save(d)
@@ -706,6 +801,11 @@ def undo() -> str:
     if not lines:
         return "nothing to undo"
     last = json.loads(lines[-1])
+    rest = "\n".join(lines[:-1]) + ("\n" if len(lines) > 1 else "")
+    if "saved" in last:
+        said = _undo_saved(last)
+        p.write_text(rest, encoding="utf-8")
+        return said
     o = by_key(last["key"])
     d = _load()
     if last.get("before") is None:
@@ -714,7 +814,7 @@ def undo() -> str:
     else:
         (o.setter or (lambda dd, vv: None))(d, last["before"])
         _save(d)
-    p.write_text("\n".join(lines[:-1]) + ("\n" if len(lines) > 1 else ""), encoding="utf-8")
+    p.write_text(rest, encoding="utf-8")
     return f"undone: {o.key} back to {fmt(get(o.key))} (was {fmt(last['new'])})"
 
 

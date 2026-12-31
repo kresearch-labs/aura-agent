@@ -74,6 +74,18 @@ def command_items(prefix: str, eng=None) -> list[Item]:
                                            cc.description or "your command", "cmd")))
         except Exception:      # noqa: BLE001
             pass
+        # Skills show once part of a name is typed, below a command that fits as well
+        if len(q) >= 2:
+            try:
+                from ..chat_commands import _COMMANDS
+                from ..skills import load_skills
+                have = {i.label for _, i in items} | set(_COMMANDS)      # A command's name wins
+                for n, sk in load_skills(eng).items():
+                    if q.lower() in n.lower() and "/" + n not in have:
+                        items.append((fuzzy_score(q, n) - 200, Item(
+                            "/" + n + " ", "/" + n, "skill · " + sk["description"][:110], "cmd")))
+            except Exception:      # noqa: BLE001
+                pass
     items.sort(key=lambda x: -x[0])
     return [i for _, i in items]
 

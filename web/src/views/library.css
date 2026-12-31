@@ -1,0 +1,38 @@
+/* The Library's Skills and Connected apps (both live inside .library-panel). */
+.library-panel h2 { font: 600 14px/1.3 var(--display); color: var(--text); margin: 18px 0 2px; }
+.library-panel .skill { border-bottom: 1px solid var(--line); padding: 9px 2px; display: grid; gap: 8px; min-width: 0; }
+.library-panel .line { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.library-panel .line.boxed { border-bottom: 1px solid var(--line); padding: 9px 2px; }
+.library-panel .who { flex: 1; min-width: 0; display: grid; gap: 1px; overflow-wrap: anywhere; }
+.library-panel .name { color: var(--text); font-size: 13.5px; font-weight: 500; }
+.library-panel .name.dim { color: var(--muted); }
+.library-panel .sm { color: var(--muted); font-size: 12.5px; }
+.library-panel .sm.warn { color: var(--warn); }
+.library-panel .pre { white-space: pre-wrap; }
+.library-panel .tag { font-size: 11.5px; color: var(--warn); margin-left: 6px; }
+.library-panel .act { flex: none; background: none; border: 1px solid transparent; border-radius: var(--r-ctl);
+  color: var(--text-2); cursor: pointer; font: inherit; font-size: 12.5px; padding: 4px 10px; }
+.library-panel .act:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.library-panel .act.strong { border-color: var(--line-strong); color: var(--text); }
+.library-panel .act:disabled { opacity: .5; cursor: default; }
+.library-panel .go { flex: none; background: var(--acc); color: var(--on-acc); border: 0; border-radius: var(--r-ctl);
+  padding: 7px 14px; cursor: pointer; font: inherit; font-size: 13px; font-weight: 600; }
+.library-panel .go:disabled { opacity: .5; cursor: default; }
+.library-panel .findrow { display: flex; gap: 8px; align-items: center; }
+.library-panel .find { flex: 1; min-width: 0; background: var(--raised); border: 1px solid var(--line-strong);
+  color: var(--text); border-radius: var(--r-ctl); padding: 7px 11px; font: inherit; font-size: 13.5px; }
+.library-panel .reader { border: 1px solid var(--line); border-radius: var(--r-big); background: var(--raised);
+  padding: 14px 16px; display: grid; gap: 9px; min-width: 0; }
+.library-panel .reader pre { margin: 0; max-height: 420px; overflow: auto; white-space: pre-wrap;
+  overflow-wrap: anywhere; font: 12.5px/1.55 var(--mono, monospace); color: var(--text-2); }
+.library-panel .reader ol { margin: 0; padding-left: 20px; list-style: decimal; }
+.library-panel .reader a { color: var(--acc); }
+.library-panel .reader code { display: block; overflow-wrap: anywhere; font-family: var(--mono, monospace); margin: 4px 0; }
+.library-panel .path { font: 12px var(--mono, monospace); color: var(--muted); }
+.library-panel .key { display: grid; gap: 4px; }
+.library-panel .inset { padding: 4px 2px; }
+.library-panel .more { margin-top: 14px; }
+.library-panel .more > summary, .library-panel .reader summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
+.library-panel .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; background: var(--line-strong); }
+.library-panel .dot.ok { background: var(--ok); }
+.library-panel .dot.bad { background: var(--warn); }

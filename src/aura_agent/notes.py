@@ -157,8 +157,8 @@ def for_wire(messages: list[dict]) -> list[dict]:
                 m = {**m, "content": "[TALK] " + c}
             elif isinstance(c, list):
                 m = {**m, "content": [{"type": "text", "text": "[TALK]"}] + list(c)}
-        if "by" in m or "ts" in m or "talk" in m:
-            m = {k: v for k, v in m.items() if k not in ("by", "ts", "talk")}
+        if "seq" in m or "by" in m or "ts" in m or "talk" in m or "shown" in m:
+            m = {k: v for k, v in m.items() if k not in ("seq", "by", "ts", "talk", "shown")}
         if m.get("role") == "assistant" and m.get("content") is None and not m.get("tool_calls"):
             # an empty reply saved with no content (older chats): Ollama refuses
             # the whole request over it — empty text is accepted

@@ -249,6 +249,11 @@ def add(src: str, replace: bool = False) -> list[str]:
                 raise ValueError(f"couldn't extract zip: {e}") from e
             p = tmp
         files = _files_of(p)
+        protected = {f"{PERSONAL}_store.jsonl", f"{PERSONAL}.yml",
+                     f"{PERSONAL}_heads.json", f"{PERSONAL}_embeddings.npy",
+                     f"{PERSONAL}_meta.jsonl"}
+        if any(f.name in protected for f in files):
+            raise ValueError("the personal pblock can't be imported or overwritten")
         names = {f.name for f in files}
         coming = {n[:-len("_store.jsonl")] for n in names if n.endswith("_store.jsonl")} | {
             n[:-len("_embeddings.npy")] for n in names if n.endswith("_embeddings.npy")
@@ -461,7 +466,8 @@ def apply_request(path: str) -> dict:
 def apply_review(req: dict) -> dict:
     """Apply an already-parsed review request: retire the ticked lessons
     (kept as history, never used again) and keep the user's note as a
-    confirmed lesson of that pblock."""
+    confirmed lesson of that pblock. Shared by /persona apply <file> and
+    the app's structured API (uiapi/persona.py)."""
     from .pblock_engine.store import PersonaStore
     name = str(req.get("pblock") or "")
     if name not in all_pblocks():

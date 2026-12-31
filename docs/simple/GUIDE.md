@@ -78,7 +78,7 @@ Your project is mounted at `/work`, Aura's data stays in the `aura-data` volume,
 | | |
 |---|---|
 | ⚙️ **Setup** | It ends in `aura setup`: the model first, then every other choice on one board (`aura setup full`, or `/setup` in a chat). For scripts: `--yes` / `-Yes`, then `aura setup --answers FILE --non-interactive`. |
-| 🔄 **Update** | `aura update` (or ask Aura to update; `--from <folder>` for a local copy) |
+| 🔄 **Update** | `aura update` (or ask Aura to update; `--from <folder>` for a local copy). `aura update --beta` gets test versions, `--stable` only finished ones |
 | 🗑️ **Uninstall** | `aura uninstall` removes the program and keeps your data (`--purge` removes that too, after asking) |
 
 **Then, in any project folder:**

@@ -1,4 +1,8 @@
 node_modules/
 dist/
 .pw-sessions/
+.svelte-check/
+.vitest-attachments/
+playwright-report/
 test-results/
+.vitest/

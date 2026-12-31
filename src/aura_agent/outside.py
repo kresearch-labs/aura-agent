@@ -88,6 +88,42 @@ def folder_of(path: Path) -> Path:
     return p if p.is_dir() else p.parent
 
 
+def pick_folder(start: Path | None = None,
+                title: str = "Choose a folder to allow outside the project") -> Path | None:
+    """The engine's native folder dialog; None means the user cancelled.
+
+    Desktop calls this on the engine host. There is deliberately no terminal
+    input fallback here: a server request must never park waiting on stdin.
+    """
+    import tkinter as tk
+    from tkinter import filedialog
+
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        chosen = filedialog.askdirectory(
+            parent=root,
+            initialdir=str(Path(start).expanduser().resolve()) if start else None,
+            title=title)
+    finally:
+        root.destroy()
+    return Path(chosen).expanduser().resolve() if chosen else None
+
+
+def pick_file(title: str, types: list[tuple[str, str]]) -> Path | None:
+    """The same for one file; None means the user cancelled."""
+    import tkinter as tk
+    from tkinter import filedialog
+
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        chosen = filedialog.askopenfilename(parent=root, title=title, filetypes=types)
+    finally:
+        root.destroy()
+    return Path(chosen).expanduser().resolve() if chosen else None
+
+
 def saved(eng: Path) -> list[Path]:
     try:
         raw = json.loads((Path(eng) / FILE).read_text(encoding="utf-8"))

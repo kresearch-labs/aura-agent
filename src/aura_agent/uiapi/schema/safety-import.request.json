@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "agent": {
+      "type": "string",
+      "maxLength": 40
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "text",
+          "mcp",
+          "keys"
+        ]
+      }
+    },
+    "confirm": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agent",
+    "items",
+    "confirm"
+  ],
+  "additionalProperties": false
+}

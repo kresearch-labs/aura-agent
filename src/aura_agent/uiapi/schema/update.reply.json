@@ -1,0 +1,28 @@
+{
+  "type": "object",
+  "properties": {
+    "current": {
+      "type": "string"
+    },
+    "latest": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kept": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "check_daily": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "current"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

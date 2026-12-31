@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "lock",
+        "unlock",
+        "switch"
+      ]
+    },
+    "password": {
+      "type": "string",
+      "maxLength": 255
+    },
+    "backend": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

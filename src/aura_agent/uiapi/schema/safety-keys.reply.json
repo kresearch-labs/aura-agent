@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "ok": {
+      "type": "boolean"
+    },
+    "backend": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

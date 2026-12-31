@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .taskstate import load_ledger
+from .taskstate import load_ledger, own_tasks
 
 DEAD = {"done", "cancelled", "superseded"}
 
@@ -43,6 +43,16 @@ ANAPHORA_PATTERNS: list[tuple[str, str]] = [
     # message carries a ledger keyword but no new file/target of its own
     (r"^(?:please\s+)?(?:fix|patch|update|finish|complete)\b", "bare fix-verb"),
 ]
+
+
+_GOES_ON = {"bare imperative", "ordinal reference", "continuation verb",
+            "conversational follow-up"}
+
+
+def goes_on(message: str) -> bool:
+    """Does a first message go on with earlier work ("continue it")? "Fix the
+    login page" and "what is this" don't."""
+    return bool(_GOES_ON & set(is_anaphoric(message)[1]))
 
 
 def is_anaphoric(message: str) -> tuple[bool, list[str]]:
@@ -114,12 +124,15 @@ def _closed_keyword(message: str, entries: list[dict]) -> str | None:
     return hits[0]["id"] if len(hits) == 1 else None
 
 
-def resolve_reference(message: str, root: Path) -> dict:
+def resolve_reference(message: str, root: Path, chat: str | None = None) -> dict:
     """Bind an anaphoric message to a ledger task. Returns:
     {anaphoric, binding, via, binding_status, candidates, entry, closed_match}
     closed_match: a DEAD entry whose keywords match uniquely — surfaced as
-    'likely but closed; confirm before resurrecting' rather than bound."""
-    entries = load_ledger(root)
+    'likely but closed; confirm before resurrecting' rather than bound.
+    chat: only the tasks given in that chat; a task named by its id is found
+    whichever chat it came from."""
+    every = load_ledger(root)
+    entries = every if _explicit_id(message, every) else own_tasks(every, chat)
     anaphoric, hits = is_anaphoric(message)
     if not anaphoric or not entries:
         return {"anaphoric": anaphoric, "binding": None, "via": None,
@@ -154,10 +167,10 @@ def resolve_reference(message: str, root: Path) -> dict:
             "entry": None, "closed_match": None, "hits": hits}
 
 
-def render_resolution_block(message: str, root: Path) -> str:
+def render_resolution_block(message: str, root: Path, chat: str | None = None) -> str:
     """The machine block appended to the scope message. Every binding is
     explicit and auditable; ambiguity asks instead of assuming."""
-    r = resolve_reference(message, root)
+    r = resolve_reference(message, root, chat)
     if not r["anaphoric"]:
         return ""
     lines: list[str] = ["[REFERENCE RESOLUTION — how this instruction binds to "

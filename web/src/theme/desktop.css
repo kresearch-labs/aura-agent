@@ -1,0 +1,33 @@
+/* desktop.css — the desktop on Aura's one design system (team/tokens.css).
+ * Teams and the desktop are one product: same colours, type, corners and motion.
+ * Only the few names the desktop still uses that the shared tokens lack live here.
+ */
+:root {
+  --info: var(--hue-blue);
+  --radius-ctl: var(--r-ctl);
+  --size-chat: 14px;
+  --size-mono: 12.5px;
+  --font-chat: var(--font);
+  --font-mono: var(--mono);
+}
+
+/* The desktop uses its status colours as text too (Teams keeps a separate
+   --ok-text). On the light look they must stay readable: 4.5:1 or better. */
+html[data-look="soft"] {
+  --ok: #166534; --err: #b91c1c; --warn: #92400e;
+}
+
+/* Colour-blind safe signals, on top of any look. */
+:root[data-vision="colour-blind"] {
+  --ok: #60a5fa; --ok-text: #60a5fa; --err: #fb923c; --warn: #fbbf24;
+  --acc: #a78bfa; --on-acc: #120626;
+}
+html[data-look="soft"][data-vision="colour-blind"] {
+  --ok: #1d4ed8; --ok-text: #1d4ed8; --err: #9a3412; --warn: #854d0e;
+  --acc: #6d28d9; --on-acc: #ffffff;
+}
+
+:root[data-access="screen-reader"] .rail-item [data-icon-variant] { display: none; }
+:root[data-access="screen-reader"] .rail-item::after { content: attr(aria-label); font-size: 9px; }
+
+code, .mono { font-family: var(--mono); font-size: var(--size-mono); }

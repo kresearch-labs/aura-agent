@@ -1,0 +1,2 @@
+patchedDependencies:
+  bits-ui@2.24.1: patches/bits-ui@2.24.1.patch

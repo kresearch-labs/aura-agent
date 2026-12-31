@@ -34,7 +34,7 @@ CKPT_DIR = ".aura/checkpoints"
 HISTORY = "history.jsonl"          # Append-only sidecar
 KEEP_LAST = 20                     # Tar pruned to last N; history never pruned
 MAX_TREE_BYTES = 200_000_000      # Auto-snapshot skip guard (~200MB)
-EXCLUDE_PARTS = {".git", ".shadow", "__pycache__", "node_modules",
+EXCLUDE_PARTS = {".git", ".shadow", ".worktrees", "__pycache__", "node_modules",
                  ".venv", "venv", ".aura/checkpoints"}
 
 # Commands that can delete, move or empty files, on every system's shell: Linux
@@ -160,11 +160,22 @@ def create(root: Path, label: str = "", auto: bool = False,
     rec = {"id": cid, "ts": time.time(), "label": label, "auto": auto,
            "tar": tar_path.name, "bytes": tar_path.stat().st_size,
            "tree_bytes": size, "git_head": _git_head(root)}
+    from .worktree import copy_name
+    if copy_name(root):                  # Made in a separate git copy: goes back only there
+        rec["copy"] = copy_name(root)
     _append_history(croot, rec)
     return rec
 
 
+def retire(store: Path, copy: str) -> None:
+    """The separate copy is gone: a new one with the same name starts clean."""
+    croot = _ckpt_root(Path(store))
+    if (croot / HISTORY).exists():
+        _append_history(croot, {"retired": copy, "ts": time.time()})
+
+
 def _append_history(croot: Path, rec: dict) -> None:
+    croot.mkdir(parents=True, exist_ok=True)
     with open(croot / HISTORY, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
@@ -176,9 +187,55 @@ def list_checkpoints(root: Path, store: Path | None = None) -> list[dict]:
     out = []
     for ln in h.read_text(encoding="utf-8").splitlines():
         try:
-            out.append(json.loads(ln))
+            rec = json.loads(ln)
         except json.JSONDecodeError:
             continue
+        if "gone" in rec:
+            continue                         # What a command deleted, not a copy
+        if rec.get("retired"):
+            out = [r for r in out if r.get("copy") != rec["retired"]]
+        else:
+            out.append(rec)
+    from .worktree import copy_name
+    here = copy_name(root)               # The folder it was made in, never another one
+    return [r for r in out if (r.get("copy") or "") == here]
+
+
+def names(root: Path) -> set[str]:
+    """The files a saved copy of this folder holds."""
+    out = set()
+    for p in Path(root).rglob("*"):
+        rel = p.relative_to(root)
+        if not set(rel.parts) & EXCLUDE_PARTS and ".aura" not in rel.parts and p.is_file():
+            out.add(rel.as_posix())
+    return out
+
+
+def note_gone(root: Path, store: Path, chat: str, before: set[str]) -> None:
+    """Remember which files this chat's command just deleted."""
+    gone = sorted(before - names(root))
+    if gone:
+        from .worktree import copy_name
+        _append_history(_ckpt_root(Path(store)), {
+            "gone": gone[:200], "chat": chat, "ts": time.time(), "copy": copy_name(root)})
+
+
+def gone_files(root: Path, store: Path, chat: str, since: float = 0) -> dict[str, float]:
+    """{file: when} for what this chat's commands deleted and is still missing."""
+    from .worktree import copy_name
+    out: dict[str, float] = {}
+    try:
+        lines = (_ckpt_root(Path(store)) / HISTORY).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if rec.get("chat") == chat and rec.get("copy", "") == copy_name(root) \
+                and rec.get("ts", 0) >= since:
+            out.update({n: rec["ts"] for n in rec.get("gone", []) if not (Path(root) / n).exists()})
     return out
 
 

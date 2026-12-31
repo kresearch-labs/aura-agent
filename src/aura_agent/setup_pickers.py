@@ -25,8 +25,13 @@ from .setup import _fetch_models
 # capability definitions: id -> (label, providers [(name, desc, ready)])
 # --------------------------------------------------------------------------
 
-def capability_table() -> dict[str, dict]:
-    """id -> {label, providers: [(name, detail, ready)], default}"""
+def capability_table(look: bool = True) -> dict[str, dict]:
+    """id -> {label, providers: [(name, detail, ready)], default}
+
+    look=False skips asking the four local model addresses whether they answer:
+    on Windows each silent one takes about four seconds."""
+    def _llm_ready(url: str) -> bool:
+        return look and _answers(url)
     return {
         "llm": dict(
             label="LLM endpoint",
@@ -61,7 +66,7 @@ def capability_table() -> dict[str, dict]:
     }
 
 
-def _llm_ready(url: str) -> bool:
+def _answers(url: str) -> bool:
     ok, _, _, _ = _fetch_models(url)
     return ok
 
@@ -141,7 +146,7 @@ def save_capabilities(chosen: dict[str, str]) -> None:
 
 def load_capabilities() -> dict[str, str]:
     data = _load_file()
-    caps = capability_table()
+    caps = capability_table(look=False)          # Every new chat reads this
     saved = data.get("capabilities") or {}
     return {cid: saved.get(cid, cap["default"])
             for cid, cap in caps.items()}

@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "properties": {
+    "tool": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "park": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "tool"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

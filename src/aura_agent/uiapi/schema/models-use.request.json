@@ -1,0 +1,38 @@
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "scope": {
+      "enum": [
+        "chat",
+        "default",
+        "sampling",
+        "helper"
+      ],
+      "type": "string"
+    },
+    "chat_id": {
+      "description": "Exact active chat id; required when scope is chat",
+      "type": "string"
+    },
+    "choice": {
+      "type": "string",
+      "enum": [
+        "maker",
+        "aura"
+      ]
+    },
+    "model": {
+      "type": "string",
+      "description": "A model of that setup; without it, the setup's own"
+    }
+  },
+  "required": [
+    "id",
+    "scope"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

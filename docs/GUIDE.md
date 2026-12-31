@@ -49,6 +49,11 @@ Options: `--version=0.2.0` for a given release, `--from=FILE.whl` or
 It ends in `aura setup`: the model first, then every other choice on one
 board (`aura setup full`, or `/setup` in a chat). For scripts:
 `--yes` / `-Yes`, then `aura setup --answers FILE --non-interactive`.
+Two paths: **stable** (finished versions, the default) and **beta** (new
+things first, still being tested). `aura update --beta` and
+`aura update --stable` choose one, or Settings → Updates. An update never puts
+in an older version, so going back to stable waits for the next newer stable one.
+
 Later: `aura update` (or ask Aura to update; `--from <folder>` for a local
 copy); `aura uninstall` removes the
 program and keeps your data (`--purge` removes that too, after asking).

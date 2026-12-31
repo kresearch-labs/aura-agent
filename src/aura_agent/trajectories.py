@@ -52,6 +52,11 @@ def _session_messages(eng: Path, session_ref: str | None) -> list[dict]:
                                    "tool_call_id", "name")
                if rec.get(k) is not None}
         if msg.get("role"):
+            # Trajectory training has the same secret boundary as /export.
+            # Scrub structure before hashing so the stamped record is the
+            # exact privacy-safe record that reaches the JSONL artifact.
+            from .secrets_guard import scrub_secrets
+            msg = json.loads(scrub_secrets(json.dumps(msg, ensure_ascii=False)))
             msgs.append(msg)
     return msgs
 

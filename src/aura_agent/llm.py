@@ -116,6 +116,19 @@ def unreachable_message(e: BaseException, profile, tries: int) -> str:
 class ToolCallAccumulator:
     """Assemble streamed tool_call deltas into complete calls."""
     calls: dict[int, dict] = field(default_factory=dict)
+    told: float = 0.0                    # When the screen last heard what is being written
+
+    def writing(self) -> dict | None:
+        """What the newest unfinished call is writing, a few times a second."""
+        now = time.monotonic()
+        if not self.calls or now - self.told < 0.25:
+            return None
+        call = self.calls[max(self.calls)]
+        if not call["name"] or not call["arguments"] or self._complete(call):
+            return None
+        from .arg_peek import peek
+        self.told = time.monotonic()
+        return {"name": call["name"], **peek(call["arguments"])}
 
     def add(self, delta_calls: list[dict]) -> list[dict]:
         for tc in delta_calls or []:
@@ -439,7 +452,7 @@ class LLMClient:
                             self.switched = (f"'{self.p.name}' kept failing "
                                              f"— now using fallback "
                                              f"'{fb_name}' ({fb_profile.model})")
-                            self.p = fb_profile
+                            self._switch_profile(fb_profile)
                             body["model"] = fb_profile.model
                             pool = self._key_pool()
                             kidx = 0
@@ -458,7 +471,7 @@ class LLMClient:
                         self.switched = (f"'{self.p.name}' is unreachable — "
                                          f"now using fallback '{fb_name}' "
                                          f"({fb_profile.model})")
-                        self.p = fb_profile
+                        self._switch_profile(fb_profile)
                         body["model"] = fb_profile.model
                         attempt = 0        # Fresh retry budget on fallback
                         continue
@@ -468,6 +481,14 @@ class LLMClient:
                     raise RuntimeError(unreachable_message(
                         e, self.p, max_retries + 1)) from e
                 time.sleep(backoff * attempt)
+
+    def _switch_profile(self, profile: ProviderProfile) -> None:
+        """Change models without attributing the old model's cache to the new one."""
+        self.p = profile
+        self._cache_fp = None
+        self.last_cache = None
+        self.server_caches = False
+        self.calls_n = 0
 
     def _key_pool(self) -> list:
         """A pool of one = rotation disabled (current behavior)."""
@@ -603,6 +624,8 @@ class LLMClient:
                 for done in acc.add(dc):
                     if on_delta:
                         on_delta("tool_call", done)
+                if on_delta and (now_writing := acc.writing()):
+                    on_delta("tool_writing", now_writing)
         return progressed
 
     def _finish(self, out, acc, splitter, content_parts, reasoning_parts, timings, t0):

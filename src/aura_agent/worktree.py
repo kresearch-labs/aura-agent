@@ -52,6 +52,19 @@ def is_aura_worktree(ws) -> bool:
     return p.parent.name == DIR and repo_root(p) == p and main_root(p) != p
 
 
+def copy_name(ws) -> str:
+    """The separate copy's name when `ws` is one, else ''."""
+    p = Path(ws)
+    return p.name if p.parent.name == DIR else ""
+
+
+def copy_folder(project, name: str) -> Path | None:
+    """The folder of the project's separate copy `name`; None when it is gone."""
+    root = main_root(project)
+    p = root / DIR / name if root is not None else None
+    return p if p is not None and p.is_dir() and is_aura_worktree(p) else None
+
+
 def _slug(name: str) -> str:
     s = re.sub(r"[^a-z0-9._-]+", "-", str(name or "").lower()).strip("-.")
     return s[:40] or "work-" + secrets.token_hex(3)
@@ -197,5 +210,9 @@ def merge(path) -> str:
         raise RuntimeError("the merge has conflicts — nothing was changed; the separate "
                            f"copy is kept ({path})")
     into = _git(root, "rev-parse", "--abbrev-ref", "HEAD")[1].strip()
-    remove(path)
+    try:
+        remove(path)
+    except RuntimeError as e:                      # Merged all the same: say both
+        return (f"merged {st['branch']} into {into}; the copy's folder couldn't be "
+                f"removed ({e}) — {path}")
     return f"merged {st['branch']} into {into} and removed the separate copy"

@@ -23,19 +23,22 @@ class CommandSpec:
     group: str         # Basics | project | model | session
     example: str | None = None
     aliases: tuple[str, ...] = ()  # ("/reset")
+    shortcut: str = ""     # Optional native key, shared with Desktop's palette
 
 
 COMMANDS: list[CommandSpec] = [
     # --- basics -----------------------------------------------------------
     CommandSpec("/help", "show every command, grouped, with how to use it",
                 "usage: /help", group="basics", example="try: /help"),
+    CommandSpec("/app", "open Aura Desktop on this same profile",
+                "usage: /app", group="basics"),
     CommandSpec("/status", "where things stand: mode, model, context, spend",
                 "usage: /status", group="basics", example="try: /status"),
     CommandSpec("/context", "what fills the model's window: every block, the summarize line",
                 "usage: /context", group="basics", example="try: /context"),
     CommandSpec("/new", "start a fresh session (current one stays on disk)",
                 "usage: /new [name]  ·  /new now skips the confirm",
-                group="basics", aliases=("/reset",)),
+                group="basics", aliases=("/reset",), shortcut="Ctrl+N"),
     CommandSpec("/resume", "your chats, by id — open, search, delete (trash), restore, pin, "
                 "archive, rename, export",
                 "usage: /resume · /resume <#id|title|latest> · info|delete|restore|pin|unpin|"
@@ -46,6 +49,9 @@ COMMANDS: list[CommandSpec] = [
                 "usage: /delete <#id>", group="basics"),
     CommandSpec("/retry", "re-send your last message to the agent",
                 "usage: /retry", group="basics"),
+    CommandSpec("/btw", "a quick question beside the work: one answer, not added to the chat",
+                "usage: /btw <question>  ·  works while Aura works  ·  /btw stop",
+                group="basics"),
     CommandSpec("/assist", "how much Aura asks before it acts",
                 "usage: /assist  ·  bare = menu  ·  /assist L1|L2|L3",
                 group="basics"),
@@ -53,18 +59,21 @@ COMMANDS: list[CommandSpec] = [
                 "usage: /mode  ·  bare = menu  ·  /mode act|plan",
                 group="basics"),
     CommandSpec("/kill", "stop a running task (Esc does the same)",
-                "usage: /kill", group="basics"),
+                "usage: /kill", group="basics", shortcut="Esc"),
     CommandSpec("/keys", "every keyboard shortcut",
-                "usage: /keys  ·  or press ? in an empty box", group="basics"),
+                "usage: /keys  ·  or press ? in an empty box", group="basics", shortcut="?"),
     CommandSpec("/copy", "copy the last answer to the clipboard",
                 "usage: /copy", group="basics"),
     CommandSpec("/display", "how much the chat shows: simple, detailed or everything; thinking on/off",
                 "usage: /display simple|detailed|everything · /display thinking on|off",
                 group="basics"),
     CommandSpec("/focus", "a quiet view: your message, the answer, one line per task (tool rows hidden)",
-                "usage: /focus", group="basics"),
+                "usage: /focus", group="basics", shortcut="Ctrl+."),
     CommandSpec("/findaway", "when something is missing, Aura offers to find a way (asks first) — on/off",
                 "usage: /findaway · /findaway on|off", group="model"),
+    CommandSpec("/hooks", "your hook scripts per event (tool start, tool done, compact) — list, turn on/off",
+                "usage: /hooks · /hooks on|off <event> · events: tool_start, tool_done, compact",
+                group="model"),
     CommandSpec("/machine", "the machine and what Aura holds; watch memory while working — on/off",
                 "usage: /machine · /machine on|off", group="model"),
     CommandSpec("/think", "how hard the model thinks: auto, off, low, medium, high (this chat)",
@@ -166,7 +175,7 @@ COMMANDS: list[CommandSpec] = [
                 "usage: /fork [seq]", group="project"),
     CommandSpec("/search", "search past chats, with how each one ended",
                 "usage: /search <words> [project:all] [after:7d] [file:x] "
-                "[outcome:proven]", group="project"),
+                "[outcome:proven]", group="project", shortcut="Ctrl+F"),
     CommandSpec("/reindex", "rebuild the past-chat search index",
                 "usage: /reindex", group="project"),
     # --- model ------------------------------------------------------------
@@ -183,8 +192,6 @@ COMMANDS: list[CommandSpec] = [
                 group="model"),
     CommandSpec("/connect", "provider switcher with live endpoint status",
                 "usage: /connect [part] [permanent]", group="model"),
-    CommandSpec("/context", "context meter: what fills the token window",
-                "usage: /context", group="model"),
     CommandSpec("/compact", "free context room now: older messages leave the view (kept in the chat files)",
                 "usage: /compact [focus]", group="model"),
     CommandSpec("/prune", "trim old outputs not in use now (free; each can be reopened)",

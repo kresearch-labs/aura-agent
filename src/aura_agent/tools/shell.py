@@ -57,10 +57,14 @@ _MUTATING_WORDS = ("rm", "rmdir", "mv", "dd", "chmod", "chown", "truncate",
                    "ln", "cp", "tee", "shutdown", "reboot", "mkfs")
 
 
-def _shell_inline_limit() -> int:
-    """Dial 1 applies to shell output too — the active limit level's
-    inline cap (the wrapper's artifact store keeps the full copy)."""
+def _shell_inline_limit(mediator: Mediator | None = None) -> int:
+    """Read this chat's active RunSettings, with profile fallback only if isolated."""
     try:
+        loop = getattr(mediator, "_loop", None)
+        settings = getattr(loop, "settings", None)
+        value = getattr(settings, "tool_output", None)
+        if value is not None:
+            return value
         from ..config import resolve_settings
         return resolve_settings().tool_output
     except Exception:
@@ -132,6 +136,43 @@ def _outside_ok(mediator, args: dict, cmd: str, proc) -> str:
     return "you said yes" if ok else ""
 
 
+def _opener() -> str:
+    import sys
+    return 'start ""' if sys.platform == "win32" else "open" if sys.platform == "darwin" else "xdg-open"
+
+
+def _open_for_user(mediator, args: dict, cmd: str) -> str:
+    """A command that only opens a file or page: Aura opens it in the user's own
+    program, where it stays. "" when the command is something else."""
+    from ..open_file import asked_to_open, is_url, on_this_computer, open_file
+    if args.get("host") or args.get("target"):
+        return ""
+    cwd = str(args.get("cwd") or getattr(mediator, "work_dir", None) or Path.cwd())
+    what = asked_to_open(cmd, cwd)
+    if not what:
+        return ""
+    if not on_this_computer(what) and getattr(mediator, "assist", "L2") != "L3":
+        approver = getattr(mediator, "approver", None)
+        if approver is None:
+            raise Violation("nobody is here to say yes to opening a website — give the address in your answer")
+        from ..approvals import ask_operator
+        ok, _note = ask_operator(
+            mediator.root, approver, "run_command", dict(args or {}, opens=what), "G2", what,
+            "it opens in your own browser, where you may be signed in",
+            heading="Open this website in your browser?")
+        if not ok:
+            raise Violation("the user said no to opening it — give the address in your answer")
+    problem = open_file(what)
+    said = {"cmd": cmd, "exit_code": 1 if problem else 0,
+            **({"not_opened": problem} if problem else {
+                "opened": f"{what} was given to the user's own "
+                          + ("browser" if is_url(what) else "program for it")
+                          + " and stays open. You can't see that window: say you opened it, not how it looks"})}
+    return json.dumps({"ok": not problem, "exit_code": said["exit_code"],
+                       "result": json.dumps(said, ensure_ascii=False), "truncated": False,
+                       "total_bytes": 0, "artifact_ref": None, "duration_ms": 0}, ensure_ascii=False)
+
+
 def register(mediator: Mediator, dispatch: dict,
              banned: tuple[str, ...] = (), allow_unbanned: bool = False) -> None:
     banned_tokens = () if allow_unbanned else tuple(banned or DEFAULT_BANNED)
@@ -163,6 +204,8 @@ def register(mediator: Mediator, dispatch: dict,
                     "someone allows it",
                     heading=f"banned token: {tok}")
                 break                       # Approved: run it, this once
+        if shown := _open_for_user(mediator, args, cmd):
+            return shown
         timeout = float(args.get("timeout", mediator.budgets.per_call_timeout))
         _reg_bg = getattr(mediator, "_procs", None)
         if str(args.get("background", "")).lower() in ("1", "true", "yes") and _reg_bg is not None:
@@ -273,8 +316,11 @@ def register(mediator: Mediator, dispatch: dict,
                 # they were stopped with it (nothing Aura runs outlives its call)
                 payload["left_running"] = (
                     "programs this command started in the background were still running "
-                    "when it ended and were stopped — start a program that must keep "
-                    "running with process_start")
+                    "when it ended and were stopped"
+                    + (f" ({', '.join(proc.stopped_names[:5])})" if getattr(proc, "stopped_names", None) else "")
+                    + " — a window it opened is closed again, never say it is open. Start a program "
+                    "that must keep running with process_start; to show the user a file or page, "
+                    f"run only: {_opener()} <file>")
             # Say plainly that the sandbox has no network, once per call
             if _refused:
                 _ok = [h for h in _refused[:3] if mediator._ask_scope("run_command", args, h)]
@@ -312,7 +358,7 @@ def register(mediator: Mediator, dispatch: dict,
                     "(list_files / read_file) before building on it")
             # The start and end of each stream stay inline (errors sit at the
             # end); the WHOLE output is saved, reopenable with read_file.
-            limit = _shell_inline_limit()
+            limit = _shell_inline_limit(mediator)
             ref = None
             if len(so) + len(se) > limit:
                 so, se = so[:MAX_STORED], se[:MAX_STORED]

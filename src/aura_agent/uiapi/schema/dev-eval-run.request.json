@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "tasks": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "confirm": {"type": "boolean"}
+  },
+  "required": ["confirm"],
+  "additionalProperties": false
+}

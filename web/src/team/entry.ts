@@ -3,7 +3,7 @@
 // /me lane agree on what's on screen.
 import { mount } from "svelte";
 import Root from "./Root.svelte";
-import "../theme/tokens.css";
+import "./tokens.css";
 import "../theme/parts.css";
 import "../lib/prefs";
 

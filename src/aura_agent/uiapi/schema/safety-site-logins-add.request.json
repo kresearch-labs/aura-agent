@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "properties": {
+    "site": { "type": "string", "minLength": 1, "maxLength": 2048 },
+    "user": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "password": { "type": "string", "minLength": 1, "maxLength": 65536 },
+    "totp": { "type": "string", "maxLength": 512 }
+  },
+  "required": ["site", "user", "password"],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

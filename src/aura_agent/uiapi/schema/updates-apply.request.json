@@ -1,0 +1,11 @@
+{
+  "$schema": "http://json-schema.org/draft-06/schema#",
+  "type": "object",
+  "properties": {
+    "operation": {"type": "string", "enum": ["update", "rollback"]},
+    "confirm": {"type": "boolean"},
+    "expected_sum": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+  },
+  "required": ["operation", "confirm"],
+  "additionalProperties": false
+}

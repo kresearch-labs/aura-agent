@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "name": {"type": "string", "minLength": 1},
+    "confirm": {"type": "string", "maxLength": 8},
+    "chat": {"type": "string"}
+  },
+  "required": ["name"],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

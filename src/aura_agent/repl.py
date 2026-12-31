@@ -31,6 +31,36 @@ def _version() -> str:
         return "?"
 
 
+def _shared_chat(eng: Path, profile_name: str | None, session_file: str | None,
+                 task_intro: str | None, name: str | None, fork: str | None) -> int:
+    from .paths import workspace_for, profile_name as active_work_profile
+    from .runtime.shared_service import SharedCore
+    from .runtime.tui_client import AttachedTerminal
+
+    service = SharedCore(profile_name=active_work_profile(),
+                         workspace=workspace_for(eng))
+    try:
+        core = service.connect()
+        try:
+            return AttachedTerminal(core).run(
+                session_file=session_file, task=task_intro, name=name, fork=fork,
+                model_profile=profile_name)
+        finally:
+            service.close()
+    except KeyboardInterrupt:
+        return 0
+    except Exception as error:  # noqa: BLE001 - preserve the existing visible fallback
+        import traceback
+        try:
+            with open(eng / "ui_fallback.log", "a", encoding="utf-8") as log:
+                log.write(traceback.format_exc() + "\n")
+        except OSError:
+            pass
+        ui.warn(f"the chat screen failed to open ({error}) — details in "
+                f"{eng / 'ui_fallback.log'}")
+        return 1
+
+
 def chat(eng: Path, profile_name: str | None, session_file: str | None = None,
          task_intro: str | None = None, name: str | None = None,
          fork: str | None = None) -> int:
@@ -39,12 +69,14 @@ def chat(eng: Path, profile_name: str | None, session_file: str | None = None,
     from .session_store import list_sessions
 
     ui.enable()
+    from .tui.app import use_tui
+    _use_tui_now = use_tui()
+    if _use_tui_now:
+        return _shared_chat(eng, profile_name, session_file, task_intro, name, fork)
+
     profile, m, loop = build_agent(eng, profile_name)
     state: dict = {"steer_queue": [], "eng_name": eng.name}
     threading.Thread(target=_kill_watch, args=(eng, state), daemon=True).start()
-
-    from .tui.app import use_tui
-    _use_tui_now = use_tui()
 
     # UX / / audit refactor: the renderer is RunNarrator — the SAME class the
     # visual audit drives, zero drift between tests and users.

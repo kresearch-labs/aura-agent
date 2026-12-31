@@ -1081,6 +1081,11 @@ class AgentLoop:
         except Exception:
             return False
 
+    @staticmethod
+    def _chat_key(session) -> str:
+        """What the task list knows a chat by (its file's name)."""
+        return str(getattr(getattr(session, "path", None), "stem", "") or "")
+
     def _ledger_open(self, task: str, reply: bool = False) -> None:
         """Keep the task ledger the anaphora resolver reads. A new instruction
         becomes a task; a follow-up ("continue it") re-opens the OPEN task it
@@ -1109,13 +1114,15 @@ class AgentLoop:
             from ..anaphora import DEAD, resolve_reference
             from ..taskstate import new_task, upsert_task
             wd = self.root            # The ledger is Aura's note: notebook
-            r = resolve_reference(task, wd)
+            chat = getattr(self, "_ledger_chat", "")
+            r = resolve_reference(
+                task, wd, None if getattr(self, "_ledger_all", False) else chat)
             if r.get("binding"):
                 if r.get("binding_status") not in DEAD:
-                    upsert_task(wd, r["binding"], "", "in-progress")
+                    upsert_task(wd, r["binding"], "", "in-progress", chat)
                     self._ledger_task = r["binding"]
             elif not r.get("anaphoric"):
-                self._ledger_task = new_task(wd, task)
+                self._ledger_task = new_task(wd, task, chat)
                 self._ledger_new = True
         except Exception as _swallowed:
             log_swallowed("loop.ledger_open", _swallowed)
@@ -1567,11 +1574,18 @@ class AgentLoop:
             # the restore point exists BEFORE the agent can break anything.
             # When no copy could be made, the mediator asks the user first.
             self.m.no_way_back = ""
+            _files = None
             if name in (RUN_COMMAND, "process_start") and isinstance(args, dict):
-                from ..checkpoints import copy_before
+                from ..checkpoints import copy_before, destroys, names, note_gone
+                if getattr(self, "snap_chat", "") and destroys(str(args.get("cmd", ""))):
+                    _files = names(self.work_dir)
                 self.m.no_way_back = copy_before(
                     str(args.get("cmd", "")), self.work_dir, self.root)
-            raw = self.m.execute(name, args, fn)
+            try:
+                raw = self.m.execute(name, args, fn)
+            finally:
+                if _files:
+                    note_gone(self.work_dir, self.root, self.snap_chat, _files)
             # A missing dependency → the right install command, offered (never
             # run by Aura; deps_hint.py)
             if name in ("run_command", "run_checks") and isinstance(raw, str) \
@@ -1905,7 +1919,7 @@ class AgentLoop:
         if getattr(self, "llm", None) is None or getattr(self, "parent_run", ""):
             return
         if not quiet:
-            self._index_wait(Path(path))         # The background pass first, never two at once
+            self._index_wait(Path(path), scheduled=True)  # Never two at once
         try:
             from .. import memory_index as MI
             ctx = int(getattr(self.governor, "ctx", 0) or 0) if self.governor else 0
@@ -1923,9 +1937,9 @@ class AgentLoop:
         self._mem_task_for = None
 
     def _index_soon(self, path: Path) -> None:
-        """Index what is new, in the background (one pass per chat at a time;
-        exchanges written meanwhile are picked up by the same pass). Quiet: no
-        notices while the person reads the answer."""
+        """Index after a short idle spell, in the background (one pass per chat
+        at a time). Rapid exchanges restart the wait and are indexed together.
+        Quiet: no notices while the person reads the answer."""
         if getattr(self, "llm", None) is None or getattr(self, "parent_run", ""):
             return
         import threading
@@ -1936,27 +1950,38 @@ class AgentLoop:
             job = jobs.get(key)
             if job is not None and job["thread"].is_alive():
                 job["again"] = True
+                job["wake"].set()             # Restart the quiet window
                 return
-            job = {"again": False}
+            job = {"again": False, "active": False, "wake": threading.Event()}
 
             def work() -> None:
                 while True:
-                    self._index_pass(Path(key), "", quiet=True)
+                    while job["wake"].wait(1.0):
+                        job["wake"].clear()
                     with lock:
-                        if not job["again"]:
-                            return
-                        job["again"] = False
+                        job["active"] = True
+                    try:
+                        self._index_pass(Path(key), "", quiet=True)
+                    finally:
+                        with lock:
+                            job["active"] = False
+                            done = not job["again"]
+                            job["again"] = False
+                    if done:
+                        return
             job["thread"] = threading.Thread(target=work, daemon=True, name="aura-index")
             jobs[key] = job
             job["thread"].start()
 
-    def _index_wait(self, path: Path) -> None:
-        """Wait for this chat's background index pass (the question call and
-        memory need the latest index; in a live chat it is long done)."""
+    def _index_wait(self, path: Path, scheduled: bool = False) -> None:
+        """Wait for an active background index pass. A pass still in its idle
+        window must not delay a new exchange; synchronous callers that need the
+        latest index before pruning pass scheduled=True to wait for it too."""
         import threading
         job = (getattr(self, "_index_jobs", None) or {}).get(str(path))
         t = job and job.get("thread")
-        if t is not None and t.is_alive() and t is not threading.current_thread():
+        if t is not None and t.is_alive() and t is not threading.current_thread() \
+                and (scheduled or job.get("active")):
             t.join()
 
     def _progress_line(self, session) -> None:
@@ -2025,7 +2050,10 @@ class AgentLoop:
             from .. import skill_pick as SP
             todos = self._plan_items()
             goal = getattr(self, "_goal", "") or getattr(self, "_task_text", "")
-            if not SP.is_big(goal, todos, classify_scope(goal) == "multi"):
+            # An attached file's text doesn't make a short request a big one
+            from ..attach import shown
+            asked = shown(goal)[0]
+            if not SP.is_big(asked, todos, classify_scope(asked) == "multi"):
                 return messages             # Small (so far): look again next step
             self._skills_offered = True
             from ..skills import load_skills
@@ -2058,15 +2086,23 @@ class AgentLoop:
             from .. import everyday as EV
             from ..task_view import visible
             view = getattr(self, "_view", None)
-            hit = EV.for_task(self.root, task, visible(messages, view) if view else messages)
+            seen = visible(messages, view) if view else messages
+            picked, self.skill_picked = getattr(self, "skill_picked", ""), ""
+            if picked:                                 # The person typed /<skill>
+                from ..skills import load_skills
+                hit = picked, EV.block(picked, load_skills(self.root)[picked])
+            else:
+                hit = EV.for_task(self.root, task, seen)
             if not hit:
                 return messages
             name, text = hit
-            session.append("system", content=text)
+            if not (picked and any(m.get("content") == text for m in seen)):
+                session.append("system", content=text)
             self._skills_used.append(name)
             self._skills_offered = True                # It has its skill: no second offer
             self.on_event("notice", {"text": (
-                f"using the skill: {name.replace('-', ' ')} (/skills everyday off to stop this)"),
+                f"using the skill: {name.replace('-', ' ')}"
+                + ("" if picked else " (/skills everyday off to stop this)")),
                 "calm": True})
             return list(session.messages)
         except Exception as e:                       # noqa: BLE001
@@ -2309,6 +2345,12 @@ class AgentLoop:
 
     def _start_run(self, session, task: str, work_dir) -> None:
         """Per-run state: workspace, rules folder, skill-pack limits, resets, receipt."""
+        from ..usage_stats import new_native_usage
+        self.turn_usage = new_native_usage()
+        session_key = str(getattr(session, "path", "") or "")
+        if getattr(self, "_usage_session", None) != session_key:
+            self.chat_usage = session.native_usage()
+            self._usage_session = session_key
         self._later = []          # Messages typed mid-task that run after it
         self._msg_kind = "task"   # Until the first call says otherwise
         # Fresh turn-end discipline per run (2.1: bounced at most once/step)
@@ -2561,13 +2603,15 @@ class AgentLoop:
             talk = False                 # The user said: switch off and do it
         self.m.turn_readonly = False
         self._q_rounds = 0
+        _shown, self.task_shown = getattr(self, "task_shown", ""), ""
+        _extra = {**({"talk": True} if talk else {}), **({"shown": _shown} if _shown and _shown != _user else {})}
         kind = "task"
         if not messages:
             self._view = {}
             self._journal_from = 0                 # A new chat: the project's journal as it is
             from ..legend import with_legend
             session.append("system", content=self.cfg.system_prompt or with_legend(DEFAULT_SYSTEM))
-            session.append("user", content=_user, by="user", **({"talk": True} if talk else {}),
+            session.append("user", content=_user, by="user", **_extra,
                            **self._pasted_in(_user))
             if not talk:
                 _v, kind = self._task_view(session, task)
@@ -2578,8 +2622,13 @@ class AgentLoop:
             # Priority-context: mark the CURRENT message as the authoritative
             # instruction + task ledger state
             from ..taskstate import scope_message
+            # a new chat has no tasks of its own: it gets the project's list only
+            # when the message goes on with something ("continue it")
+            from ..anaphora import goes_on
+            self._ledger_all = goes_on(task)
             session.append("system", content=scope_message(
-                task, self.root, label=self._label(kind, talk)) + self._environment())
+                task, self.root, ledger_too=self._ledger_all,
+                label=self._label(kind, talk)) + self._environment())
             # pblocks: the panel's cited precedents for the FIRST task of a
             # chat (the tested build's place; later turns get theirs below)
             if not talk:
@@ -2604,6 +2653,7 @@ class AgentLoop:
                 session.append("system", content=posture)
             messages = list(session.messages)
         elif task and session.last_user_task() != task:
+            self._ledger_all = False
             from ..taskstate import is_reply, scope_message, take_scope
             session.messages, _prev = take_scope(session.messages)
             _last_said = next((str(m.get("content") or "") for m in reversed(session.messages)
@@ -2616,7 +2666,7 @@ class AgentLoop:
                     self._loopwatch, self._ladder = _lw, _ld
                     if _lw is not None:
                         _lw.stop_reason = ""     # A new turn may try again once
-            session.append("user", content=_user, by="user", **({"talk": True} if talk else {}),
+            session.append("user", content=_user, by="user", **_extra,
                            **self._pasted_in(_user))
             if talk:
                 self._view = {}
@@ -2637,12 +2687,14 @@ class AgentLoop:
             msg = scope_message(task, wd_now, continues=self._reply and self._goal,
                                 ledger_too=not getattr(self, "_view", None),
                                 label=self._label(kind, talk),
-                                question=last_question(_last_said) if self._reply else "")
+                                question=last_question(_last_said) if self._reply else "",
+                                chat=self._chat_key(session))
             # Anaphora: "do it"/"that fix" binds to a ledger task — the
             # resolution block rides the scope message (auditable), and
             # unresolvable references instruct the model to ASK, not guess.
             from ..anaphora import render_resolution_block
-            resolution = render_resolution_block(task, wd_now)
+            resolution = render_resolution_block(
+                task, wd_now, self._chat_key(session))
             if resolution:
                 msg += "\n\n" + resolution
             session.append("system", content=msg + self._environment())
@@ -2679,6 +2731,7 @@ class AgentLoop:
                     "a question — Aura answers it; before writing to your files, it "
                     "asks you first"), "calm": True})
         if not talk and (kind == "task" or self._reply):
+            self._ledger_chat = self._chat_key(session)
             self._ledger_open(task, reply=bool(self._reply))   # Talk and questions open no task
         # model switch: the session's base prompt follows the ACTIVE model
         # (its copy or the default). Found by the default core text, which
@@ -3483,6 +3536,9 @@ class AgentLoop:
                 log_swallowed("loop.cache_inspect", _swallowed)
         # Real usage tokens into the ledger when the provider sends them
         if res.usage:
+            from ..usage_stats import add_native_usage
+            add_native_usage(self.turn_usage, res.usage)
+            add_native_usage(self.chat_usage, res.usage)
             self.m.budgets.add_tokens(
                 (res.usage.get("prompt_tokens") or 0)
                 + (res.usage.get("completion_tokens") or 0))
@@ -3514,7 +3570,9 @@ class AgentLoop:
             if hit or miss:
                 self.cache_hits += hit
                 self.cache_misses += miss
-        self.on_event("llm_done", {"step": step, "usage": res.usage})
+        self.on_event("llm_done", {"step": step, "usage": res.usage,
+                                   "surface": "main",
+                                   "turn_usage": dict(self.turn_usage)})
         # V: ctx% must track EVERY llm call (main loop + landing), not just the
         # finish-verify path — the bar read 0% while the ledger grew because
         # ctx_state only fired at line ~1000.
@@ -3609,7 +3667,8 @@ class AgentLoop:
         session.append(assistant["role"], **{
             k: v for k, v in assistant.items() if k != "role"},
             step=step,   # Step-index stamp for checkpoint lookup
-            usage=res.usage or None)
+            usage=res.usage or None,
+            usage_parts=getattr(res, "usage_parts", None))
         return res, messages
 
     def _unbacked_check(self, session, res, step: int) -> bool:
@@ -3789,9 +3848,19 @@ class AgentLoop:
         res = self.llm.chat(list(send) + [{"role": "assistant", "content": _strip(draft)},
                                           {"role": "user", "content": ask}],
                             tools=tools, side=True, temperature=0)
+        # This side call executed as part of the answered turn: account exactly
+        # what its provider reported, and leave no-cache/native absence as N/A.
+        from ..usage_stats import add_native_usage
+        add_native_usage(self.turn_usage, res.usage)
+        add_native_usage(self.chat_usage, res.usage)
+        if self._receipt is not None:
+            self._receipt.record_guard("answer_check", res.usage)
+        self.on_event("llm_done", {"step": getattr(self, "_receipt_steps", 0),
+                                   "usage": res.usage, "surface": "answer_check",
+                                   "turn_usage": dict(self.turn_usage)})
         if getattr(res, "tool_calls", None):
             from types import SimpleNamespace
-            return SimpleNamespace(content="OK")       # Never act from a check
+            return SimpleNamespace(content="OK", usage=res.usage)  # Never act from a check
         return res
 
     def _apply_forget_lines(self, session, content: str) -> str:
@@ -3927,6 +3996,8 @@ class AgentLoop:
         exactly what the answer was built from — the same chat, the memory it
         was given — plus the person's recent words in order. While it runs,
         the answer is held off the screen."""
+        if getattr(res, "finish_reason", None) == "cancelled":
+            return res                     # An interrupted answer is not checked again
         if not self._check_due(session):
             return res
         if (not (res.content or "").strip() or getattr(res, "tool_calls", None)):
@@ -3947,6 +4018,10 @@ class AgentLoop:
             return res
         if checked is None:
             return res
+        guard_usage = getattr(checked, "usage", None)
+        if guard_usage:
+            main_usage = getattr(res, "usage", None)
+            res.usage_parts = ([main_usage] if main_usage else []) + [guard_usage]
         reply = (getattr(checked, "content", "") or "").strip()
         answer = self._verdict_of(reply)
         # a forget request earlier in the chat that was never acted on: the

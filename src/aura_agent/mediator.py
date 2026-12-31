@@ -16,11 +16,15 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 from .eventlog import log_swallowed
+
+# The mediator whose tool is running now (each chat has its own)
+RUNNING: ContextVar[Any] = ContextVar("aura_running_mediator", default=None)
 
 
 class Violation(Exception):
@@ -254,6 +258,14 @@ class Mediator:
             return False
         from .sandbox import will_box
         return will_box()
+
+    def _run_as(self, run: Callable[[dict], Any], args: dict) -> Any:
+        """Run a tool with THIS chat's permissions (tools/fs.py _granted)."""
+        token = RUNNING.set(self)
+        try:
+            return run(args)
+        finally:
+            RUNNING.reset(token)
 
     def execute(self, name: str, args: dict, run: Callable[[dict], Any]) -> Any:
         if self.killed:
@@ -491,7 +503,7 @@ class Mediator:
                     raise Violation("the research the user allowed is used up — go on with "
                                     "what you found, or tell the user plainly")
                 self._research_left -= 1
-            result = run(args)
+            result = self._run_as(run, args)
             if name in ("run_command", "process_start") and isinstance(result, str):
                 from .find_way import affordance    # The way out rides in the failure
                 result = result + affordance(name, result)
@@ -538,11 +550,15 @@ class Mediator:
         if self.hooks_root is None:
             return {}
         try:
-            from .cronops import run_hooks
+            from .cronops import HookStateError, run_hooks
             from .secrets_guard import minimize_args
             return run_hooks(self.hooks_root, event,
                              {"tool": name, "args": minimize_args(args),
                               **extra})
+        except HookStateError as error:
+            return {"ran": 0, "blocked": True, "note": None,
+                    "reason": f"hook state failed closed: {error}",
+                    "error": str(error)}
         except Exception as _swallowed:
             log_swallowed("mediator.hooks", _swallowed)
             return {}
@@ -829,6 +845,5 @@ class Mediator:
             "status": status,
         }
         self.audit_path.parent.mkdir(parents=True, exist_ok=True)
-        # several Auras on one project (the fleet) share this log: locked
-        from .sessions import locked_append
-        locked_append(self.audit_path, json.dumps(line, ensure_ascii=False) + "\n")
+        from . import audit_chain
+        audit_chain.append_record(self.audit_path, line)

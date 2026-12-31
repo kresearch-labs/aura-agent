@@ -1,0 +1,17 @@
+{
+  "type": "object",
+  "properties": {
+    "running": {
+      "type": "array"
+    },
+    "finished": {
+      "type": "array"
+    }
+  },
+  "required": [
+    "running",
+    "finished"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

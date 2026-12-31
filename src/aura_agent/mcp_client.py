@@ -310,6 +310,6 @@ def expand_tools_for_mediator(servers: list[MCPServer]
                 pairs.append((s, t))
             s.problem = ""
         except MCPError as e:
-            s.problem = str(e) or "it didn't start"    # Shown to the user
+            s.problem = str(e) or "it didn't start"    # Shown in the Library and mcp
             continue
     return pairs

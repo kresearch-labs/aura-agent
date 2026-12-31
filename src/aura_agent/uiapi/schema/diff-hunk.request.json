@@ -1,0 +1,28 @@
+{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "hunk": {
+      "type": "string",
+      "minLength": 1
+    },
+    "action": {
+      "type": "string"
+    },
+    "scope": {
+      "enum": [
+        "last",
+        "all"
+      ]
+    }
+  },
+  "required": [
+    "path",
+    "hunk"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

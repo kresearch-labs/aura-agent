@@ -102,6 +102,13 @@ def enabled(name: str) -> bool:
     return name in active()
 
 
+def _remember(saved: dict, featured: str = "") -> None:
+    """What the switches were, for /settings undo."""
+    from .options import log_saved
+    log_saved(f"features.{featured}" if featured else "features",
+              {k: saved.get(k) for k in ("features", "features_preset")})
+
+
 def set_feature(name: str, on: bool, permanent: bool = True) -> str:
     from .config import save_saved_settings
     if name not in FEATURES:
@@ -113,6 +120,7 @@ def set_feature(name: str, on: bool, permanent: bool = True) -> str:
         if not permanent:
             return f"{name}: {'on' if on else 'off'} (this session)"
     saved = _saved()
+    _remember(saved, featured=name)
     feats = dict(saved.get("features") or {})
     feats[name] = bool(on)
     saved["features"] = feats
@@ -130,6 +138,7 @@ def apply_preset(name: str, permanent: bool = True) -> str:
         if not permanent:
             return f"features preset: {name} (this session)"
     saved = _saved()
+    _remember(saved)
     saved["features_preset"] = name
     saved["features"] = {}                 # A preset resets single switches
     save_saved_settings(saved)

@@ -68,17 +68,27 @@ build-backend = "hatchling.build"
 [tool.hatch.version]
 path = "src/aura_agent/__init__.py"
 
-# the source archive carries only what a release needs
+# the source archive carries only what a release needs — web/ rides along
+# because the wheel build runs FROM the unpacked sdist and the force-include
+# of web/dist resolves inside it (node_modules/test-results stay out)
 [tool.hatch.build.targets.sdist]
-include = ["src/aura_agent", "scripts/install.sh", "scripts/install.ps1",
+include = ["src/aura_agent", "web/", "web/dist/", "scripts/install.sh", "scripts/install.ps1",
            "README.md", "LICENSE", "NOTICE", "pyproject.toml"]
-# the built team page is git-ignored (made by the web build), so it is named
-# here too — the wheel is built FROM this archive and would lose it otherwise
-artifacts = ["src/aura_agent/webui/**"]
+exclude = ["web/node_modules", "web/test-results", "web/playwright-report"]
+# web/dist is .gitignore'd (a build artifact) but the sdist NEEDS it: the
+# wheel build runs from the unpacked sdist and force-includes web/dist.
+ignore-vcs = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/aura_agent"]
-# Desktop-plan E.12: the built web page rides the wheel — the hub's
-# /team lane refuses politely (404 "the team page isn't built here") when
-# it's not.
-artifacts = ["src/aura_agent/webui/**"]
+# web/dist/team below is the sole source of the packaged Team artifacts.
+exclude = ["src/aura_agent/webui/team"]
+
+# the desktop app and Team hull ride the wheel as their own served subtrees
+[tool.hatch.build.targets.wheel.force-include]
+"web/dist/index.html" = "aura_agent/webui/dist/index.html"
+"web/dist/prepaint.js" = "aura_agent/webui/dist/prepaint.js"
+"web/dist/aura-logo-64.png" = "aura_agent/webui/dist/aura-logo-64.png"
+"web/dist/aura-logo-128.png" = "aura_agent/webui/dist/aura-logo-128.png"
+"web/dist/assets" = "aura_agent/webui/dist/assets"
+"web/dist/team" = "aura_agent/webui/team"

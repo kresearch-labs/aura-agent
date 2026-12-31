@@ -45,6 +45,9 @@ class ChatContext:
     defaults_take: Callable[..., None] = lambda *k: None
     version: str = ""
     extra: dict = field(default_factory=dict)
+    # Application runtimes restore live authorization as well as the transcript.
+    # Classic TUI/CLI contexts leave this unset and keep their session fallback.
+    rewind: Callable[[int], Any] | None = None
 
     @property
     def governor(self):
@@ -98,6 +101,15 @@ def command(*names):
 
 
 # ------------------------------------------------------------------ basics --
+@command("/app")
+def _app_open(ctx, parts, line):
+    """Open the existing Desktop launcher with this chat's model setup."""
+    from .uiserver.launch import open_app
+    open_app(model_profile=getattr(ctx.profile, "name", None), eng=ctx.eng)
+    ui.success("Aura Desktop opened")
+    return Result()
+
+
 @command("/sandbox")
 def _sandbox_cmd(ctx, parts, line):
     """The box switch: /sandbox on|off — the boundary; /sandbox auto-allow
@@ -961,7 +973,8 @@ def _compact(ctx, parts, line):
     focus = " ".join(parts[1:])
     r = ctx.loop.compact_now(ctx.session, focus=focus)
     if not r.get("dropped") and not r.get("pruned"):
-        ui.info("nothing to trim — the chat in view is under 20% of the model's window")
+        ui.info("nothing trimmed — what's in view is recent, or this task still needs it. "
+                "/compact <words> keeps what matches your words instead")
     else:
         ui.success(f"{r['dropped']} older messages left the view (still in the chat files, "
                    "word for word — nothing summarized)"
@@ -1696,14 +1709,15 @@ def _review(ctx, parts, line):
 @command("/diff")
 def _diff(ctx, parts, line):
     from .shadow_ui import diff_snapshot, list_snapshots
-    snaps = list_snapshots(ctx.eng)
+    ws = getattr(getattr(ctx, "loop", None), "workspace", None)
+    snaps = list_snapshots(ctx.eng, root=ws)
     if not snaps:
         ui.info("no file changes recorded yet")
     elif len(parts) > 1:
-        print(diff_snapshot(ctx.eng, parts[1]))
+        print(diff_snapshot(ctx.eng, parts[1], ws))
     else:
         for s in snaps:
-            print(f"  {s['sha']}  {s['file']}")
+            print(f"  {s.get('id', s['sha'])}  {s['file']}")
         ui.info("/diff <id> shows one · /undo reverts")
 
 
@@ -1780,8 +1794,13 @@ def _rewind(ctx, parts, line):
                 "[id] puts the files back to a saved point · /rewind save saves one now")
         ui.info(rewind_honest_limits())
         return Result()
-    snap = ctx.session.restore(int(parts[1]))
-    ui.success(f"the chat went back to step {parts[1]}; your files were not changed — the rest is kept in {Path(snap).name}")
+    seq = int(parts[1])
+    if ctx.rewind is not None:
+        result = ctx.rewind(seq)
+        kept = str(result.get("kept_in") or "")
+    else:
+        kept = Path(ctx.session.restore(seq)).name
+    ui.success(f"the chat went back to step {parts[1]}; your files were not changed — the rest is kept in {kept}")
 
 
 @command("/feedback")
@@ -1823,6 +1842,28 @@ def _powerup(ctx, parts, line):
     ]))
 
 
+def unknown(eng, line: str) -> bool:
+    """A slash word that is no command, no command of yours and no skill."""
+    from .command_registry import _ALIASES, COMMANDS, route
+    cmd = route(line).split()[0].lower()
+    if cmd in _COMMANDS or cmd[1:] in _ALIASES or any(c.name == cmd for c in COMMANDS):
+        return False
+    from .custom_commands import discover
+    from .skills import load_skills
+    return not (cmd[1:] in discover(eng) or load_skills(eng).get(cmd[1:], {}).get("body"))
+
+
+@command("/btw")
+def _btw(ctx, parts, line):
+    question = line.split(maxsplit=1)[1].strip() if len(parts) > 1 else ""
+    if not question or question.lower() == "stop":
+        ui.info("usage: /btw <question> — a quick question beside the work")
+        return Result()
+    from .side_question import answer
+    print(answer(ctx.loop, ctx.session, question))
+    return Result()
+
+
 def _custom_or_unknown(ctx, cmd: str, line: str) -> Result:
     try:
         from .custom_commands import discover, expand
@@ -1832,6 +1873,12 @@ def _custom_or_unknown(ctx, cmd: str, line: str) -> Result:
     if cc is not None:
         ui.info(f"/{cc.name} → task")
         return Result(task=expand(cc, line[len(cmd):].strip()), shown=line)
+    # A skill by its name: the loop sends it once with this request
+    from .skills import load_skills
+    name = cmd.lstrip("/")
+    if load_skills(ctx.eng).get(name, {}).get("body"):
+        ctx.loop.skill_picked = name
+        return Result(task=line, shown=line)
     from .command_registry import COMMANDS
     import difflib
     near = difflib.get_close_matches(cmd, [c.name for c in COMMANDS], n=1)
@@ -1999,6 +2046,32 @@ def _findaway(ctx, parts, line):
     set_("assist.find_a_way", want)
     ui.success("find a way: on — when something is missing, Aura offers a way and asks first"
                if want else "find a way: off — Aura says what is missing and what you can do")
+    return Result()
+
+
+@command("/hooks")
+def _hooks(ctx, parts, line):
+    """The same switch store the desktop's Library › Hooks uses (cronops), so the
+    terminal and the desktop always agree. Bare: each event, its scripts, on/off."""
+    from .cronops import HOOK_EVENTS, hook_scripts, hooks_state, set_hook_enabled
+    from .paths import workspace_for
+    ws = workspace_for(ctx.eng)
+    if len(parts) >= 3 and parts[1].lower() in ("on", "off"):
+        event = parts[2].strip()
+        if event not in HOOK_EVENTS:
+            ui.warn(f"no such hook event: {event} — events: {', '.join(HOOK_EVENTS)}")
+            return Result()
+        set_hook_enabled(ctx.eng, event, parts[1].lower() == "on", ws)
+        ui.success(f"hooks for {event}: {parts[1].lower()}")
+        return Result()
+    if len(parts) > 1:
+        ui.info("usage: /hooks · /hooks on|off <event> · events: " + ", ".join(HOOK_EVENTS))
+        return Result()
+    state = hooks_state(ctx.eng, ws)
+    for event in HOOK_EVENTS:
+        scripts = [p.name for p in hook_scripts(ctx.eng, event)]
+        on = "on" if state.get(event, True) else "off"
+        ui.info(f"{event}: {on} · {', '.join(scripts) if scripts else 'no scripts'}")
     return Result()
 
 

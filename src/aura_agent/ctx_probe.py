@@ -114,6 +114,36 @@ def _set_window(base_url: str, model: str) -> int | None:
         return None
 
 
+def server_models(base_url: str, api_key: str | None = None) -> dict[str, dict]:
+    """What the server reports about its models, without a model call:
+    {id: {tools, thinking, vision: True/False/None, cloud, context}}.
+    Only what it says; anything it leaves out stays None."""
+    from .first_run import _is_local
+    if not reachable(base_url, 0.8 if _is_local(base_url) else 2.0):
+        return {}
+    root = base_url.rstrip("/").removesuffix("/v1")
+    tags = _get_json(f"{root}/api/tags", api_key) if _is_local(base_url) else None
+    entries = tags.get("models") if isinstance(tags, dict) else None
+    if not isinstance(entries, list):
+        data = _get_json(base_url.rstrip("/") + "/models", api_key)
+        entries = data.get("data") if isinstance(data, dict) else None
+    out = {}
+    for e in entries if isinstance(entries, list) else []:
+        mid = isinstance(e, dict) and (e.get("id") or e.get("name") or e.get("model"))
+        if not mid:
+            continue
+        caps = e.get("capabilities")
+        has = ({str(c).lower() for c in caps} if isinstance(caps, list) and caps else None)
+        details = e.get("details") if isinstance(e.get("details"), dict) else {}
+        out[str(mid)] = {
+            "tools": None if has is None else "tools" in has,
+            "thinking": None if has is None else "thinking" in has,
+            "vision": None if has is None else "vision" in has,
+            "cloud": bool(e.get("remote_host")),
+            "context": ctx_from(e) or ctx_from(details)}
+    return out
+
+
 def save_context(setup: str, model: str, size: int) -> None:
     """Keep the size the user chose with the model it was chosen for."""
     from .profile_store import get_profile, set_profile

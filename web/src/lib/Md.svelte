@@ -2,7 +2,8 @@
      with formatting + links and nothing else (the neutralise already
      demoted the dangerous shapes to text before we see them). -->
 <script lang="ts">
-  import { parse } from "./markdown";
+  // Team-only adapter: the desktop owns a different markdown policy.
+  import { parse } from "../team/markdown";
 
   let { text }: { text: string } = $props();
   const doc = $derived(parse(text ?? ""));
@@ -62,7 +63,7 @@
           {#if n.type === "text"}
             <span>
               <!-- @name mentions wrap first, then task refs -->
-              {#each mentionsOf(n.value) as ment (ment.v + mentionSeen)}
+              {#each mentionsOf(n.value ?? "") as ment (ment.v + mentionSeen)}
                 {#if ment.kind === "mention"}
                   <span class="mention" data-kit={mentionKit(true)}>{ment.v}</span>
                 {:else}

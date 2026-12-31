@@ -160,7 +160,7 @@ def load_scope(root: Path) -> dict:
 
 
 def is_website(host: str) -> bool:
-    """A name a browser could open: example.com, localhost, an IP."""
+    """A name a browser could open: example.com, *.example.com, localhost, an IP."""
     import ipaddress
     import re
     try:
@@ -182,7 +182,7 @@ def _kind(item: str) -> str:
         return "hosts"
     except ValueError:
         pass
-    if "." not in item and item != "localhost":
+    if not is_website(item):
         raise ValueError(f"'{item}' is not a website, IP or IP range")
     return "domains" if "." in item else "hosts"
 
@@ -192,6 +192,8 @@ def _clean(item: str) -> str:
     s = item.strip().lower()
     if "://" in s:
         s = urlparse(s).hostname or s
+    elif s.count(":") == 1 and s.rpartition(":")[2].isdigit():
+        s = s.rpartition(":")[0]                     # Localhost:3000
     return s.strip("/").removeprefix("www.") if s.startswith("www.") else s.strip("/")
 
 

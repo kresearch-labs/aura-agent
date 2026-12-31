@@ -25,7 +25,7 @@ SECRET_SHAPES: tuple[tuple[str, str], ...] = (
     # AWS access key id
     (r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED-AWS-KEY]"),
     # OpenAI-style sk- keys (incl. project keys)
-    (r"\bsk-[A-Za-z0-9_-]{20,}\b", "[REDACTED-API-KEY]"),
+    (r"\bsk-[A-Za-z0-9_-]{16,}\b", "[REDACTED-API-KEY]"),
     # GitHub tokens
     (r"\bgh[pousr]_[A-Za-z0-9]{20,}\b", "[REDACTED-GH-TOKEN]"),
     # Slack tokens
@@ -71,6 +71,19 @@ def withheld(where: str, exc: BaseException | None = None) -> str:
     return (f"[OUTPUT WITHHELD — the secrets scrubber failed{why} at {where}; "
             "raw output was not shown to protect possible secrets. "
             "See ~/.aura/logs/swallowed.jsonl]")
+
+
+def status() -> dict:
+    """Armed flags + counts only — shapes/patterns counted, never values.
+    Desktop glue (9.1.5): lives beside the engine's guards, changes no engine
+    code."""
+    firewall = _firewall_on()
+    guards = [
+        {"name": "private-key PEM", "armed": firewall, "note": "PEM blocks → typed markers"},
+        {"name": "secret shapes", "armed": firewall,
+         "note": f"{len(SECRET_SHAPES)} secret-shaped patterns scrubbed"},
+    ]
+    return {"firewall": firewall, "guards": guards}
 
 
 def scrub_secrets(text: str) -> str:

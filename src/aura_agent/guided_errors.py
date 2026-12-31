@@ -13,11 +13,14 @@ import urllib.error
 
 def _endpoint_fixes(base_url: str | None, code: int | None) -> list[str]:
     fixes = []
-    if code in (401, 403):
-        fixes.append("why     : the endpoint answered but rejected the key")
+    if code == 401:
+        fixes.append("why     : the key is missing, wrong, or expired")
         fixes.append("fix     : set the key, then retry:")
         fixes.append("            export AI_API_KEY=<key>        # or")
         fixes.append("            aura model                      # pick a keyless provider")
+    elif code == 403:
+        fixes.append("why     : the provider denied model or account access — check access, plan, or credit")
+        fixes.append("fix     : check provider access, plan or credit, then: aura model  ·  or /connect")
     elif code == 404:
         fixes.append("why     : endpoint answered but the path is wrong — "
                      "base_url must include /v1 for OpenAI-compatible servers")
@@ -36,6 +39,11 @@ def _endpoint_fixes(base_url: str | None, code: int | None) -> list[str]:
 def explain_error(exc: BaseException, base_url: str | None = None) -> list[str]:
     s = str(exc)
     out = [f"error   : {type(exc).__name__}: {s}"]
+
+    if "timeout" in s.lower() or "timed out" in s.lower():
+        out.append("why     : the endpoint did not answer within the time limit")
+        out.append("fix     : retry the request; if it keeps timing out: aura model")
+        return out
 
     code = None
     url = base_url
@@ -106,7 +114,7 @@ def _plain_what(exc: BaseException) -> str:
         except Exception:
             pass
         reasons = {401: "the endpoint rejected the API key",
-                   403: "the endpoint denied access (key or plan)",
+                   403: "the provider denied model or account access",
                    404: "the endpoint path is wrong (needs /v1)",
                    429: "the endpoint is rate-limiting us"}
         if code is not None and code in reasons:
@@ -147,8 +155,14 @@ def _plain_why(exc: BaseException) -> str:
         return "this server has no model with that name"
     if "connection" in low or "unreachable" in low:
         return "nothing is listening on that port, or the server stopped"
-    if "http error 401" in low or "http error 403" in low:
+    if "timeout" in low or "timed out" in low:
+        return "the endpoint did not answer within the time limit"
+    if "past due" in low or "payment" in low or "billing" in low:
+        return "the provider's account has a billing problem — the plan or payment needs attention"
+    if "http error 401" in low or "http 401" in low:
         return "the key is missing, wrong, or expired"
+    if "http error 403" in low or "http 403" in low:
+        return "the provider denied model or account access — check access, plan, or credit"
     if "http error 404" in low:
         return "base_url must include /v1 for OpenAI-compatible servers"
     if "http error 429" in low:
@@ -167,18 +181,26 @@ def _card_fix(exc: BaseException) -> str:
     low = s.lower()
     if _no_such_model(low):
         return "FIX    /model   # pick one the server has"
-    if "http error 401" in low or "http error 403" in low:
+    if "http error 401" in low:
         return "FIX    set the key: export AI_API_KEY=<key>  ·  or /connect"
+    if "http error 403" in low:
+        return "FIX    check provider access, plan or credit, then: aura model  ·  or /connect"
     if "http error 404" in low:
         return "FIX    fix the URL, then: aura model"
     if "connection" in low or "unreachable" in low:
         return ("FIX    start the server (ollama serve)  ·  or switch: "
                 "aura model")
+    if "timeout" in low or "timed out" in low:
+        return "FIX    retry the request; if it keeps timing out: aura model"
     if "http error 429" in low:
         return "FIX    wait a minute, then retry the last command"
     if "No module named" in s:
         mod = s.split("No module named")[-1].strip().strip("'\"")
-        return f"FIX    pip install {mod}"
+        kind, pkg = dep_kind(mod)
+        if kind == "optional" and pkg in set(_OPTIONAL.values()):
+            from .lifecycle import add_extra_command
+            return f"FIX    {add_extra_command(pkg)}"
+        return f"FIX    python -m pip install {pkg}"
     if "scope" in low and ("missing" in low or "not found" in low):
         return "FIX    aura init <name>   # creates the safety scope"
     return "FIX    aura doctor  # health check + safe fixes"
@@ -270,3 +292,12 @@ def run_guarded(fn, *args, base_url: str | None = None, **kwargs) -> int:
         else:
             print("  (full traceback: set AURA_DEBUG=1)")
         return 1
+
+
+def card_for_message(message: str, survives: str = "session intact") -> str:
+    """A raw message (a model line, a tool's stderr, an HTTP error body) gets
+    the same five-section card. The classifiers read the words the message
+    carries, so the exception wrapper only has to preserve them (11.1.3: the
+    TUI print loop and the app's /errors/card share this one card).
+    """
+    return error_card(RuntimeError(message or ""), survives)

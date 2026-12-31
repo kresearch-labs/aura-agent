@@ -112,6 +112,14 @@ def _derive(password: str, salt: bytes) -> bytes:
                           maxmem=128 * 1024 * 1024, **_SCRYPT)
 
 
+# Off while the desktop app runs: it asks in its own window, never in a terminal
+ASK_IN_TERMINAL = True
+
+
+def _can_ask() -> bool:
+    return ASK_IN_TERMINAL and sys.stdin is not None and sys.stdin.isatty()
+
+
 def locked() -> bool:
     """The keys are behind a password nobody has typed yet in this run."""
     p = _pdir() / _VAULT
@@ -119,11 +127,27 @@ def locked() -> bool:
             and not os.environ.get("AURA_VAULT_PASSWORD"))
 
 
+def open_vault(password: str) -> bool:
+    """Open the vault for this run only (the keys stay locked on disk)."""
+    p = _pdir() / _VAULT
+    blob = json.loads(p.read_text(encoding="utf-8"))
+    key = _derive(password, base64.b64decode(blob["salt"]))
+    try:
+        _aesgcm()(key).decrypt(base64.b64decode(blob["nonce"]),
+                               base64.b64decode(blob["ct"]), b"aura-vault-v1")
+    except KeyStoreError:
+        raise
+    except Exception:                              # noqa: BLE001 (InvalidTag)
+        return False
+    _KEYS[str(p)] = key
+    return True
+
+
 def _ask_password(prompt: str) -> str:
     pw = os.environ.get("AURA_VAULT_PASSWORD")
     if pw:
         return pw
-    if not sys.stdin.isatty():
+    if not _can_ask():
         raise KeyStoreError("the key vault is locked — run in a terminal, "
                             "or set AURA_VAULT_PASSWORD for unattended runs")
     import getpass
@@ -149,7 +173,8 @@ def _vault_read() -> dict:
             return json.loads(data.decode("utf-8"))
         except Exception:                          # noqa: BLE001 (InvalidTag)
             key = None
-            if os.environ.get("AURA_VAULT_PASSWORD") or not sys.stdin.isatty():
+            _KEYS.pop(str(p), None)                # Locked again with another password
+            if os.environ.get("AURA_VAULT_PASSWORD") or not _can_ask():
                 break
             print("  wrong password")
     raise KeyStoreError("wrong vault password — the keys stay locked")
@@ -395,7 +420,12 @@ def move_all(to: str, password: str | None = None) -> int:
     """Move every key to another backend, checking each one arrived
     before removing it from the old place. Returns how many moved."""
     with _one_at_a_time():
-        return _move_all(to, password)
+        moved = _move_all(to, password)
+    if to == "vault":
+        # a running desktop app's own start-up secret is not one of your keys
+        from .uiserver.attach import leave_vault
+        leave_vault()
+    return moved
 
 
 def _move_all(to: str, password: str | None = None) -> int:

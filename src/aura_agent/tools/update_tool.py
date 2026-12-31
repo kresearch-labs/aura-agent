@@ -68,9 +68,10 @@ def register(mediator: Mediator, dispatch: dict) -> None:
         if not info["ok"]:
             return "couldn't check for an update: " + info["error"]
         if not info["newer"]:
-            return f"Aura {__version__} is the newest release — nothing to update."
+            return U.nothing_newer(info) + " — nothing to update."
         if action != "update":
-            return (f"Aura {info['latest']} is out (this is {__version__}). Updating asks the user "
+            return (f"Aura {info['latest']} is out (this is {__version__}; the user gets {info['path']} "
+                    "versions — the setting updates.path). Updating asks the user "
                     "first; their chats and settings stay.")
         rows, hub_up, closes = closes_line()
         if not ask(f"update Aura {__version__} → {info['latest']}",

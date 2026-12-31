@@ -17,7 +17,8 @@ BUDGET_KEYS = ("preset", "tool_output", "prune_pct", "compact_pct",
                "web_depth", "token_ceiling")
 
 
-def capture(loop, state: dict | None = None) -> dict:
+def capture(loop, state: dict | None = None,
+            feature_set: set[str] | None = None) -> dict:
     """What this loop runs with right now, as plain JSON values."""
     from . import features
     p = loop.llm.p
@@ -25,9 +26,10 @@ def capture(loop, state: dict | None = None) -> dict:
         "provider": getattr(p, "name", None),
         "model": getattr(p, "model", None),
         "base_url": getattr(p, "base_url", None),
-        "features": sorted(features.active()),
+        "features": sorted(features.active() if feature_set is None else feature_set),
         "mode": getattr(loop.m, "mode", "act"),
         "assist": getattr(loop.m, "assist", "L2"),
+        "research": getattr(loop, "research_mode", None),
         "thinking": getattr(p, "thinking", None),
     }
     if getattr(loop, "ctx_source", "") == "override":
@@ -40,9 +42,15 @@ def capture(loop, state: dict | None = None) -> dict:
     return out
 
 
+def apply_context_override(loop, size: int) -> None:
+    """Apply the CLI's context and reserve-sizing rule to an explicit override."""
+    set_window(loop, size, "override")
+
+
 def set_window(loop, size: int, source: str) -> None:
     """The context size of the model this loop runs, and where it came from."""
     import os
+
     size = int(size)
     loop.llm.p.context_length = size
     governor = getattr(loop, "governor", None)
@@ -53,7 +61,7 @@ def set_window(loop, size: int, source: str) -> None:
     loop.ctx_source = source
 
 
-def switch_provider(loop, name: str, eng: Path) -> str:
+def switch_provider(loop, name: str, eng: Path, model: str | None = None) -> str:
     """Point the loop at another model profile (endpoint + model + key)
     for this session only — the profile's default is not changed."""
     from .cli import apply_model
@@ -61,7 +69,13 @@ def switch_provider(loop, name: str, eng: Path) -> str:
     from .ctx_probe import probe_context_length
     from .llm import LLMClient
     prof = resolve(name)
+    if model and model != prof.model:
+        from .ctx_probe import saved_context
+        prof.model, prof.context_length = model, saved_context(name, model)
+    cancel_event = getattr(loop.llm, "cancel_event", None)
     loop.llm = LLMClient(prof)
+    if cancel_event is not None:
+        setattr(loop.llm, "cancel_event", cancel_event)
     # Helpers and the reviewer follow the switch
     loop.m._main_llm = loop.llm
     if getattr(loop, "reviewer", None) is not None:
@@ -73,8 +87,8 @@ def switch_provider(loop, name: str, eng: Path) -> str:
     return src
 
 
-def apply(loop, saved: dict, eng: Path, state: dict | None = None
-          ) -> list[str]:
+def apply(loop, saved: dict, eng: Path, state: dict | None = None,
+          apply_features: bool = True) -> list[str]:
     """Put a saved session's settings back on the loop. Returns plain
     notes for anything that could not be restored (never raises)."""
     notes: list[str] = []
@@ -106,7 +120,7 @@ def apply(loop, saved: dict, eng: Path, state: dict | None = None
         except Exception:                          # noqa: BLE001
             pass
     if saved.get("context_length"):
-        set_window(loop, saved["context_length"], "override")
+        apply_context_override(loop, int(saved["context_length"]))
     # budget
     b = saved.get("budget") or {}
     s = getattr(loop, "settings", None)
@@ -121,12 +135,14 @@ def apply(loop, saved: dict, eng: Path, state: dict | None = None
         loop.m.budgets.token_ceiling = (s.token_ceiling
                                         if (s.token_ceiling or 0) > 0
                                         else None)
-    if "features" in saved:
+    if apply_features and "features" in saved:
         features.set_session(set(saved["features"]))
     if saved.get("mode") in ("act", "plan", "discuss"):
         loop.m.mode = saved["mode"]
     if saved.get("assist") in ("L1", "L2", "L3"):
         loop.m.assist = saved["assist"]
+    if saved.get("research") in ("basic", "normal", "deep"):
+        loop.research_mode = saved["research"]
     if saved.get("thinking"):
         loop.llm.p.thinking = saved["thinking"]
     if state is not None and "debug_raw" in saved:
@@ -143,10 +159,11 @@ def sync(loop, session, eng: Path, state: dict | None = None) -> list[str]:
     return notes
 
 
-def remember(loop, session, state: dict | None = None) -> None:
+def remember(loop, session, state: dict | None = None,
+             feature_set: set[str] | None = None) -> None:
     """Save the current settings into the session when they changed."""
     try:
-        session.record_settings(capture(loop, state))
+        session.record_settings(capture(loop, state, feature_set))
     except Exception as e:                         # noqa: BLE001
         from .eventlog import log_swallowed
         log_swallowed("session_settings.remember", e)

@@ -72,6 +72,94 @@ def _config(eng: Path | None) -> dict:
     return cfg
 
 
+def _save_channel_config(path: Path, data: dict, prefix: str) -> None:
+    """Seal channel credentials before any gateway JSON reaches disk."""
+    from .keystore import seal
+    seal(data, prefix, _SECRET_FIELDS)
+
+    def unsealed(value, key=""):
+        if isinstance(value, dict):
+            return any(unsealed(v, k) for k, v in value.items())
+        if isinstance(value, list):
+            return any(unsealed(v, key) for v in value)
+        return key in _SECRET_FIELDS and isinstance(value, str) \
+            and value not in ("", "@keystore") and not value.startswith("${")
+
+    if unsealed(data):
+        raise ValueError("the channel credential could not be stored safely")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
+def _place(eng: Path | None) -> tuple[Path, str]:
+    """The channel file and its name in the key store: the profile's (every
+    project, and what Aura sends to your phone), or one project's."""
+    from .paths import profile_path
+    home = profile_path("gateway.json")
+    if eng is None or Path(eng) == home.parent:
+        return home, "gateway.json"
+    return Path(eng) / "gateway.json", f"gateway.json@{Path(eng).name}"
+
+
+def register(eng: Path | None, kind: str, *, url: str = "", secret: str = "",
+             chat_id: str = "") -> dict:
+    """Configure one native channel; values live only in the shared keystore."""
+    if kind not in CHANNELS:
+        raise ValueError("kind must be telegram, discord, slack, webhook or outbox")
+    if kind == "outbox":
+        return {"kind": kind, "offline_queue": True, "configured": True}
+    if not url and kind != "telegram":
+        raise ValueError("no url given")
+    if url:
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError("not a webhook-shaped URL — want scheme://host/path")
+    if kind == "telegram":
+        if not secret or not chat_id:
+            raise ValueError("telegram needs its bot token in the hidden box and chat_id")
+        selected = {"token": secret, "chat_id": chat_id}
+    else:
+        if secret:
+            raise ValueError("this gateway kind uses its webhook URL, not a separate secret")
+        selected = {"url": url}
+    path, prefix = _place(eng)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        if not isinstance(data, dict):
+            raise ValueError("gateway config is not an object")
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"gateway config was not changed: {exc}") from exc
+    data[kind] = selected
+    _save_channel_config(path, data, prefix)
+    reset_health(kind)
+    return {"kind": kind, "configured": True,
+            "field_names": sorted(selected), "secret_stored": True}
+
+
+def remove(eng: Path | None, kind: str) -> bool:
+    """Remove one channel and just its own entries from the native keystore."""
+    if kind not in CHANNELS[:-1]:
+        raise ValueError("kind must be telegram, discord, slack or webhook")
+    path, prefix = _place(eng)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        if not isinstance(data, dict):
+            raise ValueError("gateway config is not an object")
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"gateway config was not changed: {exc}") from exc
+    selected = data.get(kind)
+    if not isinstance(selected, dict):
+        return False
+    from .keystore import remove as remove_key
+    for field in _SECRET_FIELDS.intersection(selected):
+        remove_key(f"{prefix}.{kind}.{field}")
+    del data[kind]
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    reset_health(kind)
+    return True
+
+
 # ---------------------------------------------- flood limit + dead targets
 # A flood limit keeps a looping job from spamming a channel. Nothing is lost: a
 # message that isn't sent goes to the outbox.

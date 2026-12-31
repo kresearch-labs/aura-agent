@@ -37,7 +37,7 @@ from .term import Terminal
 from .text import cut, pad, width, wrap, wrap_text
 
 RUNNING_OK = {"/status", "/context", "/todos", "/usage", "/help", "/keys",
-              "/kill", "/steer", "/theme", "/debug", "/tools", "/memory", "/display",
+              "/kill", "/steer", "/btw", "/theme", "/debug", "/tools", "/memory", "/display",
               "/rules", "/scope", "/receipt", "/copy", "/agents", "/transcript", "/",
               # switches that take effect at once, on the running task too
               "/assist", "/plan", "/proof", "/mode", "/discuss", "/todo-switch"}
@@ -80,14 +80,16 @@ SPLIT_MIN = 90       # The slash menu splits into list | details from this width
 class ChatApp:
     def __init__(self, *, eng, loop, m, profile, session, state,
                  open_session_settings=None, defaults_take=None,
-                 version: str = "", task: str | None = None, pon: str = ""):
+                 version: str = "", task: str | None = None, pon: str = "",
+                 rewind=None, term=None, runtime=None):
         self.eng = Path(eng)
         self.loop, self.m = loop, m
         self.state = state
         self.version = version
         self.first_task = task
         self.pon = pon or ""
-        self.term = Terminal()
+        self.runtime = runtime
+        self.term = term if term is not None else Terminal()
         depth = detect_depth(isatty=True)
         unicode = True
         try:
@@ -133,6 +135,7 @@ class ChatApp:
             self.display = str(_oget("look.display") or "simple")
         except Exception:      # noqa: BLE001
             self.display = "simple"
+        self.writing_tail: list[str] = []  # The newest lines of a file being written
         self.think_all = ""               # This thinking block, whole (shown when it ends)
         self.queued: list[str] = []      # Typed while working: read at the next step
         # messages that reached no task: each runs as its own turn, in the
@@ -185,7 +188,7 @@ class ChatApp:
             show_context=self.show_context,
             open_session_settings=open_session_settings or (lambda s: None),
             defaults_take=defaults_take or (lambda *k: None),
-            version=version, extra={
+            version=version, rewind=rewind, extra={
                 "set_theme": self.set_theme,
                 "themes": lambda: sorted(__import__("aura_agent.tui.style", fromlist=["THEMES"]).THEMES),
                 "current_theme": lambda: self.s.theme_name,
@@ -285,8 +288,9 @@ class ChatApp:
                 if self.term.background_rgb is not None:
                     self.s.set_theme("light" if luminance_light(self.term.background_rgb) else "dark")
             proxy = LiveStdout(self.region)
-            sys.stdout = proxy
-            sys.stderr = proxy
+            if self.runtime is None:
+                sys.stdout = proxy
+                sys.stderr = proxy
             ui._W = self.w
             self._wire()
             try:
@@ -416,7 +420,8 @@ class ChatApp:
             self.region.clear()
         except Exception:      # noqa: BLE001
             pass
-        sys.stdout, sys.stderr = self._real_stdout, self._real_stderr
+        if self.runtime is None:
+            sys.stdout, sys.stderr = self._real_stdout, self._real_stderr
         self.term.write("\x1b]9;4;0\x07\x1b]0;\x07")
         self.term.stop()
         s = self.s
@@ -717,6 +722,12 @@ class ChatApp:
             self.say(cells.notice_cell(ev[2], self.s, self.cw, ev[1]))
         elif kind == "shell_done":
             self._shell_done(*ev[1:])
+        elif kind == "btw_done":
+            _q, said, err = ev[1:]
+            self.say([self.s("faint", f"  /btw {_q}")]
+                     + (cells.notice_cell(f"no answer: {err}", self.s, self.cw, "err") if err
+                        else ["  " + ln for ln in str(said).splitlines()])
+                     + [self.s("faint", "  (a side answer — not added to the chat)"), ""])
 
     def _on_stream(self, kind: str, text) -> None:
         """What the model writes waits in the live area (dim) until it is
@@ -724,6 +735,7 @@ class ChatApp:
         text at the end of the turn is the answer."""
         if kind != "reasoning":
             self._end_thinking()
+        self.writing_tail = []
         if kind == "restart":                  # The reply starts over: the half one goes
             self.pend_text = ""
             return
@@ -738,6 +750,10 @@ class ChatApp:
             self.reasoning = (self.reasoning + text)[-400:]
             self.think_all = (self.think_all + text)[-20000:]
             self.activity = "thinking"
+        elif kind == "tool_writing" and isinstance(text, dict):
+            self.reasoning = ""
+            self.activity = cells.writing_words(str(text.get("name") or ""), text)
+            self.writing_tail = list(text.get("tail") or [])
         elif kind == "tool_call" and isinstance(text, dict):
             self._flush_answer()               # Written before an action: a note
             verb, _ = cells.tool_title(text.get("name", ""), {})
@@ -1568,6 +1584,9 @@ class ChatApp:
         if cmd == "/copy":
             self.copy_last()
             return
+        if cmd == "/btw" and len(line.split()) > 1:
+            self._btw(line.split(maxsplit=1)[1].strip())
+            return
         if cmd == "/worktree":
             if self.running:
                 self.flash("/worktree runs when this task ends")
@@ -1707,7 +1726,8 @@ class ChatApp:
             self.region.reset()
             self._header()
             return
-        if self.running and cmd not in RUNNING_OK:
+        from ..chat_commands import unknown
+        if self.running and cmd not in RUNNING_OK and not unknown(self.eng, line):
             self.later_cmds.append(line)
             self.flash(f"{cmd} runs when this task ends")
             return
@@ -1758,7 +1778,28 @@ class ChatApp:
                 self.events.put(("shell_done", cmd, "", str(e)))
         threading.Thread(target=work, daemon=True).start()
 
-    def _shell_done(self, cmd: str, raw: str, err) -> None:
+    def _btw(self, question: str) -> None:
+        """A quick question beside the work (side_question.py)."""
+        before = getattr(self, "_btw_cancel", None)
+        if before is not None:
+            before.set()
+        mine = self._btw_cancel = threading.Event()
+        if question.lower() == "stop":
+            return
+        self.flash("asking beside the work — /btw stop ends it")
+
+        def work():
+            from ..side_question import answer
+            said, err = "", ""
+            try:
+                said = answer(self.loop, self.session, question, mine)
+            except Exception as e:     # noqa: BLE001
+                err = str(e)[:300]
+            if not mine.is_set():
+                self.events.put(("btw_done", question, said, err))
+        threading.Thread(target=work, daemon=True, name="aura-btw").start()
+
+    def _shell_done(self, cmd: str, raw: str, err, _record: bool = True) -> None:
         self.running = False
         self.activity = ""
         ev = {"tool": "run_command", "args": {"cmd": cmd}, "blast": "execute",
@@ -1773,7 +1814,8 @@ class ChatApp:
                 + (f"\n```\n{body[-4000:]}\n```" if body else "\n(no output)")
                 if not err else f"I tried to run `{cmd}` myself: {err}")
         try:
-            self.ctx.session.append("user", content=note)
+            if _record:
+                self.ctx.session.append("user", content=note)
         except Exception:      # noqa: BLE001
             pass
 
@@ -2655,7 +2697,10 @@ class ChatApp:
             if self.overlay is not None and self.overlay.get("kind") in ("approval", "clarify"):
                 act = "paused — waiting for your answer"      # No expiry: it waits for you
             out.append(self._activity_line(frame, act, elapsed))
-            if self.activity not in ("thinking", "writing", "stopping", ""):
+            if self.writing_tail and self.activity.startswith(("writing ", "editing ")):
+                for ln in self.writing_tail:
+                    out.append("  " + s("faint", s.g("bar")) + " " + s("dim", cut(ln, max(20, w - 6))))
+            elif self.activity not in ("thinking", "writing", "stopping", ""):
                 # what the running tool is doing right now (folders walked, a
                 # command's newest line) — a long step never looks frozen
                 try:
