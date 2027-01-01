@@ -146,6 +146,9 @@ class _SharedChatApp(ChatApp):
             asked, data = getattr(self, "_side_asked", None), data or {}
             if asked == data.get("question"):       # Only the window that asked shows it
                 self.events.put(("btw_done", asked, data.get("answer", ""), data.get("error", "")))
+        elif kind == "review":
+            if (data or {}).get("text"):
+                self.events.put(("look_done", str(data["text"])))
         elif kind == "notice":
             self.events.put(("notice", (data or {}).get("level", "info"),
                              str((data or {}).get("text", ""))))
@@ -319,6 +322,7 @@ class _SharedChatApp(ChatApp):
         self.say(cells.footer_cell(parts, self.s,
                                    ok=not problem and not stopped and not missing))
         self.running = False
+        self.run_ended = time.monotonic()
         self.activity = self.reasoning = ""
         self._title(busy=False)
 

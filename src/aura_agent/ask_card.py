@@ -94,6 +94,15 @@ def unseen(why: str, where: str, box: bool) -> dict:
                  choice("deny", "Don't run it")])
 
 
+def no_box(fix: str, can_get: bool, strict: bool) -> dict:
+    """A sandbox was asked for and this computer has none."""
+    return card("There's no sandbox on this computer", "You asked for this to run in one. " + fix,
+                [*([choice("box", "Set one up, then run it there", "main")] if can_get else []),
+                 *([] if strict else [choice("once", "Run it normally, just this once"),
+                                      choice("chat", "Run everything normally, for this chat")]),
+                 choice("deny", "Cancel")])
+
+
 def network() -> dict:
     return card("Give this full internet access?",
                 "Aura's list of websites doesn't apply to it then.",

@@ -68,16 +68,16 @@ export const TOGGLE_ROWS: ToggleRow[] = [
     options: [{ value: "on", meaning: "re-check and test before answering" }, { value: "off", meaning: "answer right away" }],
     example: "/results check on permanent" },
   { key: "web", label: "web", onValue: "on", offValue: "off",
-    options: [{ value: "on", meaning: "the no-account sources" }, { value: "off", meaning: "no open public source searches" }],
-    example: "/web all on" },
+    options: [{ value: "auto", meaning: "used when a task needs it" }, { value: "on", meaning: "always ready" }, { value: "off", meaning: "never used in this chat" }],
+    example: "/tools auto web" },
   { key: "findaway", label: "find a way", onValue: "on", offValue: "off",
     options: [{ value: "on", meaning: "offer a way to what's missing — asks before effort" }, { value: "off", meaning: "say what's missing and what you can do" }],
     example: "/findaway off" },
   { key: "helper", label: "helper", onValue: "on", offValue: "off",
-    options: [{ value: "on", meaning: "allow helper agents for separate sub-tasks" }, { value: "off", meaning: "stop sending the helpers tool group" }],
-    example: "/tools on helpers" },
-  { key: "sandbox", label: "sandbox", onValue: "on", offValue: "off",
-    options: [{ value: "on", meaning: "run through the OS safe box" }, { value: "off", meaning: "approval cards, then run on this computer" }],
+    options: [{ value: "auto", meaning: "used when a task needs them, or you ask" }, { value: "on", meaning: "always ready" }, { value: "off", meaning: "Aura works alone" }],
+    example: "/tools auto helpers" },
+  { key: "sandbox", label: "sandbox", onValue: "on", offValue: "auto",
+    options: [{ value: "auto", meaning: "used when this computer has one; Aura asks before a command leaves it" }, { value: "on", meaning: "commands run only in a sandbox. If there is none, Aura asks you what to do" }],
     example: "/sandbox on" },
   { key: "budget", label: "budget", onValue: "standard", offValue: "frugal",
     options: [{ value: "standard", meaning: "native balanced tool/context budget" }, { value: "frugal", meaning: "native economy tool/context budget" }],
@@ -88,6 +88,7 @@ export const FEATURE_SWITCHES = ["proof", "auto_lint", "repro_first", "syntax_no
 export const PRESETS = ["recommended", "minimal", "core", "off"];
 
 export function displaySettingValue(key: string, value: unknown): string {
+  if (key === "sandbox" && value === "none") return "not available";
   if (key === "budget") {
     const preset = typeof value === "string" ? value
       : value && typeof value === "object" ? (value as { preset?: unknown }).preset : undefined;

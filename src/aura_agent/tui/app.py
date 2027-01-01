@@ -715,6 +715,8 @@ class ChatApp:
             self._notify("Aura has a question")
         elif kind == "turn_done":
             self._turn_done(ev[1], ev[2])
+        elif kind == "look_done":
+            self._look_done(ev[1])
         elif kind == "review_done":
             self._review_done(ev[1])
         elif kind == "start_turn":
@@ -1194,15 +1196,48 @@ class ChatApp:
             self.say(cells.notice_cell(
                 (f"a big change ({files} file{'s' if files != 1 else ''}, {lines} lines) — Aura "
                  "gives it a second look now" if mode == "big" else
-                 "Aura gives the change a second look now") + " · review.auto in /settings",
-                self.s, self.cw, "info"))
-            self.running = True
-            self.activity = "reviewing the changes"
-            self.turn_t0 = time.monotonic()
-            threading.Thread(target=self._review_thread, args=("", changed), daemon=True,
-                             name="aura-review").start()
+                 "Aura gives the change a second look now") + " — you can go on working"
+                " · review.auto in /settings", self.s, self.cw, "info"))
+            before = getattr(self, "_look", None)
+            if before is not None and before["thread"].is_alive():
+                before["stop"].set()         # One look at the whole change instead of two
+                changed = {**changed, **before["changed"]}
+            look = self._look = {"stop": threading.Event(), "changed": changed}
+            look["thread"] = threading.Thread(target=self._second_look, args=(look,), daemon=True,
+                                              name="aura-review")
+            look["thread"].start()
         except Exception:      # noqa: BLE001 - a review never breaks the chat
-            self.running = False
+            pass
+
+    def _second_look(self, look: dict) -> None:
+        """The automatic review, beside the chat; shown when Aura is free."""
+        from .. import review as RV
+        from ..sandbox_os import CHAT_STOP
+        stop, changed = look["stop"], look["changed"]
+        CHAT_STOP.set(stop)
+        try:
+            diff = RV.chat_diff(self.workspace, changed)
+            report = RV.run(self.loop, self.m, self.eng, self.workspace, "",
+                            changed=changed).get("report") or ""
+            while self.running and not stop.is_set():
+                stop.wait(0.2)
+            if report and RV.chat_diff(self.workspace, changed) != diff:
+                report = RV.MOVED_ON + report
+        except Exception as e:     # noqa: BLE001
+            report = f"The review couldn't run: {e}"
+        if report and not stop.is_set():
+            self.ctx.session.record_command("", report, True, True)
+            self.events.put(("look_done", report))
+
+    def _look_done(self, report: str) -> None:
+        """What the automatic review found, under its own heading."""
+        from .. import review as RV
+        stream = MarkdownStream(self.s, lambda: self.cw - 3)
+        body = stream.feed(report) + stream.finish()
+        self.say(self._gap() + [self.s("strong", "Code review", bold=True)]
+                 + [("  " + ln) if ln else "" for ln in body]
+                 + ([self.s("faint", "  /review fix — Aura fixes these")] if RV.found_problems(report) else [])
+                 + [""])
 
     def _worktree_cmd(self, args: list) -> None:
         """/worktree (worktree.py): new → the chat moves into a separate git
@@ -1291,8 +1326,7 @@ class ChatApp:
                 ans = self.asker("Fix what the review found?", [yes, "No, leave them"])
                 if ans == yes:
                     self.events.put(("start_turn",
-                                     "Fix these problems a review found. Check each one in "
-                                     "the code first; fix only what is really wrong:\n" + report))
+                                     RV.FIX + report))
             threading.Thread(target=ask, daemon=True).start()
 
     def _is_work(self, session, text: str) -> bool:
@@ -1437,6 +1471,7 @@ class ChatApp:
                 + (f", {len(_un)} not checked: " + "; ".join(_un[:4]) if _un else ", all done"), s, w,
                 "warn" if _un else "ok"))
         self.running = False
+        self.run_ended = time.monotonic()
         self.activity = ""
         self.reasoning = ""
         self.cancel.clear()
@@ -1618,6 +1653,14 @@ class ChatApp:
                 self.later_cmds.append(line)
                 return
             self.say([self.s("faint", self.s.g("arrow") + " " + line)])
+            if line.split()[1:] == ["fix"]:
+                from .. import review as RV
+                report = RV.last_report(self.ctx.session)
+                if report:
+                    self.start_turn(RV.FIX + report)
+                else:
+                    self.say(cells.notice_cell(RV.NO_REVIEW, self.s, self.cw, "info"))
+                return
             self.running = True
             self.activity = "reviewing the changes"
             self.turn_t0 = time.monotonic()
@@ -2422,7 +2465,7 @@ class ChatApp:
             text = ed.submit()
             self.popup = []
             self.submit(text)
-            if text.strip() in self.state.get("steer_queue", []):
+            if text.strip() in self.state.get("steer_queue", []):     # Taken already? Then nothing to cut short
                 self.loop.urgent = True
                 self.cancel.set()              # Cuts the reply in progress
                 try:                           # …and ends a tool that is running
@@ -2432,6 +2475,14 @@ class ChatApp:
                 except Exception:      # noqa: BLE001
                     pass
                 self.flash("sent — Aura stops this step and reads it now")
+            return
+        if kid == "ctrl+enter" and ed.text.strip() and \
+                time.monotonic() - getattr(self, "run_ended", -9.0) < 1.0:
+            # "Send it now" pressed just as the task ended: it is sent, not turned into a new line
+            self._prepare_send(ed)
+            text = ed.submit()
+            self.popup = []
+            self.submit(text)
             return
         if kid in ("shift+enter", "alt+enter", "ctrl+j", "ctrl+enter"):
             ed.insert("\n")

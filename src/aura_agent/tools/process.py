@@ -1066,10 +1066,12 @@ def register(mediator: Mediator, dispatch: dict, notebook: Path, workspace: Path
         ready = args.get("ready") or {}
         if isinstance(ready, str):
             ready = {"text": ready}
-        return reg.start(cmd, name=str(args.get("name") or ""), ready=ready,
-                         timeout=float(args.get("timeout") or 60),
-                         keep=bool(args.get("keep")), restart=bool(args.get("restart")),
-                         network=str(args.get("network", "")).lower() in ("1", "true", "yes"))
+        from ..sandbox_os import only_boxed
+        with only_boxed(getattr(mediator, "need_box", False)):
+            return reg.start(cmd, name=str(args.get("name") or ""), ready=ready,
+                             timeout=float(args.get("timeout") or 60),
+                             keep=bool(args.get("keep")), restart=bool(args.get("restart")),
+                             network=str(args.get("network", "")).lower() in ("1", "true", "yes"))
 
     def process(args) -> str:
         action = str(args.get("action") or "list").lower()

@@ -9,7 +9,6 @@ let examples = $state<string[]>([]);
 let plans = $state<{ name: string; title: string; progress: string }[]>([]);   // started here, not finished
 let busy = $state(false);
 
-// Only the plan's own file is read, and only when the person clicks.
 async function loadPlans() {
   try {
     const r = await fetchApi("/api/v1/plans", { headers: { "X-Aura-App": "1" } });

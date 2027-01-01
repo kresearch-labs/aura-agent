@@ -19,6 +19,7 @@ export type Msg = {
   role: string;                 // user | assistant
   by: string | null;            // "user" | "aura" — flag on notes
   text: string;
+  review?: "found" | "clean";   // what a code review said: its own card, never part of an answer
   plain?: boolean;              // a command's own output: shown line by line, not as markdown
   ts?: number;                   // seconds; older shared history may omit it
   steps?: StepType[];           // the phase-5 step render
@@ -31,7 +32,7 @@ export type Msg = {
   [key: symbol]: unknown;         // local optimistic-row metadata
 };
 
-let { msg, streaming, live = {}, onShowOutput, continued = false }: { msg: Msg; streaming?: boolean; live?: Live; onShowOutput?: (step: StepType) => void; continued?: boolean } = $props();
+let { msg, streaming, live = {}, onShowOutput, onFix, continued = false }: { msg: Msg; streaming?: boolean; live?: Live; onShowOutput?: (step: StepType) => void; onFix?: () => void; continued?: boolean } = $props();
 // Every reply is Aura's: a restored record may carry no "by", or the plain role name.
 const speaker = $derived(msg.by && msg.by !== "aura" && msg.by !== "assistant" ? msg.by : "Aura");
 
@@ -104,7 +105,7 @@ function readGroupSize(index: number): number {
       {/if}
     </div>
   {:else}
-    <div class="rowbox aiart">
+    <div class="rowbox aiart" class:revcard={!!msg.review}>
       <div class="who ai" class:cont={continued}><img class="mark" src="./aura-logo-64.png" alt="" aria-hidden="true" /><span class="name">{speaker}</span>{#if stamp}<span class="time"> · {stamp}</span>{/if}</div>
       {#if msg.footer}<div class="note mono">{msg.footer}</div>{/if}
       {#if msg.reasoning && !thinking}
@@ -145,6 +146,7 @@ function readGroupSize(index: number): number {
           {/if}
         </div>
       {/if}
+      {#if msg.review}<h3 class="revhead">Code review</h3>{/if}
       {#if msg.plain}
         <pre class="cmdout">{msg.text}</pre>
       {:else}
@@ -171,6 +173,7 @@ function readGroupSize(index: number): number {
         {/if}
       {/if}
       {#if msg.corrected}<div class="note">Corrected after checking it against what you said</div>{/if}
+      {#if msg.review === "found" && onFix}<button class="revfix" onclick={onFix}>Fix these</button>{/if}
       {#if msg.text.trim() && !streaming}
         <button class="copyall" onclick={copyAnswer} aria-label="copy this answer">{copied ? "Copied" : "Copy"}</button>
       {/if}
@@ -183,6 +186,12 @@ function readGroupSize(index: number): number {
 /* Teams-style conversation: Aura's turns carry the logo and a clear name; the
    person's turn is a soft bubble; secondary details stay quiet. */
 .msg { display: flex; gap: 12px; padding: 12px 46px 12px 28px; }
+.rowbox.revcard { border: 1px solid var(--line); border-radius: var(--r-big); padding: 12px 16px; margin: 6px 0 0 30px;
+  max-width: 830px; background: var(--raised-2); }
+.revhead { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--text); }
+.revfix { margin: 4px 0 6px; padding: 6px 14px; border-radius: var(--r-ctl); border: 1px solid var(--line);
+  background: var(--raised-2); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.revfix:hover, .revfix:focus-visible { background: var(--hover); }
 .copyall { background: none; border: none; cursor: pointer; color: var(--muted); font: inherit; font-size: 12px;
   padding: 2px 8px; border-radius: var(--r-ctl); position: relative; left: -8px; }
 .copyall:hover, .copyall:focus-visible { color: var(--text); background: var(--hover); }
@@ -200,6 +209,7 @@ function readGroupSize(index: number): number {
 .who.ai.cont { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .msg:has(.who.ai.cont) { padding-top: 0; }
 .rowbox.aiart > :global(*:not(.who)) { margin-left: 30px; }
+.rowbox.revcard > :global(*:not(.who)) { margin-left: 0; }
 .cmdout { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono, monospace);
   font-size: 13px; line-height: 1.55; color: var(--text-2); }
 .utext { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.55; color: var(--text); }

@@ -711,6 +711,9 @@ class AgentLoop:
             # the answer is compared with these at the end (claim_check)
             if name in (RUN_COMMAND, RUN_CHECKS, "run_code"):
                 self._ran_anything = True
+            if name in (RUN_COMMAND, RUN_CHECKS, "run_code", "process_start") \
+                    and "was given to the user's own" not in str(raw):
+                self._ran_seq = self._seq      # Opening a file for the user runs nothing of ours
             if not getattr(self, "_reached_outside", False):
                 # something that sends out really ran: the same calls the
                 # approval grade marks as reaching outside (G3), or an MCP tool
@@ -719,6 +722,8 @@ class AgentLoop:
                 if str(name).startswith(MCP_PREFIX) or grade_of(
                         name, "read", args=args if isinstance(args, dict) else None) == "G3":
                     self._reached_outside = True
+            if isinstance(args, dict) and (args.get("cmd") or args.get("code")):
+                self._cmds = [*getattr(self, "_cmds", []), str(args.get("cmd") or args.get("code"))[:4000]][-200:]
             if name in FILE_WRITERS and isinstance(args, dict) and args.get("path"):
                 from ..claim_check import added_text
                 added = getattr(self, "_added", [])
@@ -744,6 +749,7 @@ class AgentLoop:
                 self._last_change_seq = self._seq
                 if name in FILE_WRITERS:
                     self._wrote_files = True
+                    self._write_seq = self._seq
                     if isinstance(args, dict) and args.get("path"):
                         self._changed_files = getattr(self, "_changed_files", [])
                         if str(args["path"]) not in self._changed_files:
@@ -875,6 +881,10 @@ class AgentLoop:
             # decision 1.4: tests run since the last change are part of the
             # proof — re-run the same test command, judged on pass/fail
             tested = getattr(self, "_tests_seq", -1) > since
+            # Aura opened the page after the last change and it had no errors:
+            # proof of the same kind (not opened again — it was just done)
+            seen = getattr(self, "_page_seen", None)
+            page = (seen[1] if seen and seen[0] == since and not seen[2]["errors"] else "")
 
             # . A task that changed nothing is an answer — the reads above are
             # its evidence; the reply says stop here.
@@ -917,7 +927,7 @@ class AgentLoop:
             if broken:
                 return done(False, f"not proven: {broken} does not parse — "
                                    "the result rests on code that can't run")
-            if not chain and not tested:
+            if not chain and not tested and not page:
                 return done(False, "not proven: no reads or test runs since "
                                    "the last change to re-check — read or "
                                    "test what shows the result, then record "
@@ -934,17 +944,18 @@ class AgentLoop:
                 if not res.ok:
                     return done(False, f"not proven: {res.error or 'a step failed'}")
             else:                   # Tests alone are the proof
-                test_step = {"tool": self._test_call[0],
-                             "args": self._test_call[1]}
+                test_step = ({"tool": self._test_call[0], "args": self._test_call[1]} if tested
+                             else {"tool": "page_look", "args": {"page": page}})
                 v.save_chain(fid, [test_step])
                 store.attach_proof(fid, v._make_proof(
                     fid, [test_step],
                     [{"step": 0, "tool": test_step["tool"], "status": "ok"}],
-                    "tests passed when re-run"))
+                    "tests passed when re-run" if tested else f"{page} opened with no errors"))
             return done(True, "proven — " + " + ".join(
                 ([f"{len(chain)} read(s) re-run with the same output"]
                  if chain else [])
-                + (["the tests pass again"] if tested else [])))
+                + (["the tests pass again"] if tested else [])
+                + ([f"{page} opened with no errors"] if page else [])))
         except Exception as _swallowed:
             log_swallowed("loop.prove_finding", _swallowed)
             return raw
@@ -1591,6 +1602,12 @@ class AgentLoop:
         # the tool failing with "KeyError: 'path'"
         _sc = _tl.all.get(name) if _tl is not None else None
         _req = ((_sc or {}).get("function", {}).get("parameters") or {}).get("required") or []
+        if name == WEB_SEARCH and isinstance(args, dict) and args.get("query") and args.get("thorough") is None:
+            # Full research or a quick look? Asked once per task, and only while it is still open
+            _mon = getattr(self.m, "_research", None)
+            if getattr(self, "_depth_asked", False) or _mon is None or _mon.level != "normal" or _mon.mode != "normal":
+                args = {**args, "thorough": False}
+            self._depth_asked = True
         _gap = [a for a in _req if not isinstance(args, dict) or args.get(a) is None]
         if _gap:
             return {"status": "error", "error": (
@@ -2265,6 +2282,8 @@ class AgentLoop:
                 self._receipt_finalize(rec)
                 return rec
             messages = self._before_call(session, messages, step, steer_queue)
+            # A page changed in the last step: opened now, and the model told
+            messages = messages + self._page_note(session, step, kill_check)
             messages = self._context_for_call(session, messages, step, task)
             res, messages = self._call_model(session, messages, step)
             if getattr(res, "finish_reason", None) == "cancelled" \
@@ -2380,6 +2399,8 @@ class AgentLoop:
                 hints |= {"web", "helpers"}      # Deep research searches, on several fronts
         except Exception as _swallowed:          # noqa: BLE001
             log_swallowed("loop.tools_hint_research", _swallowed)
+        if (getattr(self.m, "_cs", None) or {}).get("page"):
+            hints.add("pages")               # A page was made in this chat: it may come back as broken
         ctx = self.governor.ctx if self.governor is not None else 0
         try:
             try:
@@ -2391,6 +2412,15 @@ class AgentLoop:
         except Exception as _swallowed:      # noqa: BLE001
             log_swallowed("loop.tools_pick", _swallowed)
             return
+        # Asked for by name, but the user switched it off: said once, with the way back
+        told = self.__dict__.setdefault("_off_told", set())
+        from ..toolsets import BY_NAME, _has_phrase
+        if "helpers" not in told and tl.is_blocked("delegate") and any(
+                _has_phrase(" " + (task or "").lower() + " ", w)
+                for w in BY_NAME["helpers"].words if "agent" in w or "helper" in w):
+            told.add("helpers")
+            self.on_event("notice", {"text": "helpers are switched off here, so Aura works alone — "
+                                             "/tools auto helpers, or 'helper' in the panel, allows them"})
         self._refresh_tools()
         sent, everything = tl.chars()
         self.on_event("toolsets", {"added": added, "sent": len(tl.sent),
@@ -2513,6 +2543,8 @@ class AgentLoop:
         # Run-proof state — reads (with what they returned), the sequence
         # number of the last change, one fix-up turn for failing tests
         self._reads: list[dict] = []
+        self._cmds: list[str] = []
+        self._helper_files: list[dict] = []
         self._tests_seq, self._test_call = -1, None   # 1.4: per run
         self._rep_sig, self._rep_n = None, 0     # #14: per run
         # Per task, not per chat.
@@ -2577,6 +2609,7 @@ class AgentLoop:
             log_swallowed("loop.model_facts_active", _swallowed)
         self._early_told = False
         self._deep_told = False
+        self._depth_asked = False
         self._skills_offered = False           # skill_pick: one offer per task
         self._skills_used: list[str] = []      # Picked for this run (outcomes)
         _cs = getattr(self.m, "_clarify_state", None)
@@ -2596,6 +2629,10 @@ class AgentLoop:
         self._tests_edited = []
         self._added, self._ran_anything = [], False     # claim_check: per task
         self._unbacked_sent_back = False
+        self._ran_seq = self._write_seq = -1
+        self._helpers_told = False
+        self._page_seen, self._page_backs, self._page_why, self._page_shown = None, 0, "", False
+        self._page_tried = self._page_back_at = None
         self._reached_outside = False
         self._task_text = task
         self._dont_touch = dont_touch(task)
@@ -3786,7 +3823,8 @@ class AgentLoop:
             from ..claim_check import unbacked_actions
             found = unbacked_actions(res.content or "", {
                 "changed": list(getattr(self, "_changed_files", []) or []),
-                "ran_anything": bool(getattr(self, "_ran_anything", False))})
+                "ran_anything": bool(getattr(self, "_ran_anything", False)
+                                     or getattr(self, "_page_seen", None))})
         except Exception as _swallowed:                   # noqa: BLE001
             log_swallowed("loop.unbacked_check", _swallowed)
             return False
@@ -3804,6 +3842,112 @@ class AgentLoop:
         for f in found:
             self.on_event("notice", {"text": f})
         return False
+
+    def _look_at_page(self, kill_check) -> tuple | None:
+        """Open the page this task changed, once per change (page_check.py).
+        (new?, name, what was seen), or None: no page, or it can't be tested."""
+        changed = list(getattr(self, "_changed_files", []) or [])
+        if (not changed or getattr(self, "parent_run", "")
+                or getattr(self.m, "turn_readonly", False) or kill_check()):
+            return None
+        from .. import page_check as PC
+        from .. import page_look as PL
+        if not PC.on():
+            return None
+        now = getattr(self, "_last_change_seq", -1)
+        if self._page_seen is not None and self._page_seen[0] == now:
+            return False, self._page_seen[1], self._page_seen[2]
+        if self._page_tried == now:
+            return None
+        self._page_tried = now
+        root = Path(getattr(self, "work_dir", None) or self.root).resolve()
+        found = PC.target(self.m, changed, root)
+        if found is None:
+            return None
+        url, name, folder, self._page_why = found
+        self._page_seen = None
+        if (getattr(self.m, "_cs", None) or {}).get("page") != name:
+            self.m._cs["page"] = name
+            self.m.remember_chat_state({"page": name})
+        if not url:
+            return None
+        self.on_event("notice", {"text": f"opening {name} to see whether it works", "calm": True})
+        try:
+            seen = PC.open_page(self.m, url, folder, click=url.startswith("file:"),
+                                picture=True, stop=kill_check)
+        except PL.Trouble as e:
+            self._page_why = str(e)
+            return None
+        self._page_seen = (now, name, seen)
+        return True, name, seen
+
+    def _page_note(self, session, step: int, kill_check) -> list[dict]:
+        """A page was just changed: what Aura saw when it opened it, before the
+        model goes on — so its answer is written knowing the result."""
+        if getattr(self, "_write_seq", -1) < 0:
+            return []
+        try:
+            from .. import page_check as PC
+            from ..notes import aura_note, image_ref
+            got = self._look_at_page(kill_check)
+            if got is None or not got[0]:
+                return []
+            _new, name, seen = got
+            text = "[PAGE TEST] Aura opened the page you changed. " + PC.facts(name, seen)
+            if seen["errors"]:
+                n = session.note(aura_note(text + " Fix what is yours (a file you are still going to "
+                                           "write may be missing here)."), step=step)
+            elif seen["canvas"] and seen["jpeg"] and not self._page_shown and PC.sees(self.m):
+                # Drawn by code: only a picture shows whether it looks right
+                self._page_shown = True
+                n = session.note([{"type": "text", "text": aura_note(
+                    text + " This is how it looks" + (" after the click" if seen["clicked"] else "")
+                    + ". If something is missing or looks wrong, fix it.")},
+                    image_ref(PC.keep_picture(Path(self.root), seen["jpeg"]), by="aura")], step=step)
+            else:
+                n = session.note(aura_note(text), step=step)
+            return [{"role": "user", "content": n["content"]}]
+        except Exception as _swallowed:                   # noqa: BLE001
+            log_swallowed("loop.page_note", _swallowed)
+            return []
+
+    def _page_check(self, session, res, step: int, kill_check) -> bool:
+        """The answer came while the page is still broken. True = a note was
+        added and the run goes on; after that the person is told (_not_right)."""
+        if not (res.content or "").strip():
+            return False
+        try:
+            from .. import page_check as PC
+            from ..notes import aura_note
+            got = self._look_at_page(kill_check)
+            if got is None or not got[2]["errors"]:
+                return False
+            now = self._page_seen[0]
+            if self._page_backs >= PC.TRIES or self._page_back_at == now:
+                return False                     # Nothing changed since, or tried enough
+            self._page_backs, self._page_back_at = self._page_backs + 1, now
+            session.note(aura_note(
+                "[PAGE TEST] You answered, but the page is still broken. " + PC.facts(got[1], got[2])
+                + " Fix it, then answer again for the page as it is then. If it comes from something "
+                "you didn't change, say that instead."), step=step)
+            return True
+        except Exception as _swallowed:                   # noqa: BLE001
+            log_swallowed("loop.page_check", _swallowed)
+            return False
+
+    def _tested_line(self, changed: list[str]) -> str:
+        """Whether what was made was ever run — from Aura's own record."""
+        from .. import page_check as PC
+        seen = getattr(self, "_page_seen", None)
+        if seen is not None and seen[0] == getattr(self, "_last_change_seq", -1):
+            return PC.said(seen[2])
+        if not [c for c in changed if not c.lower().endswith(PC.NOT_PROGRAMS)]:
+            return ""
+        if getattr(self, "_page_why", ""):
+            return "not tested: " + self._page_why
+        if getattr(self, "_ran_seq", -1) < getattr(self, "_write_seq", -1):
+            return "not tested: nothing ran it after the last change"
+        return ""
 
     def _find_way_check(self, session, task: str, res, step: int) -> bool:
         """find_way.py layer 3: only with the toggle on, only when the answer
@@ -4319,6 +4463,10 @@ class AgentLoop:
         # task did (claim_check): sent back once to do it or say so; still so
         # after that → the person is told plainly, above the answer
         if self._unbacked_check(session, res, step):
+            return None, list(session.messages)
+
+        # A page it made: opened by Aura, and back to the model when it is broken
+        if self._page_check(session, res, step, kill_check):
             return None, list(session.messages)
 
         # At a clean exit, check the named files on disk; if any are missing
@@ -4959,6 +5107,17 @@ class AgentLoop:
         if getattr(self, "_receipt", None) is not None:
             self._receipt.note(f"injection attempt reached {source}")
 
+    def files_used(self) -> list[str]:
+        """Every file this task changed, read or named in a command, its helpers' too."""
+        from ..claim_check import files_in
+        out = list(getattr(self, "_changed_files", []) or [])
+        out += [str((r.get("args") or {}).get("path", "")) for r in getattr(self, "_reads", [])]
+        for c in getattr(self, "_cmds", []):
+            out += files_in(c)
+        for h in getattr(self, "_helper_files", []):
+            out += h["touched"]
+        return out
+
     def _not_right(self, rec: StepRecord) -> list[str]:
         """The end-of-run report, from Aura's records — not left to the model's
         answer. So: what changed, what was checked and how it went, what was
@@ -4977,14 +5136,17 @@ class AgentLoop:
                          "tests_ever": (t_seq or -1) >= 0,
                          "tests_ran_after_change": (None if not changed else
                                                     (t_seq or -1) > getattr(self, "_last_change_seq", -1)),
-                         "ran_anything": bool(getattr(self, "_ran_anything", False)),
+                         "ran_anything": bool(getattr(self, "_ran_anything", False)
+                                     or getattr(self, "_page_seen", None)),
                          "task": getattr(self, "_task_text", ""),
                          "reached_outside": bool(getattr(self, "_reached_outside", False))}
                 out += ["Aura check: " + c for c in CC.check_claims(rec.content or "", facts)]
                 out += ["looks like faking it: " + f for f in CC.fake_signs(getattr(self, "_added", []))]
-                reads = [str((r.get("args") or {}).get("path", "")) for r in getattr(self, "_reads", [])]
-                for n in CC.untouched(getattr(self, "_task_text", ""), changed, reads):
-                    out.append(f"you named {n} — nothing in this task changed or read it")
+                busy = set().union(*(CC.files_in(h["about"]) for h in getattr(self, "_helper_files", [])
+                                     if h["running"]()))
+                for n in CC.untouched(getattr(self, "_task_text", ""), changed, self.files_used()):
+                    out.append(f"{n}: a helper is still working on it" if CC._base(n) in busy
+                               else f"you named {n} — nothing in this task changed or read it")
             if changed:
                 out.append("changed: " + ", ".join(changed[:5])
                            + (f" (+{len(changed) - 5} more)" if len(changed) > 5 else ""))
@@ -4994,7 +5156,8 @@ class AgentLoop:
                     out.append("checked: tests " + ("passed" if getattr(self, "_tests_ok", False)
                                                     else "FAILED") + " after the last change")
                 else:
-                    out.append("not checked: no tests ran after the last change")
+                    _tested = self._tested_line(changed)
+                    out.append(_tested or "not checked: no tests ran after the last change")
             edited = list(getattr(self, "_tests_edited", []) or [])
             if edited and getattr(self, "_tests_ok", False):
                 out.append("tests changed and then passed: " + ", ".join(edited[:3])
@@ -5088,6 +5251,7 @@ class AgentLoop:
         if _bad:
             # only good news (changed, tests passed, proven): information, not a warning
             _good = all(b.startswith(("changed: ", "checked: tests passed", "proven: "))
+                        or (b.startswith("tested: ") and b.endswith(", no errors"))
                         for b in _bad)
             self.on_event("notice", {"text": "run report — " + " · ".join(_bad),
                                      "calm": _good})

@@ -128,13 +128,18 @@ TOOLSETS: tuple[Toolset, ...] = (
             ("view_image",),
             ("image", "images", "picture", "photo", "screenshot", "png", "jpg", "jpeg",
              "diagram", "logo", "icon", "look at", "what does it look like")),
+    Toolset("pages", "open a page Aura made and see whether it works",
+            ("page_look",),
+            ("html", "web page", "webpage", "website", "web site", "web app", "landing page", "css",
+             "javascript", "canvas", "browser game", "game")),
     Toolset("script", "a Python script that calls Aura's tools (work over many files)",
             ("run_code",),
             ("script", "for each file", "for every file", "batch", "bulk", "all the files",
              "in every file", "across the codebase", "count all", "aggregate")),
     Toolset("helpers", "helper agents for separate sub-tasks",
             ("delegate", "helper_apply"),
-            ("helper", "helpers", "sub-task", "subtask", "in parallel",
+            ("helper", "helpers", "subagent", "subagents", "sub-agent", "sub-agents",
+             "sub agent", "sub agents", "sub-task", "subtask", "in parallel",
              "parallel", "delegate", "each of", "every file", "all files",
              "investigate"),
             big_model=True),
@@ -302,13 +307,14 @@ def user_switches() -> tuple[set[str], set[str], bool]:
 def choose(task: str, registered: dict[str, dict], ctx: int = 0,
            hints: set[str] | None = None,
            chat_on: set[str] | None = None,
-           chat_off: set[str] | None = None) -> Choice:
+           chat_off: set[str] | None = None,
+           chat_auto: set[str] | None = None) -> Choice:
     """Which toolsets to send for this task. `registered`: name → schema of
     every tool that exists; `hints`: sets the prompt already points at;
-    chat_on/chat_off: switched in this chat with /tools."""
+    chat_on/chat_off/chat_auto: switched in this chat with /tools."""
     on, off, everything = user_switches()
-    on |= chat_on or set()
-    off = (off | (chat_off or set())) - (chat_on or set())
+    on = (on - (chat_auto or set())) | (chat_on or set())
+    off = (off - (chat_auto or set()) | (chat_off or set())) - (chat_on or set())
     present = {set_of(n) for n in registered} - {"core"}
     # Teams is part of Aura even before it is set up: the group stays, and
     # ToolList holds back everything but the way in (TEAM_WAY_IN) until then
@@ -389,6 +395,7 @@ class ToolList:
         self.why: dict[str, str] = {"core": "always"}
         self.chat_on: set[str] = set()
         self.chat_off: set[str] = set()
+        self.chat_auto: set[str] = set()     # "when needed" here, whatever is saved
         # Parking: groups used since the last summary, when each came, and what
         # the budget left out
         self.calls = 0
@@ -432,7 +439,7 @@ class ToolList:
         s = set_of(name)
         if s == "core":
             return False
-        if s in self.chat_on:
+        if s in self.chat_on or s in self.chat_auto:
             return False
         _on, off, _all = user_switches()
         return s in self.chat_off or (s in off and s not in _on)
@@ -467,7 +474,8 @@ class ToolList:
 
     def kept_by_user(self, set_name: str) -> bool:
         on, _off, everything = user_switches()
-        return everything or set_name in on or set_name in self.chat_on
+        return everything or set_name in self.chat_on or (
+            set_name in on and set_name not in self.chat_auto)
 
     def park(self, recent: int = 3) -> list[str]:
         """At a summary (the server's cache starts over then anyway): stop
@@ -525,7 +533,7 @@ class ToolList:
         ch = choose(task, {n: sc for n, sc in self.all.items()
                            if n != "tools_find"},
                     ctx=ctx, hints=hints, chat_on=self.chat_on,
-                    chat_off=self.chat_off)
+                    chat_off=self.chat_off, chat_auto=self.chat_auto)
         added: list[str] = []
         room = budget_chars(ctx)
         for s, why in ch.sets.items():
@@ -644,33 +652,41 @@ def tools_command(tl: "ToolList", args: list[str]) -> list[str]:
     if args[:1] == ["list"]:
         return [f"  {'sent' if n in tl.sent else '    '}  {set_of(n):12s} {n}"
                 for n in tl.all]
-    if args[:1] in (["on"], ["off"]) and len(args) >= 2:
+    if args[:1] in (["on"], ["off"], ["auto"]) and len(args) >= 2:
         group = args[1]
         groups = {set_of(n) for n in tl.all} - {"core"}
         if group not in groups:
             return [f"no group '{group}' — groups: {', '.join(sorted(groups))}"]
         permanent = "permanent" in args[2:]
+        tl.chat_auto.discard(group)
         if args[0] == "on":
             tl.chat_on.add(group)
             tl.chat_off.discard(group)
             tl.parked -= {n for n in tl.all if set_of(n) == group}
             tl.add_set(group, "switched on")
+        elif args[0] == "auto":
+            tl.chat_on.discard(group)
+            tl.chat_off.discard(group)
+            tl.chat_auto.add(group)          # Sent again when a task needs it
         else:
             tl.chat_off.add(group)
             tl.chat_on.discard(group)
             remove_set(tl, group)
-        msg = f"{group}: {args[0]} for this chat"
+        word = {"auto": "used when a task needs it"}.get(args[0], args[0])
+        msg = f"{group}: {word}, for this chat"
         if permanent:
             try:
                 from .config import load_saved_settings, save_saved_settings
                 d = load_saved_settings()
                 on = set(d.get("toolsets_on") or [])
                 off = set(d.get("toolsets_off") or [])
-                (on if args[0] == "on" else off).add(group)
-                (off if args[0] == "on" else on).discard(group)
+                on.discard(group)
+                off.discard(group)
+                if args[0] != "auto":
+                    (on if args[0] == "on" else off).add(group)
                 d["toolsets_on"], d["toolsets_off"] = sorted(on), sorted(off)
                 save_saved_settings(d)
-                msg = f"{group}: {args[0]} (saved as the default)"
+                msg = f"{group}: {word} (saved as the default)"
             except Exception as e:                 # noqa: BLE001
                 msg += f" — couldn't save the default: {e}"
         return [msg]
@@ -686,5 +702,5 @@ def tools_command(tl: "ToolList", args: list[str]) -> list[str]:
                    + (f"  ({why})" if is_sent and why and group != "core" else "")
                    + ("  (past the tool-list budget)" if not is_sent and group in tl.over_budget else ""))
     out.append("groups not sent are found by the model when needed (tools_find) · "
-               "/tools on|off <group> [permanent] · /tools list")
+               "/tools on|off|auto <group> [permanent] · /tools list")
     return out

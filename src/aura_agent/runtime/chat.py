@@ -26,9 +26,10 @@ FACE_ACTIONS = {
     "/clear": "clear",
 }
 
-def tool_switches(chat_on=frozenset(), chat_off=frozenset()) -> dict:
-    """The tool-group switches as on/off words: this chat's choice, else the
-    saved one. 'Find a way' has its own saved setting, on by default."""
+def tool_switches(chat_on=frozenset(), chat_off=frozenset(), chat_auto=frozenset()) -> dict:
+    """The tool-group switches as words: this chat's choice, else the saved one,
+    else "auto" — sent when a task needs them, which is not "off". 'Find a way'
+    has its own saved setting, on by default."""
     from ..find_way import on as find_way_on
     from ..toolsets import user_switches
     always, never, _everything = user_switches()
@@ -36,7 +37,9 @@ def tool_switches(chat_on=frozenset(), chat_off=frozenset()) -> dict:
     for key, group in (("helper", "helpers"), ("web", "web"), ("findaway", "find")):
         usual = group in always or (group == "find" and find_way_on())
         out[key] = ("on" if group in chat_on else "off" if group in chat_off
-                    else "on" if usual and group not in never else "off")
+                    else "auto" if group in chat_auto
+                    else "off" if group in never else "on" if usual
+                    else "off" if group == "find" else "auto")
     return out
 
 
@@ -120,6 +123,7 @@ class ChatRuntime:
         self._ui_next_item: dict | None = None
         self.later_cmds: list[str] = []
         self.orig_files: dict = {}
+        self._look: dict | None = None       # The automatic review working beside the chat
         self.turn_orig: dict = {}            # The same, for the files this task touched
         self.changed: list[dict] = []        # {path, before, status} per edit, in order
         self.turn_t0 = 0.0
@@ -334,6 +338,7 @@ class ChatRuntime:
         with self._lock:
             return {
                 "running": bool(self._running),
+                "reviewing": self._look is not None,
                 "stopping": (bool(self.state.get("killed"))
                              or self.cancel.is_set()),
                 "authorization_pending": bool(self.authorization_pending),
@@ -980,18 +985,20 @@ class ChatRuntime:
         self._drain_deferred_commands()
         self._machine_check()
 
-    def _keep_command(self, line: str, text: str, markdown: bool = False) -> None:
+    def _keep_command(self, line: str, text: str, markdown: bool = False,
+                      review: bool = False) -> None:
         """A reopened chat shows it again; the model never reads it."""
         if text.strip():
             try:
-                self.session.record_command(line, text, markdown)
+                self.session.record_command(line, text, markdown, review)
             except Exception as e:  # noqa: BLE001 - the answer is on screen already
                 from ..eventlog import log_swallowed
                 log_swallowed("chat.keep_command", e)
 
     def _auto_review(self) -> None:
-        """review.auto, as in the terminal: a big change (or any, with 'always')
-        gets a second look right after the task."""
+        """review.auto: a big change (or any, with 'always') gets a second look
+        right after the task, beside the chat: the person goes on working, and
+        what it found comes as its own card when Aura is free."""
         try:
             from .. import review as RV
             from ..options import get as _oget
@@ -1004,12 +1011,53 @@ class ChatRuntime:
             if not RV.due(mode, diff):
                 return
             files, lines = RV.size(diff)
+            before = self._look
+            if before is not None and before["thread"].is_alive():
+                # The change went on before the last look was shown: one look at all of it
+                before["stop"].set()
+                changed = {**changed, **before["changed"]}
         except Exception:  # noqa: BLE001 - a review never breaks the chat
             return
         self.bus.publish(self.chat_id, "notice", {"asked": True, "text": (
             (f"A big change ({files} file{'s' if files != 1 else ''}, {lines} lines): " if mode == "big" else "")
-            + "Aura gives it a second look now. Change this in Settings: review after a task.")})
-        self._one_turn("", lambda: self._review("", changed))
+            + "Aura gives it a second look now. You can go on working. Change this in Settings: "
+              "review after a task.")})
+        look = {"stop": threading.Event(), "changed": changed}
+        look["thread"] = threading.Thread(target=self._second_look, args=(look,), daemon=True,
+                                          name=f"aura-review-{self.chat_id}")
+        self._look = look
+        look["thread"].start()
+
+    def _second_look(self, look: dict) -> None:
+        """The review itself, on its own thread with its own stop."""
+        from .. import review as RV
+        from ..sandbox_os import CHAT_STOP
+        stop, changed = look["stop"], look["changed"]
+        CHAT_STOP.set(stop)
+        self.bus.publish(self.chat_id, "review", {"state": "start"})
+        report = ""
+        try:
+            diff = RV.chat_diff(self.workspace, changed)
+            try:
+                report = RV.run(self.loop, self.m, self.eng, self.workspace, "",
+                                changed=changed).get("report") or ""
+            except Exception as e:  # noqa: BLE001 - a review never breaks the chat
+                from ..problem_report import note_error
+                note_error(e, "a review")
+                report = f"The review couldn't run: {e}"
+            while self._running and not stop.is_set():      # Never in the middle of an answer
+                stop.wait(0.2)
+            if stop.is_set() or self._closed:
+                report = ""
+            elif report and RV.chat_diff(self.workspace, changed) != diff:
+                report = RV.MOVED_ON + report
+            if report:
+                self._keep_command("", report, markdown=True, review=True)
+        finally:
+            if self._look is look:           # Else a newer look took over: it says when it ends
+                self._look = None
+                self.bus.publish(self.chat_id, "review", {
+                    "state": "done", "text": report, "found": RV.found_problems(report)})
 
     def _review(self, arg: str, changed: dict | None = None):
         """/review as the terminal runs it: a reading-only helper looks at what this
@@ -1023,15 +1071,15 @@ class ChatRuntime:
             return SimpleNamespace(content="", streamed=True)
         report = res.get("report") or ""
         if report:
-            self._keep_command("" if changed is not None else f"/review {arg}".strip(), report, markdown=True)
+            self._keep_command("" if changed is not None else f"/review {arg}".strip(), report,
+                               markdown=True, review=True)
 
         def offer():
             yes = "Yes, fix them"
             if self._ctx_choose("Fix what the review found?",
                                 [(yes, yes), ("No, leave them", "")]) != yes:
                 return
-            task = ("Fix these problems a review found. Check each one in the code first; "
-                    "fix only what is really wrong:\n" + report)
+            task = RV.FIX + report
             if self.start_turn(task, "Fix what the review found") is False:
                 self.send(task)              # Something else started meanwhile: next in line
 
@@ -1131,6 +1179,9 @@ class ChatRuntime:
     def stop(self) -> None:
         with self._lock:
             if not self._running:
+                look = self._look
+                if look is not None:         # Nothing else runs: Stop is for the review
+                    look["stop"].set()
                 return
             self.state["killed"] = True
             self.cancel.set()
@@ -1226,6 +1277,13 @@ class ChatRuntime:
                 return {"queued": True, "as": "later", "lines": [], "task": None, "exit": False}
         if cmd == "/review":
             arg = line.split(maxsplit=1)[1] if len(line.split()) > 1 else ""
+            if arg.strip().lower() == "fix":
+                from ..review import FIX, NO_REVIEW, last_report
+                report = last_report(self.session)
+                started = self.start_turn(FIX + report, line) if report else None
+                return {"lines": [] if started else [{"text": self._why_not_started() if report
+                                                      else NO_REVIEW, "spans": []}],
+                        "task": line if started else None, "exit": False}
             started = self.start_turn(line, line, work=lambda: self._review(arg))
             return {"lines": [] if started else [{"text": self._why_not_started(), "spans": []}],
                     "task": line if started else None, "exit": False}
@@ -1244,7 +1302,7 @@ class ChatRuntime:
             extra={"ask_secret": self._secret_asker, "team_panel": lambda: False,
                    "set_theme": lambda name: False, "themes": lambda: [],
                    "current_theme": lambda: "", "chat_screen": False,
-                   "stop": lambda: self._running and (self.stop() or True)})
+                   "stop": lambda: (self._running or self._look is not None) and (self.stop() or True)})
         self.bus.publish(self.chat_id, "command_echo", {"line": line})
         requested_chat_id = self.chat_id
         source, title = self.session, getattr(self.session, "title", "")
@@ -1433,7 +1491,7 @@ class ChatRuntime:
                            ("findaway", "find")):
             for value, names in (choices.get(key) or {}).items() if isinstance(
                     choices.get(key), dict) else ():
-                if value not in ("on", "off") or names is not True:
+                if value not in ("on", "off", "auto") or names is not True:
                     continue
                 tools_command(tool_list, [value, group])
 
@@ -1451,10 +1509,11 @@ class ChatRuntime:
         }
         choices = {}
         for key, (group, owner) in mapping.items():
-            on, off = group in owner.chat_on, group in owner.chat_off
+            on, off, auto = (group in owner.chat_on, group in owner.chat_off,
+                             group in owner.chat_auto)
             prior = (old or {}).get(key) if isinstance(old, dict) else None
-            if on or off or isinstance(prior, dict):
-                choices[key] = {"on": on, "off": off}
+            if on or off or auto or isinstance(prior, dict):
+                choices[key] = {"on": on, "off": off, **({"auto": True} if auto else {})}
         if choices or old:
             payload["tool_groups"] = choices
             self.session.record_settings(payload)
@@ -1479,10 +1538,13 @@ class ChatRuntime:
         out["research"] = getattr(self.loop, "research_mode", None) or _oget("research.mode")
         out["think"] = out.get("thinking") or "auto"        # The name it is set by
         out["proof"] = "on" if "proof" in out["features"] else "off"
-        out["sandbox"] = "on" if getattr(self.m, "sandbox_on", False) else "off"
+        from ..sandbox import here as _box_here
+        here = _box_here()                    # Is there a sandbox on this computer at all?
+        out["sandbox"] = "on" if getattr(self.m, "sandbox_on", False) else "auto" if here else "none"
+        out["sandbox_here"] = here
         tool_list = getattr(self.loop, "tool_list", None)
         if tool_list is not None:
-            out.update(tool_switches(tool_list.chat_on, tool_list.chat_off))
+            out.update(tool_switches(tool_list.chat_on, tool_list.chat_off, tool_list.chat_auto))
         try:
             out["title"] = getattr(self.session, "title", "")
             out["id"] = self.chat_id
@@ -1530,7 +1592,9 @@ class ChatRuntime:
             error = None
             if key not in supported:
                 error = "unsupported setting"
-            elif key in ("proof", "helper", "web", "findaway", "sandbox") and value not in ("on", "off"):
+            elif key in ("helper", "web", "sandbox") and value not in ("on", "off", "auto"):
+                error = "expected on, off or auto"
+            elif key in ("proof", "findaway") and value not in ("on", "off"):
                 error = "expected on or off"
             elif key in ("helper", "web", "findaway") and getattr(self.loop, "tool_list", None) is None:
                 error = "this runtime has no native tool-group owner"
@@ -1642,7 +1706,7 @@ class ChatRuntime:
                 group = {"helper": "helpers", "web": "web", "findaway": "find"}[k]
                 tools_command(self.loop.tool_list,
                               [v, group] + (["permanent"] if permanent else []))
-                if permanent and k == "web":
+                if permanent and k == "web" and v != "auto":
                     _oset("web.open_sources", v)
                 elif permanent and k == "findaway":
                     _oset("assist.find_a_way", v)
@@ -1652,7 +1716,7 @@ class ChatRuntime:
                 # chat-state record; permanent also updates the global option.
                 self.run_command(f"/sandbox {v}")
                 if permanent:
-                    _oset("sandbox.required", v)
+                    _oset("sandbox.required", "on" if v == "on" else "off")
                 applied.append(k)
             elif k == "research" and v in ("basic", "normal", "deep"):
                 self.loop.research_mode = v
@@ -1734,7 +1798,10 @@ class ChatRuntime:
         engine thread), a running turn is asked to stop."""
         with self._lifecycle_lock:
             self._closed = True
-            threads = ({self._thread}
+            look = self._look
+            if look is not None:
+                look["stop"].set()
+            threads = ({self._thread, look and look["thread"]}
                        | set(getattr(self, "_retiring_threads", set())))
         self.requests.close_chat(self.chat_id)
         if self._running:

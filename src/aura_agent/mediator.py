@@ -242,6 +242,8 @@ class Mediator:
         # writes these — the keys never live inside the box)
         self.sandbox_on = False
         self.sandbox_auto = False
+        self.need_box = False        # The command being run must stay in a sandbox
+        self._box_waived = False     # "Run everything normally" on the no-sandbox card
         self.shared_cache = True
         self.net_registries = True   # The registries floor
 
@@ -295,6 +297,52 @@ class Mediator:
         except Exception:                              # noqa: BLE001
             pass
         return None
+
+    def _want_box(self, name: str, args: dict) -> bool:
+        """The user wants this command in a sandbox (said so, or the switch is
+        on). With none here it isn't run on the quiet: they choose. True = they
+        chose to run it normally."""
+        from .sandbox import fenced
+        self.need_box = False
+        asked = str((args or {}).get("sandbox", "")).lower() in ("1", "true", "yes")
+        if not (asked or self.sandbox_on) or self._box_waived:
+            return False
+        if getattr(self, "outside_box_ok", False) and not asked:
+            return False                     # They said: everything outside, for this chat
+        if fenced():
+            self.need_box = True
+            return False
+        import sys
+        from . import ask_card as C
+        from .sandbox_os import required, weaker_box
+        can_get, strict = bool(self._box_offer()), required()
+        fix = (f"Microsoft's sandbox for Windows is a small download ({self._box_size()} MB)." if can_get
+               else weaker_box() if sys.platform.startswith("linux")
+               else "Docker Desktop gives you one.")
+        if self.approver is None:
+            self._audit(name, args, "REFUSED_NO_SANDBOX", None)
+            raise Violation("the user wants this in a sandbox, this computer has none, and nobody is here "
+                            "to choose — it was not run. Say so")
+        self._ask(name, self.tools[name], args, "G2", "a sandbox was asked for and there is none here",
+                  allow_always=False, heading="no sandbox here", card=C.no_box(fix, can_get, strict))
+        if self._picked == "box":
+            self._after_yes()
+            if not fenced():
+                raise Violation("the sandbox was set up but doesn't work on this computer, so the command "
+                                "was not run — tell the user, and ask whether to run it normally")
+            self.need_box = True
+            return False
+        if self._picked == "chat":
+            self._box_waived = True
+            self.sandbox_on = False
+            self._cs["sandbox_box"] = False
+            self.remember_chat_state({"sandbox_box": False})
+        return True
+
+    @staticmethod
+    def _box_size() -> int:
+        from .sandbox_win import PACKAGE_SIZE
+        return round(PACKAGE_SIZE / 1e6)
 
     def _after_yes(self) -> None:
         """What two of the choices do before the call runs."""
@@ -488,6 +536,9 @@ class Mediator:
         self._grant_for_call = None
         _always, _hint, _card = False, None, None
         from . import ask_card as C
+        self.need_box = False
+        _normally = name in ("run_command", "process_start", "run_code") and \
+            not getattr(self, "_by_user", False) and self._want_box(name, args)
         if not ask_why and name in ("run_command", "process_start") and \
                 not getattr(self, "_by_user", False):
             _grants = getattr(self, "task_grants", None)
@@ -533,7 +584,7 @@ class Mediator:
                     ask_why = f"it closes {_what} on your computer{_in} (yes covers this chat)"
                     self._grant_for_call = f"close:{_what}"
                     _card = C.closes(_what)
-                elif _kind == "dark" and _once not in _grants:
+                elif _kind == "dark" and _once not in _grants and not _normally:
                     ask_why = (f"{_where or 'this command'}: {_what}, so Aura can't tell beforehand "
                                "what it changes (yes covers it for this chat)")
                     self._grant_for_call = _once

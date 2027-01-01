@@ -27,6 +27,7 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 SENSITIVE_ENV_VARS = (
@@ -345,6 +346,22 @@ def fenced(m=None) -> bool:
                 or (docker_available() and _sandbox_image() is not None))
 
 
+_HERE: dict = {}
+
+
+def here() -> bool:
+    """Is there a sandbox on this computer? For screens: asked often, so the
+    answer is kept for a minute (setting one up shows at once)."""
+    got = None
+    if os.name == "nt":
+        from .sandbox_win import installed
+        got = installed()
+    now = time.monotonic()
+    if _HERE.get("for") != got or now - _HERE.get("at", -1e9) > 60:
+        _HERE.update({"for": got, "at": now, "ok": fenced()})
+    return _HERE["ok"]
+
+
 def _ways_out() -> list[str]:
     """Sockets in /run that start programs outside the box: whoever may talk to
     Docker, Podman or the system's own starter owns the whole computer."""
@@ -543,6 +560,10 @@ def run_sandboxed(cmd: str, engagement_root: Path, cwd: str | None,
             dnote = (f"sandbox: docker[{img}] (fs={engagement_root}, "
                      f"network={'on' if network else 'off'})")
             derr = (proc.stderr or "").strip()
+            if proc.returncode != 0 and derr.startswith("docker:") and SO.required():
+                return (subprocess.CompletedProcess(cmd, 126, "", "refused: a sandbox was asked for and it "
+                        f"could not start ({derr.splitlines()[0][:120]})"),
+                        "sandbox: REQUIRED but it failed — not run")
             if proc.returncode != 0 and derr.startswith("docker:"):
                 # docker daemon also refused — plain + truthful
                 note = (f"sandbox setup FAILED: {derr.splitlines()[0][:120]}"
@@ -553,7 +574,7 @@ def run_sandboxed(cmd: str, engagement_root: Path, cwd: str | None,
         # no engine available — refuse when required, else plain and said
         if SO.required():
             return (subprocess.CompletedProcess(cmd, 126, "",
-                    "refused: sandbox.required is on and no OS sandbox is available here "
+                    "refused: a sandbox was asked for and none is available here "
                     f"({SO.describe()})"), "sandbox: REQUIRED but unavailable — not run")
         if "refused by OS" in note:
             note += " — ran UNSANDBOXED"

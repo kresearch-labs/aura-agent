@@ -55,7 +55,8 @@ def run_delegate(parent_root: Path, profile, scope: Scope,
                  workspace: Path | None = None,
                  stop_with_user: bool = True,
                  kill_check: Callable[[], bool] | None = None,
-                 more: Callable[[], list[str]] | None = None) -> dict:
+                 more: Callable[[], list[str]] | None = None,
+                 touched: list[str] | None = None) -> dict:
     """Run one child agent to completion. Returns {summary, session, steps}.
     role (G'2): {'role': name, 'system': extra system prompt, 'tools': set
     of tool names to KEEP (default all read-only), 'max_steps': override,
@@ -173,15 +174,21 @@ def run_delegate(parent_root: Path, profile, scope: Scope,
     if stop_with_user and getattr(llm, "cancel_event", None) is None:
         llm.cancel_event = stop
     kc = kill_check or (stop.is_set if stop_with_user else None)
-    rec = child.run(session, task, kill_check=kc,
-                    steer_queue=steer_queue, work_dir=ws)
+
+    def run(words):
+        try:
+            return child.run(session, words, kill_check=kc,
+                             steer_queue=steer_queue, work_dir=ws)
+        finally:                       # What it used, for the parent's report — also when it broke off
+            if touched is not None:
+                touched.extend(child.files_used())
+    rec = run(task)
     said, steps_done = [rec.content or rec.error or "(no output)"], rec.step
     while more is not None and (late := more()):
         if rec.error or (kc and kc()):
             said.append("Came too late, not done: " + " · ".join(late))
             continue
-        rec = child.run(session, "\n\n".join(late), kill_check=kc,
-                        steer_queue=steer_queue, work_dir=ws)
+        rec = run("\n\n".join(late))
         said.append(rec.content or rec.error or "(no output)")
         steps_done += rec.step
     summary = "\n\n".join(said)
@@ -221,6 +228,14 @@ def register_delegate(mediator, fs_dispatch: dict, eng: Path,
         name = str(args.get("name", "sub"))[:24] or "sub"
         if not task:
             return "error: delegate needs a task"
+        _loop = getattr(mediator, "_loop", None)
+        if _loop is not None and not getattr(_loop, "_helpers_told", True):
+            _loop._helpers_told = True
+            _loop.on_event("notice", {"text": "using helpers for this task", "calm": True})
+        # For the end report: its own job (not the user's words added below) and what it used
+        mine = {"about": task, "touched": [], "running": lambda: False}
+        if _loop is not None:
+            _loop._helper_files = [*getattr(_loop, "_helper_files", []), mine]
         # the helper also gets the user's own words, not only this rewrite
         try:
             from .taskstate import users_handover
@@ -250,7 +265,9 @@ def register_delegate(mediator, fs_dispatch: dict, eng: Path,
                                  task, name=name, role=_role(args),
                                  workspace=getattr(mediator, "work_dir", None) or workspace,
                                  owner=str(getattr(getattr(mediator, "_history_session", None),
-                                                   "path", "") or ""))
+                                                   "path", "") or ""),
+                                 touched=mine["touched"])
+            mine["running"] = lambda: h["status"] == "running"
             _note(name, h["root"], None, [])
             return (f"[helper {h['handle']} '{name}' started in the background — its "
                     "result arrives as a note when it finishes]")
@@ -259,7 +276,8 @@ def register_delegate(mediator, fs_dispatch: dict, eng: Path,
             # fallback).
             out = run_delegate(eng, _now, mediator.scope, eng / "audit.jsonl",
                                task, name=name, role=_role(args),
-                               workspace=getattr(mediator, "work_dir", None) or workspace)
+                               workspace=getattr(mediator, "work_dir", None) or workspace,
+                               touched=mine["touched"])
         except Exception as e:                     # Child failure ≠ parent death
             return f"delegate failed: {type(e).__name__}: {e}"
         _note(name, out["root"], out["steps"], out.get("changes"))

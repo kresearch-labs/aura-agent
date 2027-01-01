@@ -44,7 +44,6 @@ async function planDo(line: string) {
   if (line === "/plan save") planSaid = `Saved in your project: ${plan.file?.split(/[\\/]/).pop() ?? "PLAN.md"}`;
 }
 let showAllPlan = $state(false);
-// A plan with phases shows the phase it is in; Ctrl+T shows all of it
 const shownPlan = $derived(showAllPlan ? plan.items : plan.items.filter((item) =>
   (plan.phases?.length ?? 0) > 1 ? item.phase === plan.phase : item.status !== "done"));
 let helpers = $state<{ id: string; name: string; task: string; status: string; started: number;

@@ -134,7 +134,7 @@ def _outside_ok(mediator, args: dict, cmd: str, proc) -> str:
     from ..sandbox_os import required
     if required():
         return ""
-    if getattr(mediator, "assist", "L2") == "L3":
+    if getattr(mediator, "assist", "L2") == "L3" and not getattr(mediator, "need_box", False):
         return "L3: runs without asking"
     approver = getattr(mediator, "approver", None)
     if approver is None:
@@ -240,14 +240,17 @@ def register(mediator: Mediator, dispatch: dict,
                 break                       # Approved: run it, this once
         if shown := _open_for_user(mediator, args, cmd):
             return shown
+        from ..sandbox_os import only_boxed
+        need_box = bool(getattr(mediator, "need_box", False))     # The user wants this one in a sandbox
         timeout = float(args.get("timeout", mediator.budgets.per_call_timeout))
         _reg_bg = getattr(mediator, "_procs", None)
         if str(args.get("background", "")).lower() in ("1", "true", "yes") and _reg_bg is not None:
             # long work: straight to the background list (same command rules as
             # process_start); the chat is free, Aura is told when it ends
-            out = _reg_bg.start(cmd, name=str(args.get("name") or ""), ready={},
-                                timeout=5,
-                                network=str(args.get("network", "")).lower() in ("1", "true", "yes"))
+            with only_boxed(need_box):
+                out = _reg_bg.start(cmd, name=str(args.get("name") or ""), ready={},
+                                    timeout=5,
+                                    network=str(args.get("network", "")).lower() in ("1", "true", "yes"))
             return (out + "\nIt is STILL RUNNING — how it ends is NOT known yet; never say "
                     "or guess its result. Tell the user it is running in the background and "
                     "end your turn (unless there is other work). Aura itself tells you when "
@@ -295,16 +298,17 @@ def register(mediator: Mediator, dispatch: dict,
             _reg = getattr(mediator, "_procs", None)
             if _reg is not None:
                 _handoff_token = HANDOFF.set(_reg.taker())
-            if getattr(mediator, "outside_box_ok", False):
+            if getattr(mediator, "outside_box_ok", False) and not need_box:
                 # the user said "always" for this chat: their computer, no box
                 proc, sandbox_note = run_outside(cmd, _cwd, timeout, _extra_env)
             else:
-                proc, sandbox_note = run_sandboxed(
-                    cmd, Path(_ws or mediator.root), cwd=_cwd,
-                    timeout=timeout, network=_network,
-                    extra_env=_extra_env, allowed=_site_ok,
-                    cache_redirect=(getattr(mediator, "shared_cache", True)
-                                    is not False))
+                with only_boxed(need_box):
+                    proc, sandbox_note = run_sandboxed(
+                        cmd, Path(_ws or mediator.root), cwd=_cwd,
+                        timeout=timeout, network=_network,
+                        extra_env=_extra_env, allowed=_site_ok,
+                        cache_redirect=(getattr(mediator, "shared_cache", True)
+                                        is not False))
                 _boxed = str(sandbox_note or "").startswith("sandbox:") and \
                     "UNSANDBOXED" not in str(sandbox_note) and "none on" not in str(sandbox_note)
                 _said = (proc.stdout or "") + (proc.stderr or "")

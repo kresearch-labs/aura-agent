@@ -2374,9 +2374,7 @@ STEPS: list[Step] = [
 
 # ------------------------------------------------------------ open the app --
 def _app_check(ctx) -> Proof:
-    """the app command is real: the app ships with the package, so
-    `python -m aura_agent app` opens it on a plain machine (the UI may be
-    unbuilt; the command then serves the no-UI warning, it never fails)."""
+    """The desktop app ships with Aura: `aura app` opens it."""
     try:
         import importlib.util
         have = importlib.util.find_spec("aura_agent.uiserver") is not None \
@@ -2384,14 +2382,12 @@ def _app_check(ctx) -> Proof:
     except Exception:                                # noqa: BLE001
         have = False
     if have:
-        return Proof(True, "aura app command ready — open the app with: "
-                           "python -m aura_agent app")
-    return Proof(False, "the app module is missing (the package did not install)",
-                 "reinstall the package, then open the app",
-                 "pip install -e .   then:  python -m aura_agent app")
+        return Proof(True, "the desktop app is ready — open it with: aura app")
+    return Proof(False, "the desktop app is missing from this installation",
+                 "the app's files", "aura update")
 
 
-STEPS.append(Step("app", 10, "Open the app", False, "python -m aura_agent app",
+STEPS.append(Step("app", 10, "Open the desktop app", False, "aura app",
                   check=_app_check))
 
 from .editions import teams_present as _teams_present  # noqa: E402

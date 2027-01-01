@@ -594,8 +594,8 @@ def hooks_state_path(eng: Path, workspace: Path | None = None) -> Path:
 def hook_lock_path(path: Path) -> Path:
     """Its lock, in Aura's own folder: nothing extra lands in the project."""
     import hashlib
-    from .paths import aura_home
-    name = hashlib.sha256(os.path.normcase(str(Path(path).resolve())).encode()).hexdigest()[:16]
+    from .paths import aura_home, one_name
+    name = hashlib.sha256(os.path.normcase(one_name(path)).encode()).hexdigest()[:16]
     return aura_home() / "locks" / f"hooks-{name}.lock"
 
 

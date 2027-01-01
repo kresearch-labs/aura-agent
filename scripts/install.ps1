@@ -149,14 +149,14 @@ function Invoke-AuraInstall {
         $(switch ($Kind) { "folder" { "from: $Src" } "wheel" { "from: $Wheel" } default { "from: the release $AuraVer - $Base (checked against SHA256SUMS)" } }),
         "into: $AuraHome (program: bin\ python\ tools\ cache\ releases\ - your data stays apart)",
         "command: $BinDir\aura.exe",
-        ("uv: $UvVersion ($Target)" + $(if ($HaveUv) { " - already here" } else { ", about 20 MB, SHA-256 checked" })),
+        ("uv: $UvVersion ($Target)" + $(if ($HaveUv) { " - already here" } else { ", about 16 MB, SHA-256 checked" })),
         "Python: $Python, private to Aura",
         "extras: $(if ($Extras) { $Extras } else { 'none' })")
     $title = if ($AuraVer) { "Aura $AuraVer" } else { "Aura" }
     Write-Host ""
     Write-Host "  $title" -ForegroundColor Cyan
     Write-Host ""
-    Write-Host "  Installs for you only - no admin needed. About 60 MB."
+    Write-Host "  Installs for you only - no admin needed. Downloads about 100 MB, uses about 300 MB on disk."
     Write-Host "  It adds the 'aura' command, and keeps your data apart from the program." -ForegroundColor DarkGray
     if ($DryRun) { Write-Host ""; $info | ForEach-Object { Write-Host "  $_" }; Write-Host ""; Write-Host "  dry run - nothing was installed or changed"; Stop-Install 0 }
     if ($Interactive) {
@@ -303,15 +303,19 @@ function Invoke-AuraInstall {
     # ------------------------------------------------------------- setup --
     Step "setup"
     if (-not $NoSetup -and $Interactive) {
+        $env:AURA_FROM_INSTALLER = "1"
         & $aura setup
+        $env:AURA_FROM_INSTALLER = $null
         if ($LASTEXITCODE -ne 0) { Dim "setup stopped - run 'aura setup' any time" }
     } else {
         Write-Host ""
         Write-Host "  Next: aura setup"
     }
     Write-Host ""
-    if ($newTerminal) { Write-Host "  Open a new terminal, then type:  aura chat" -ForegroundColor Cyan }
-    else { Write-Host "  Start with:  aura chat" -ForegroundColor Cyan }
+    Write-Host $(if ($newTerminal) { "  Start Aura (in a new terminal):" } else { "  Start Aura:" })
+    Write-Host "    aura app     the desktop app" -ForegroundColor Cyan
+    Write-Host "    aura chat    here in the terminal" -ForegroundColor Cyan
+    Dim "both are the same Aura, with the same chats"
     Dim "update: aura update  -  remove: aura uninstall (your data stays unless --purge)"
 }
 

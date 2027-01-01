@@ -37,6 +37,7 @@ FILE_WRITERS = frozenset({WRITE_FILE, EDIT_FILE, NOTEBOOK_EDIT, MAKE_OFFICE})
 # 2.5: read-only for grading (the command it runs is gated as run_command),
 # but its output differs every run — the proof check never replays it
 NO_REPLAY = frozenset({RUN_CHECKS, TOOLS_FIND, WEB_SEARCH, "process", "clarify",
+                       "page_look",      # Opens a browser; what it saw is kept already
                        HISTORY_SEARCH})  # Past chats grow between runs # tools_find changes the tool list
 
 

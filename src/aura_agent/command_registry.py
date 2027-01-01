@@ -152,7 +152,7 @@ COMMANDS: list[CommandSpec] = [
     CommandSpec("/agents", "show AGENTS.md standing instructions",
                 "usage: /agents", group="project"),
     CommandSpec("/tools", "tool groups: which are sent to the model, switch them",
-                "usage: /tools · /tools on|off <group> [permanent] · /tools list",
+                "usage: /tools · /tools on|off|auto <group> [permanent] · /tools list",
                 group="project"),
     CommandSpec("/skills", "list your skills; turn one, or the everyday ones, on/off",
                 "usage: /skills · /skills on|off <name> · /skills everyday on|off", group="project"),
@@ -302,7 +302,7 @@ def _merge() -> None:
         "/review", "a second look at the changes: finds bugs, checks each one against the "
         "code, ranks them — changes nothing",
         "usage: /review · /review <file|folder> · /review commit <id> · /review branch [base] "
-        "· /review <what to look at most>", group="project", example="try: /review"))
+        "· /review <what to look at most> · /review fix (fix what the last review found)", group="project", example="try: /review"))
     keep.append(CommandSpec(
         "/editor", "connect an editor (Zed, JetBrains IDEs) — it runs Aura as its agent; Aura "
         "writes the editor's setting after your yes",

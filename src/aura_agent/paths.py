@@ -34,6 +34,16 @@ def aura_home() -> Path:
     return Path.home() / ".aura"
 
 
+def one_name(path) -> str:
+    """The full path, written one way always. While a folder is being made,
+    Windows can give the same path with its long-path mark in front; two
+    programs naming a lock by it would then hold two different locks."""
+    p = str(Path(path).resolve())
+    if p.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + p[8:]
+    return p[4:] if p.startswith("\\\\?\\") else p
+
+
 def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "-", name).strip(".-")[:40] or "x"
 

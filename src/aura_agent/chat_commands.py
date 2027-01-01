@@ -118,11 +118,15 @@ def _sandbox_cmd(ctx, parts, line):
     only: the agent never holds these keys."""
     m = ctx.m
     sub = ((parts[1] if len(parts) > 1 else "") or "status").lower()
-    if sub in ("on", "off"):
-        m.sandbox_on = sub == "on"
+    if sub in ("on", "off", "auto") and len(parts) < 3:
+        from .sandbox import fenced
+        m.sandbox_on, m._box_waived = sub == "on", False
         m.remember_chat_state({"sandbox_box": m.sandbox_on})
-        ui.success(f"sandbox {sub}" + ("" if m.sandbox_on else
-                    " — cards as usual"))
+        ui.success("sandbox on — commands run only in the sandbox" if m.sandbox_on and fenced() else
+                   "sandbox on — this computer has none yet, so Aura asks you before each command"
+                   if m.sandbox_on else
+                   "sandbox auto — " + ("used for commands, and Aura asks before one leaves it" if fenced(m)
+                                        else "this computer has none; Aura asks before risky commands"))
         return
     if sub in ("auto-allow", "auto"):
         val = len(parts) > 2 and parts[2].lower() in ("on", "yes", "1", "true")
@@ -152,7 +156,7 @@ def _sandbox_cmd(ctx, parts, line):
             ui.info("caches: redirected to the engagement's aura-cache "
                     "(shared boxed and out)")
         return
-    ui.info("usage: /sandbox on|off · /sandbox auto-allow on|off · "
+    ui.info("usage: /sandbox on|auto · /sandbox auto-allow on|off · "
             "/sandbox probe")
 
 

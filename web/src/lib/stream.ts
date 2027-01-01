@@ -92,7 +92,7 @@ export function blocksOf(markdown: string, streaming = true): RenderBlock[] {
   return out;
 }
 
-type StepRow = { seq: number; role: string; text: string; ts?: number; footer?: string; plain?: boolean;
+type StepRow = { seq: number; role: string; text: string; ts?: number; footer?: string; plain?: boolean; review?: string;
                  reasoning?: string; steps?: { id: string }[]; [key: symbol]: unknown };
 
 /** A saved turn is one record per model call. Show it as it looked live: the
@@ -102,7 +102,7 @@ export function joinSteps<T extends StepRow>(rows: T[]): T[] {
   let held: T[] = [];
   for (const row of rows) {
     // a command's own output (plain) and an end line (footer) stand alone
-    if (row.role !== "user" && !row.footer && !row.plain) { held.push(row); continue; }
+    if (row.role !== "user" && !row.footer && !row.plain && !row.review) { held.push(row); continue; }
     if (held.length) { out.push(merge(held)); held = []; }
     out.push(row);
   }

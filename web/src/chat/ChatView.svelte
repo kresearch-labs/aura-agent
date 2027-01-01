@@ -89,9 +89,10 @@ let requests = $state<ChatRequest[]>([]);
 let requestGeneration = 0;
 let requestRevision = 0;
 let requestMutations: RequestMutation[] = [];
+let looking = $state(false);       // the automatic review works beside the chat
 let notices = $state<{ id: string; text: string; habit?: string }[]>([]);
 let lastRunEnd = $state<TurnDoneWire | null>(null);
-let planHidden = $state<TurnDoneWire | null>(null);      // the plan card the person put away
+let planHidden = $state<TurnDoneWire | null>(null);
 let planFault = $state("");
 async function planCommand(line: string) {
   planFault = "";
@@ -120,7 +121,7 @@ function dropCutOffReply(sent: { content?: number; reasoning?: number }) {
   const text = Math.min(sent.content ?? 0, written.content);
   const thought = Math.min(sent.reasoning ?? 0, written.reasoning);
   written = { content: 0, reasoning: 0 };
-  if (!last || last.role !== "assistant" || last.plain || !(text || thought)) return;
+  if (!last || last.role !== "assistant" || last.plain || last.review || !(text || thought)) return;
   if (text) last.text = last.text.slice(0, -text);
   if (thought && last.reasoning) last.reasoning = last.reasoning.slice(0, -thought);
   msgs = [...msgs];
@@ -129,7 +130,7 @@ function dropCutOffReply(sent: { content?: number; reasoning?: number }) {
 function appendContent(chunk: string) {
   written.content += chunk.length;
   const last = msgs[msgs.length - 1];
-  if (last && last.role === "assistant" && !last.plain) {   // a command's reply stays its own
+  if (last && last.role === "assistant" && !last.plain && !last.review) {   // a command's reply stays its own
     if (breakBeforeNextText && last.text && !/\s$/.test(last.text) && !/^\s/.test(chunk)) {
       chunk = "\n\n" + chunk;
     }
@@ -145,7 +146,7 @@ function appendReasoning(chunk: string) {
   if (!chunk) return;
   written.reasoning += chunk.length;
   const last = msgs[msgs.length - 1];
-  if (last && last.role === "assistant" && !last.plain) {   // a command's reply stays its own
+  if (last && last.role === "assistant" && !last.plain && !last.review) {   // a command's reply stays its own
     last.reasoningStartedAt ??= Date.now();
     last.reasoning = (last.reasoning ?? "") + chunk;
     msgs = [...msgs];
@@ -234,6 +235,7 @@ function resetThread() {
   mode = "act";
   requests = [];
   notices = [];
+  looking = false;
   lastRunEnd = null;
   outputTab = null;
   lastErrorCard = null;
@@ -628,7 +630,7 @@ type HistoryReply = {
   more?: boolean;
   earliest?: number | null;
   last_run?: TurnDoneWire | null;
-  live?: { running?: boolean; stopping?: boolean; queue?: { queue_id?: string; kind?: string; text?: string; full_text?: string }[] } | null;
+  live?: { running?: boolean; reviewing?: boolean; stopping?: boolean; queue?: { queue_id?: string; kind?: string; text?: string; full_text?: string }[] } | null;
   meta?: { title?: string; copy?: string; note?: string; branch_epoch?: number; settings?: { assist?: string; mode?: string } };
 };
 
@@ -647,6 +649,7 @@ function historicalMessages(messages: Msg[], preserveSteps: boolean): Msg[] {
       seq: message.seq, role: message.role, by: message.by,
       text: message.text, ts: message.ts,
       ...(message.plain ? { plain: true } : {}),
+      ...(message.review ? { review: message.review } : {}),
       ...(Array.isArray(message.attachments) ? { attachments: message.attachments } : {}),
       ...(typeof message.reasoning === "string" ? { reasoning: message.reasoning } : {}),
       ...(typeof message.reasoningStartedAt === "number" ? { reasoningStartedAt: message.reasoningStartedAt }
@@ -745,6 +748,7 @@ async function loadHistory() {
     if (data.live) {
       if (runAtStart === runRevision) {
         running = Boolean(data.live.running);
+        looking = Boolean(data.live.reviewing);
         joinedMidTurn = running;
         if (ui.currentChatId === requestedChat) ui.activity = { ...ui.activity, working: running,
           stopping: running && Boolean(data.live.stopping) };
@@ -945,6 +949,13 @@ function streamJoin(): () => void {
         if (joinedMidTurn) { joinedMidTurn = false; void loadHistory(); }
         break;
       }
+      case "review": {
+        const rv = d as { state?: string; text?: string; found?: boolean };
+        looking = rv.state === "start";
+        if (rv.text) msgs = [...msgs, { seq: nextLocalSeq(), role: "assistant", by: "aura", text: rv.text,
+                                        review: rv.found ? "found" : "clean", ts: Date.now() / 1000 }];
+        break;
+      }
       case "side_answer":
         if (side && side.question === d.question) side = { ...side, answer: String(d.answer ?? ""), error: String(d.error ?? "") };
         break;
@@ -978,7 +989,7 @@ function streamJoin(): () => void {
         written = { content: 0, reasoning: 0 };
         const t = d as { tool?: string; args?: Record<string, unknown>; ts?: number; words?: StepT["words"] };
         let last = msgs[msgs.length - 1];
-        if (!last || last.role !== "assistant" || last.plain) {
+        if (!last || last.role !== "assistant" || last.plain || last.review) {
           // a tool-first turn: carry the steps on a fresh assistant row
           msgs = [...msgs, { seq: nextLocalSeq(), role: "assistant", by: "aura",
                              text: "", ts: Date.now() / 1000, steps: [] }];
@@ -1038,7 +1049,7 @@ function streamJoin(): () => void {
       default: break;
     }
   };
-  for (const k of ["content", "reasoning", "restart", "user_message", "turn_start", "turn_done", "stopping", "side_answer", "steer", "queue",
+  for (const k of ["content", "reasoning", "restart", "user_message", "turn_start", "turn_done", "stopping", "side_answer", "review", "steer", "queue",
                    "request_open", "request_closed", "reload", "chat_meta", "notice", "answer_checked", "tool_start", "tool_done", "tool_writing", "step_progress", "shell_done"]) {
     src.addEventListener(k, onEv(k) as EventListener);
   }
@@ -1072,6 +1083,7 @@ onMount(() => {
 <Stream items={rows} queued={queued} queuedKinds={queueEntries.map((entry) => entry.kind ?? "steer")} isRunning={running}
   chatId={chatId} {assist} {mode} {legend} onShowOutput={showOutput}
   reviewing={running && ui.activity.phase === "review"}
+  {looking} onFixReview={() => { void onSend("/review fix"); }}
   {live}
   hasMore={historyMore}
   onLoadOlder={loadOlderHistory}

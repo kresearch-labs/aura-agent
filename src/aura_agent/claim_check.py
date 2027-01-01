@@ -159,7 +159,13 @@ def added_text(name: str, args: dict) -> str:
 
 # -------------------------------------------------------- named things --
 _NAMED_FILE = re.compile(r"(?<![\w/.-])([\w-]+(?:/[\w.-]+)*\.(?:py|js|ts|tsx|jsx|go|rs|java|rb|php|cs|c|cpp|h|md|json|ya?ml|toml|html|css|sh|sql))\b")
+_FILE_WORD = re.compile(r"[\w.-]+\.\w{1,5}\b")
 _BACKTICK = re.compile(r"`([^`\s]{3,60})`")
+
+
+def files_in(text: str) -> set[str]:
+    """The file names in a command or a helper's task."""
+    return {_base(m.group(0)) for m in _FILE_WORD.finditer(text or "")}
 
 
 def untouched(task: str, changed: list[str], read: list[str]) -> list[str]:

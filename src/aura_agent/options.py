@@ -400,6 +400,13 @@ def _options() -> list[Option]:
                       "itself can't do) are always said plainly — /settings findaway switches it",
                       "bool", True, getter=g, setter=s,
                       words=("find a way", "can't", "missing", "install", "sandbox", "workaround")))
+    g, s = _plain("assist.test_pages")
+    out.append(Option("assist.test_pages", "Assist", "test the pages Aura makes",
+                      "on = after making or changing a web page, Aura opens it out of sight in the "
+                      "Chrome or Edge on this computer, and fixes what is wrong before it answers; "
+                      "off = it only says the page wasn't tested",
+                      "bool", True, getter=g, setter=s,
+                      words=("page", "test", "browser", "check", "website", "verify", "errors")))
     g, s = _plain("skills.off")
     out.append(Option("skills.off", "Assist", "skills turned off",
                       "names, separated by commas: Aura doesn't use or offer these — "

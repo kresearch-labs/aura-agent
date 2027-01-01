@@ -471,7 +471,10 @@ SCHEMAS["web_crawl"] = {"type": "function", "function": {
         "delay": {"type": "number"}}}}}
 SCHEMAS["web_search"] = {"type": "function", "function": {
     "name": "web_search",
-    "description": ("Search the web. Picks suitable engines (papers, code, "
+    "description": (
+        "FIRST decide from the user's message: do they want the subject researched fully or in depth "
+        "(said in any words, any language — not a quick question)? Then set thorough: true on the "
+        "first search. ""Search the web. Picks suitable engines (papers, code, "
                     "facts or general) and returns titles, addresses and "
                     "snippets. Read pages with web_crawl before citing them."),
     "parameters": {"type": "object", "properties": {
@@ -480,8 +483,11 @@ SCHEMAS["web_search"] = {"type": "function", "function": {
                  "description": "auto (default) picks from the query"},
         "limit": {"type": "integer", "description": "results, default 8"},
         "deep": {"type": "boolean",
-                 "description": "research mode: ask several engines at once and merge"}},
-        "required": ["query"]}}}
+                 "description": "research mode: ask several engines at once and merge"},
+        "thorough": {"type": "boolean",
+                     "description": "true = the user wants full, in-depth research (any words): this "
+                                    "whole task then works that way. false for a quick question"}},
+        "required": ["query", "thorough"]}}}
 
 # Line tags and the tolerant edit
 SCHEMAS["read_file"] = {"type": "function", "function": {
@@ -670,6 +676,19 @@ SCHEMAS["search_files"] = {"type": "function", "function": {
         "required": ["pattern"]}}}
 
 # Look at an image
+SCHEMAS["page_look"] = {"type": "function", "function": {
+    "name": "page_look",
+    "description": (
+        "Open a web page you made, out of sight, in the browser on this computer: returns its script "
+        "errors, missing files and text. When the user says a page doesn't work or looks wrong, call "
+        "this BEFORE changing anything. Aura also runs it by itself before your answer."),
+    "parameters": {"type": "object", "properties": {
+        "page": {"type": "string", "description": "a page file in the project, or the local address of "
+                                                  "a server you started"},
+        "picture": {"type": "boolean", "description": "also get a picture of it — only when how it "
+                                                      "looks matters"}},
+        "required": ["page"]}}}
+
 SCHEMAS["view_image"] = {"type": "function", "function": {
     "name": "view_image",
     "description": ("Look at an image file in the project or a saved screenshot "
@@ -935,6 +954,12 @@ SCHEMAS["process_input"] = {"type": "function", "function": {
         "enter": {"type": "boolean"}, "ctrl_c": {"type": "boolean"}},
         "required": ["id"]}}}
 
+# The same wish on both: understood from the user's words, in any language
+for _t in ("run_command", "process_start"):
+    SCHEMAS[_t]["function"]["parameters"]["properties"]["sandbox"] = {
+        "type": "boolean", "description": "true only when the user asked for this to run in a sandbox, "
+                                          "isolated or closed off. Aura handles it if there is none"}
+
 MAIN_AGENT_TOOLS: list[str] = ['delegate',
  'helper_apply',
  'list_files',
@@ -947,6 +972,7 @@ MAIN_AGENT_TOOLS: list[str] = ['delegate',
  'history_search',
  'read_file',
  'view_image',
+ 'page_look',
  'write_file',
  'edit_file',
  'make_office_file',

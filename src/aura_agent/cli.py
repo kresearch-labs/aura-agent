@@ -340,6 +340,9 @@ def build_agent(eng: Path, profile_name: str | None, folder: Path | None = None)
     # Look at an image file (main model if it sees, else a checked helper)
     from .tools.view_image import register as register_view_image
     register_view_image(m, workspace, eng, m._fs)
+    # Open a page Aura made, out of sight, and see whether it works
+    from .page_check import register as register_page_look
+    register_page_look(m, workspace, eng, m._fs)
     # .1: probe the endpoint for the TRUE context length. An explicit user
     # override (AI_CONTEXT_LENGTH / profile field) still wins.
     from .ctx_probe import probe_context_length
@@ -864,7 +867,37 @@ def cmd_setup(args) -> int:
     if mode == "quick" and rc in (0, 2):
         from . import setup_ui as SU
         SU.note("more choices (safety, tools, web, apps, messages): aura setup full")
+    if interactive and rc in (0, 2) and not only and not getattr(args, "dry_run", False):
+        _offer_app()
     return rc
+
+
+def _can_show_app() -> bool:
+    import shutil
+    return not sys.platform.startswith("linux") or bool(
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or shutil.which("wslview"))
+
+
+def _offer_app() -> None:
+    """The end of setup: people are told the desktop app exists, and Aura opens it."""
+    from . import setup_ui as SU
+    try:
+        if _can_show_app():
+            print()
+            if SU.yes_no("Open Aura's desktop app now?", True, "Yes, open it", "Not now",
+                         yes_hint="it opens in your browser; everything stays on this computer"):
+                import subprocess
+                kw: dict = ({"creationflags": 0x00000008 | 0x00000200} if os.name == "nt"
+                            else {"start_new_session": True})
+                env = {k: v for k, v in os.environ.items() if k != "AURA_FROM_INSTALLER"}
+                subprocess.Popen([sys.executable, "-m", "aura_agent", "app"], env=env,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, **kw)
+                SU.line("opening it in your browser" + SU.dim("  (close it for good: aura stop)"), "ok")
+    except (Exception, KeyboardInterrupt):               # noqa: BLE001
+        pass                                             # The commands below still say how
+    if not os.environ.get("AURA_FROM_INSTALLER"):        # The installer ends with the same lines
+        SU.note("the desktop app: aura app  ·  in the terminal: aura chat  ·  both have the same chats")
 
 
 def _sys_tty() -> bool:

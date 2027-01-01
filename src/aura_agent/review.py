@@ -142,6 +142,22 @@ def due(mode: str, diff: str) -> bool:
     return mode == "always" or files >= BIG_FILES or lines >= BIG_LINES
 
 
+FIX = ("Fix these problems a review found. Check each one in the code first; "
+       "fix only what is really wrong:\n")
+MOVED_ON = ("Some of these files changed while it was looking, so check each point against "
+            "the file as it is now.\n\n")
+NO_REVIEW = "there is no review with problems in this chat — /review makes one"
+
+
+def last_report(session) -> str:
+    """The newest review kept in this chat, when it found problems ("" if not)."""
+    for r in reversed(session._records()):
+        if r.get("record") == "command" and r.get("review"):
+            text = str(r.get("text") or "")
+            return text if found_problems(text) else ""
+    return ""
+
+
 def found_problems(report: str) -> bool:
     # with or without a list mark (a live model wrote "[high] …" bare)
     return bool(re.search(r"^\s*(?:[-*\d.]+\s*)?\[(high|medium|low)\]", report or "", re.M | re.I))

@@ -36,6 +36,8 @@ let {
   returned = null,
   onMode = () => {},
   onShowOutput,
+  looking = false,
+  onFixReview,
 }: {
   items?: Msg[];
   queued?: string[];
@@ -58,6 +60,8 @@ let {
   returned?: { text: string } | null;
   onMode?: (assist: string, mode: string) => void;
   onShowOutput?: (step: StepType) => void;
+  looking?: boolean;
+  onFixReview?: () => void;
 } = $props();
 
 let list = $state<any>();
@@ -71,6 +75,9 @@ const searchMatches = $derived.by(() => {
   return items.map((message, index) => ({ message, index }))
     .filter(({ message }) => message.text.toLowerCase().includes(query));
 });
+// "Fix these" belongs to the newest review only
+const lastReview = $derived([...items].reverse().find((message) => message.review));
+const fixable = $derived(lastReview?.review === "found" ? lastReview.seq : null);
 const legendBeforeSeq = $derived(items.find((message) => message.role === "user" && message.by === "aura")?.seq);
 let nativeList = $state<HTMLDivElement>();
 let atBottom = $state(true);
@@ -338,7 +345,8 @@ $effect(() => {
 {#snippet messageRow(item: Msg, i: number)}
   <div class="stream-row">
     {#if legend && item.seq === legendBeforeSeq}<div class="legend mono">{legend}</div>{/if}
-    <Message msg={item} streaming={isStreaming(item, i)} {live} onShowOutput={onShowOutput}
+    <Message msg={item} streaming={!item.review && isStreaming(item, i)} {live} onShowOutput={onShowOutput}
+             onFix={item.seq === fixable ? onFixReview : undefined}
              continued={i > 0 && item.role !== "user" && items[i - 1]?.role !== "user"} />
     {#if isRunning && i === items.length - 1 && item.role === "user"}
       <!-- Sent, and nothing back yet: Aura is already on it -->
@@ -395,6 +403,9 @@ $effect(() => {
 
   {#if reviewing}
     <div class="checking" role="status">◌ Reviewing the changes <span>— Esc stops it</span></div>
+  {:else if looking}
+    <div class="checking" role="status">◌ Reviewing the change <span>— you can go on working</span>
+      {#if !isRunning}<button class="stoplook" onclick={onStop}>Stop the review</button>{/if}</div>
   {/if}
   {@render tail?.()}
 
@@ -450,5 +461,6 @@ $effect(() => {
 .search-count { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
 .chat-search button { color: var(--text-2); cursor: pointer; padding: 2px 5px; }
 .checking { padding: 6px 24px; color: var(--accent); font-size: 12.5px; border-top: 1px dashed var(--line); }
+.stoplook { background: none; border: none; color: var(--text-2); font: inherit; text-decoration: underline; cursor: pointer; margin-left: 8px; }
 .checking span { color: var(--text-2); }
 </style>

@@ -179,11 +179,11 @@ INFO="Aura installer — $OS $ARCH
 $FROM_LINE
 into: $AURA_HOME (program: bin/ python/ tools/ cache/ releases/ — your data stays apart)
 command: $BIN_DIR/aura
-uv: $UV_VERSION ($TARGET)$( [ $HAVE_UV = 1 ] && echo ' — already here' || echo ', about 20 MB, SHA-256 checked')
+uv: $UV_VERSION ($TARGET)$( [ $HAVE_UV = 1 ] && echo ' — already here' || echo ', about 16 MB, SHA-256 checked')
 Python: $PYTHON_VERSION, private to Aura
 extras: ${EXTRAS:-none}"
 printf '\n  %sAura%s%s\n\n' "$C_HEAD" "${AURA_VER:+ $AURA_VER}" "$C_END"
-say "  Installs for you only — no admin needed. About 60 MB."
+say "  Installs for you only — no admin needed. Downloads about 100 MB, uses about 300 MB on disk."
 dim "It adds the 'aura' command, and keeps your data apart from the program."
 if [ "$DRY" = 1 ]; then
   say ""
@@ -326,6 +326,7 @@ detail "  layout saved: $AURA_HOME/install.json (aura update / aura uninstall re
 # ----------------------------------------------------------------- setup --
 step "setup"
 if [ "$SETUP" = 1 ] && [ "$CAN_ASK" != 0 ]; then
+  AURA_FROM_INSTALLER=1; export AURA_FROM_INSTALLER
   if [ "$CAN_ASK" = 1 ]; then "$BIN_DIR/aura" setup || dim "setup stopped — run 'aura setup' any time"
   else "$BIN_DIR/aura" setup </dev/tty || dim "setup stopped — run 'aura setup' any time"; fi
 else
@@ -333,6 +334,8 @@ else
   say "  Next: aura setup"
 fi
 say ""
-if [ "$NEW_TERMINAL" = 1 ]; then printf '  %sOpen a new terminal, then type:  aura chat%s\n' "$C_HEAD" "$C_END"
-else printf '  %sStart with:  aura chat%s\n' "$C_HEAD" "$C_END"; fi
+if [ "$NEW_TERMINAL" = 1 ]; then say "  Start Aura (in a new terminal):"; else say "  Start Aura:"; fi
+printf '  %s  aura app     the desktop app%s\n' "$C_HEAD" "$C_END"
+printf '  %s  aura chat    here in the terminal%s\n' "$C_HEAD" "$C_END"
+dim "both are the same Aura, with the same chats"
 dim "update: aura update  ·  remove: aura uninstall (your data stays unless --purge)"

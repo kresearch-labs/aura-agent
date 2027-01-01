@@ -17,6 +17,8 @@ Standard library only (ctypes).
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import ctypes
 import os
 import platform
@@ -526,8 +528,25 @@ def _run_tree_in(cmd, shell, timeout, cwd, env, preexec_fn, on_timeout, keep, fo
 
 
 # ---------------------------------------------------------------- shared --
+_ONLY_BOXED: contextvars.ContextVar = contextvars.ContextVar("aura_only_boxed", default=False)
+
+
+@contextlib.contextmanager
+def only_boxed(want: bool):
+    """While this is open, a command that can't be held in a sandbox isn't run:
+    the user asked for a sandbox, so falling back to none would be a lie."""
+    token = _ONLY_BOXED.set(bool(want))
+    try:
+        yield
+    finally:
+        _ONLY_BOXED.reset(token)
+
+
 def required() -> bool:
-    """sandbox.required: refuse to run a command without an OS boundary."""
+    """Refuse to run a command without an OS boundary: the sandbox.required
+    setting, or this command was asked to run in a sandbox."""
+    if _ONLY_BOXED.get():
+        return True
     try:
         from .options import get
         return bool(get("sandbox.required"))

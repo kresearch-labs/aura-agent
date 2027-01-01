@@ -250,6 +250,7 @@ def _tool_result(record: dict) -> tuple[str, str]:
 
 def _with_commands(rows: list[dict], records: list[dict], last: int) -> list[dict]:
     """The typed commands and their answers, back at their places in the chat."""
+    from ..review import found_problems
     said = []
     for r in records:
         if r.get("record") != "command" or not r.get("seq") or r["seq"] > last:
@@ -258,7 +259,9 @@ def _with_commands(rows: list[dict], records: list[dict], last: int) -> list[dic
         if r.get("line"):
             said.append({"seq": r["seq"], "role": "user", "by": "user", "text": r["line"], **at})
         said.append({"seq": r["seq"] + 1, "role": "assistant", "by": "aura",
-                     "text": r.get("text") or "", "plain": not r.get("markdown"), **at})
+                     "text": r.get("text") or "", "plain": not r.get("markdown"),
+                     **({"review": "found" if found_problems(r.get("text") or "") else "clean"}
+                        if r.get("review") else {}), **at})
     return sorted(rows + said, key=lambda m: m["seq"]) if said else rows
 
 
@@ -706,8 +709,13 @@ def chat_settings_get(h, app, chat_id: str, query) -> None:
     chose = {word: {group for key, group in (("helper", "helpers"), ("web", "web"),
                                              ("findaway", "find"))
                     if isinstance(kept.get(key), dict) and kept[key].get(word) is True}
-             for word in ("on", "off")}
-    out.update(tool_switches(chose["on"], chose["off"]))
+             for word in ("on", "off", "auto")}
+    out.update(tool_switches(chose["on"], chose["off"], chose["auto"]))
+    from ..sandbox import here
+    state = getattr(sess, "chat_state", None) or {}
+    out["sandbox_here"] = here()
+    out["sandbox"] = ("on" if state.get("sandbox_box", option_get("sandbox.required"))
+                      else "auto" if out["sandbox_here"] else "none")
     out.update(title=getattr(sess, "title", "") or "", id=chat_id)
     _json(h, 200, out)
 

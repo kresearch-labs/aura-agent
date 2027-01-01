@@ -14,6 +14,9 @@ from __future__ import annotations
 import json
 import re
 import os
+import queue
+import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -257,6 +260,80 @@ def _stall_limits() -> tuple[int, int]:
         return int(get("model.stall_seconds")), int(get("model.reply_minutes")) * 60
     except Exception:                                # noqa: BLE001
         return 90, 30 * 60
+
+
+class _Lines:
+    """The lines of one model reply, read by a helper thread, so Stop ends the
+    wait at once. Reading here would notice a stop only when the server sends
+    something, and a model that is loading or thinking can stay silent for
+    minutes. Leaving closes the connection: the server stops working on it."""
+
+    def __init__(self, req, timeout, cancel, stalled):
+        self.req, self.timeout, self.cancel, self.stalled = req, timeout, cancel, stalled
+        self.cut, self.resp = False, None
+        self._socks, self._over, self._q = [], False, queue.SimpleQueue()
+
+    def _noted(self, base):
+        lines = self
+
+        class Noted(base):
+            def do_open(self, http_class, req, **kw):
+                def make(host, **k):
+                    conn = http_class(host, **k)
+                    connect = conn.connect
+
+                    def connect_noted():
+                        connect()
+                        lines._socks.append(conn.sock)
+                        if lines._over:
+                            raise ConnectionAbortedError("stopped")
+                    conn.connect = connect_noted
+                    return conn
+                return super().do_open(make, req, **kw)
+        return Noted()
+
+    def _read(self) -> None:
+        try:
+            # The same handlers urlopen uses (proxy, redirects), plus the note
+            opener = urllib.request.build_opener(self._noted(urllib.request.HTTPHandler),
+                                                 self._noted(urllib.request.HTTPSHandler))
+            with opener.open(self.req, timeout=self.timeout) as self.resp:
+                for raw in self.resp:
+                    if self._over:
+                        return
+                    self._q.put((raw, None))
+            self._q.put((None, None))
+        except BaseException as e:          # noqa: BLE001 - raised again by the reader
+            self._q.put((None, e))
+
+    def __enter__(self):
+        threading.Thread(target=self._read, name="aura-model-read", daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self._over = True
+        for sock in list(self._socks):
+            try:          # The plain shutdown: an encrypted one would wait its turn
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
+            except (OSError, ValueError, TypeError):
+                pass
+
+    def __iter__(self):
+        while True:
+            # the chat's Esc: stop reading; what arrived so far is kept
+            if self.cancel is not None and self.cancel.is_set():
+                self.cut = True
+                return
+            try:
+                raw, err = self._q.get(timeout=0.1)
+            except queue.Empty:
+                self.stalled()
+                continue
+            if err is not None:
+                raise err
+            if raw is None:
+                return
+            yield raw
 
 
 def _shorten_wait(resp, seconds: int) -> None:
@@ -630,12 +707,14 @@ class LLMClient:
                         + ("" if got_first else " waiting for the first word"))
             return None
 
-        with urllib.request.urlopen(req, timeout=self.p.first_token_timeout) as r:
+        def _silent() -> None:
+            # Before the first word the connection's own limit counts
+            why = _stalled(time.monotonic()) if got_first else None
+            if why:
+                raise TimeoutError(f"stalled: {why}")
+
+        with _Lines(req, self.p.first_token_timeout, cancel, _silent) as r:
             for raw in r:
-                # the chat's Esc: stop reading; what arrived so far is kept
-                if cancel is not None and cancel.is_set():
-                    out.finish_reason = "cancelled"
-                    break
                 line = raw.decode("utf-8", errors="replace").strip()
                 why = _stalled(time.monotonic())
                 if why:
@@ -656,11 +735,13 @@ class LLMClient:
                         if not got_first:
                             out.first_token_ms = int((time.monotonic() - t0) * 1000)
                             got_first = True
-                            _shorten_wait(r, gap_s)   # Silence now ends sooner
+                            _shorten_wait(r.resp, gap_s)   # Silence now ends sooner
                     if out.finish_reason == "cycle_guard":
                         break
                 if out.finish_reason == "cycle_guard":
                     break                   # Stop reading: the reply is thrown away
+        if r.cut:
+            out.finish_reason = "cancelled"
         if native is not None:
             out.native = native.native()
         return self._finish(out, acc, splitter, content_parts, reasoning_parts, timings, t0)

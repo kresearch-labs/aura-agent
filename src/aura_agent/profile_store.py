@@ -152,7 +152,7 @@ def set_profile(name: str, activate: bool = True, **fields) -> dict:
     a setup (its context size, a fixed URL) must not."""
     data = _load_file()           # Keys stay "@keystore"; new ones get sealed
     profiles = data.setdefault("profiles", {})
-    cur = profiles.get(name, BUILTIN.get(name, {}))
+    cur = dict(profiles.get(name) or BUILTIN.get(name, {}))     # A copy: the presets stay as they are
     new = fields.get("model")
     if new and cur.get("model") not in (None, "", new):
         # A size the user set belongs to its model: kept for when it comes back

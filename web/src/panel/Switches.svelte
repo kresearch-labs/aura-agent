@@ -63,11 +63,20 @@ function current(row: { key: string }): string {
 }
 
 function toggleValue(row: { key: string }): string {
+  // "auto" would promise a sandbox this computer doesn't have
+  if (row.key === "sandbox" && settings.sandbox_here === false && visible("sandbox") !== "on") return "not available";
   return displaySettingValue(row.key, visible(row.key));
 }
 
 function isOn(row: { key: string; onValue: string }): boolean {
   return toggleValue(row) === row.onValue;
+}
+
+// One click moves to the next choice; a row with "auto" can always get back to it
+function nextValue(row: { key: string; onValue: string; offValue: string; options: { value: string }[] }): string {
+  const values = row.options.map((o) => o.value);
+  if (!values.includes("auto")) return isOn(row) ? row.offValue : row.onValue;
+  return values[(Math.max(0, values.indexOf(toggleValue(row))) + 1) % values.length];
 }
 
 function toggleQuickOptions(key: string) {
@@ -139,8 +148,8 @@ async function apply(key: string, value: string | string[], permanent: boolean) 
       <div class="quick-choice">
         <button class="tg" class:on={isOn(t)} aria-pressed={isOn(t)} disabled={!ui.currentChatId}
                 title={`${t.label} — ${toggleValue(t) || ""}`}
-                onclick={() => apply(t.key, isOn(t) ? t.offValue : t.onValue, false)}>
-          {isOn(t) ? "●" : "○"} {t.label} <span class="quick-val mono">{toggleValue(t)}</span>
+                onclick={() => apply(t.key, nextValue(t), false)}>
+          {isOn(t) ? "●" : toggleValue(t) === "auto" ? "◐" : "○"} {t.label} <span class="quick-val mono">{toggleValue(t)}</span>
         </button>
         <button class="more" aria-label={`${t.label} options`} title={`${t.label}: this chat or make permanent`}
                 aria-expanded={openKey === t.key} disabled={!ui.currentChatId}
@@ -154,9 +163,12 @@ async function apply(key: string, value: string | string[], permanent: boolean) 
               <span class="ov mono">{o.value}</span><span class="om">{o.meaning}</span>
             </button>
           {/each}
+          {#if t.key === "sandbox" && settings.sandbox_here === false}
+            <div class="om ex">This computer has no sandbox yet. You can get one in Settings, under Safety.</div>
+          {/if}
           <div class="ex mono">{t.example}</div>
           <div class="perm">
-            <button class="pb" disabled={!ui.currentChatId} onclick={() => apply(t.key, toggleValue(t), true)}>make permanent</button>
+            <button class="pb" disabled={!ui.currentChatId || toggleValue(t) === "not available"} onclick={() => apply(t.key, toggleValue(t), true)}>make permanent</button>
             <span class="pn">new chats start with it</span>
           </div>
         </div>

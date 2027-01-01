@@ -108,7 +108,7 @@ _ARGS = {
                  ("everything", "all of it, with tokens"), ("full", "full tool output"),
                  ("thinking", "the model's thinking on/off")],
     "/search": [("reindex", "rebuild the index")],
-    "/review": [("commit", "one commit by its id"), ("branch", "this branch against its base")],
+    "/review": [("fix", "fix what the last review found"), ("commit", "one commit by its id"), ("branch", "this branch against its base")],
     "/worktree": [("new", "a separate git copy for this chat"), ("list", "every copy"),
                   ("done", "merge, keep or remove it")],
     "/context": [("prune", "trim old outputs")],

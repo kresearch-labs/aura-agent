@@ -33,6 +33,7 @@ export const OPTION_WORDS: Record<string, Words> = {
   "browser.show": { name: "Show the browser while Aura uses it", about: "Off: it works hidden." },
   "skills.everyday": { name: "Use skills for everyday work", about: "For a letter, a budget, a trip, a CV and more, Aura uses its own short skill and says so." },
   "assist.find_a_way": { name: "Find a way when something is missing", about: "Aura offers to get a missing program. It asks before searching or installing." },
+  "assist.test_pages": { name: "Test the web pages Aura makes", about: "Aura opens a page it made, out of sight, and fixes what is broken before it answers." },
   "pblocks.on": { name: "Persona", about: "Your pblocks judge each task and learn from it, on this computer only." },
 
   "chats.trash_days": { name: "Keep deleted chats for (days)", about: "After that they are gone for good." },
@@ -91,7 +92,7 @@ export const GROUPS: { id: string; label: string; keys: string[] }[] = [
     "look.screen_reader", "look.show_thinking"] },
   { id: "desktop", label: "Notifications and sending", keys: ["desktop.notify", "desktop.send_key"] },
   { id: "work", label: "How Aura works", keys: ["assist.start", "research.mode", "web.open_sources", "browser.show",
-    "skills.everyday", "assist.find_a_way", "pblocks.on"] },
+    "skills.everyday", "assist.find_a_way", "assist.test_pages", "pblocks.on"] },
   { id: "chats", label: "Chats and memory", keys: ["chats.trash_days", "history.auto_recall", "memory.auto_recall",
     "chat.message_check", "chat.allow_ttl_days", "memory.files"] },
 ];

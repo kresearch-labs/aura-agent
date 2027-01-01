@@ -390,6 +390,10 @@ def register(mediator: Mediator, dispatch: dict) -> None:
         for x in res.hits:
             record(Path(mediator.root), x["url"], x.get("title", ""), kind="seen")
         mon = getattr(mediator, "_research", None)
+        if str(args.get("thorough", "")).lower() in ("1", "true", "yes") and mon is not None \
+                and mon.level == "normal" and mon.mode == "normal":
+            # The user asked for it in words Aura's own list doesn't know
+            mon.level = mon.mode = "deep"      # The engine tells the model and the user before the next step
         if mon is not None:                  # Novelty of this search
             mon.saw_search([x["url"] for x in res.hits])
         return W.render(res) + note

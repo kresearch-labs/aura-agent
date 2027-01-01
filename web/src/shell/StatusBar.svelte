@@ -68,12 +68,12 @@ function statusWord(kind: string) {
   return kind === "up" ? (ui.currentChatId && ui.activity.working ? (ui.activity.stopping ? "stopping…" : "working…") : "ready") : kind === "reconnecting" ? "reconnecting…" : "stopped";
 }
 function statusGlyph(kind: string) { return kind === "up" ? "●" : "◌"; }
-function sandboxWord(required: boolean) { return required ? "safe box required" : "safe box auto"; }
+function sandboxWord(required: boolean) { return required ? "sandbox on" : "sandbox auto"; }
 // The everyday switches: only the ones moved off their default are counted here;
 // all of them stay one click away in the right panel's More.
 const SWITCHES: [string, string, string][] = [
   ["research", "research", "normal"], ["thinking", "think", "auto"], ["proof", "proof", "off"],
-  ["web", "web", "off"], ["findaway", "find a way", "on"], ["helper", "helper", "off"],
+  ["web", "web", "auto"], ["findaway", "find a way", "on"], ["helper", "helper", "auto"],
   ["budget", "budget", "none"],
 ];
 const allSwitches = $derived(SWITCHES.map(([key, label, dflt]) => {
@@ -97,7 +97,7 @@ function openSwitches() {
   </button>
   {#if tok}<span class="item mono">{tok >= 1000 ? `${(tok / 1000).toFixed(1)}k tokens` : `${tok} tokens`}</span>{/if}
   {#if ui.statusCost > 0}<span class="item mono">${ui.statusCost.toFixed(4)}</span>{/if}
-  <span class="item mono" title="On: commands run closed off from the rest of the computer">{switchWord("sandbox") ? `safe box ${switchWord("sandbox")}` : sandboxWord(ui.sandboxRequired)}</span>
+  <span class="item mono" title="Sandbox: closes commands off from the rest of the computer. On: only there. Auto: used when this computer has one. Not available: this computer has none yet">{switchWord("sandbox") ? `sandbox ${switchWord("sandbox")}` : sandboxWord(ui.sandboxRequired)}</span>
   <span class="item mono switch-setting">{askWords(String(switchSettings.mode || "act"), String(switchSettings.assist || "L2"))}</span>
   {#if changedSwitches.length}
   <button class="item swsum" onclick={openSwitches}

@@ -44,7 +44,8 @@ def core_dir(profile_name: str | None = None, eng: Path | None = None) -> Path:
     if eng is None:
         return root
     import hashlib
-    key = hashlib.sha256(str(Path(eng).resolve()).encode("utf-8")).hexdigest()[:12]
+    from ..paths import one_name
+    key = hashlib.sha256(one_name(eng).encode("utf-8")).hexdigest()[:12]
     return root / "app" / key
 
 

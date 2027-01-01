@@ -1,5 +1,3 @@
-// undo.svelte.ts — "done, and here is the way back": one line at the bottom for
-// what used to ask first and can simply be put back.
 export const undone = $state<{ text: string; back: null | (() => unknown) }>({ text: "", back: null });
 let timer: ReturnType<typeof setTimeout> | undefined;
 

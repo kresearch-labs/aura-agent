@@ -181,9 +181,11 @@ def run_code(mediator: Mediator, dispatch: dict, root: Path, args: dict) -> str:
                  "AURA_TOOLS_TOKEN": session.token, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
         try:
             from ..sandbox import run_sandboxed
-            p, _sb_note = run_sandboxed(f'"{sys.executable}" "{tmp / "script.py"}"', Path(root),
-                                        cwd=str(root), timeout=timeout, network=True,
-                                        extra_env=extra)
+            from ..sandbox_os import only_boxed
+            with only_boxed(getattr(mediator, "need_box", False)):
+                p, _sb_note = run_sandboxed(f'"{sys.executable}" "{tmp / "script.py"}"', Path(root),
+                                            cwd=str(root), timeout=timeout, network=True,
+                                            extra_env=extra)
             out, err, code_ = p.stdout, p.stderr, p.returncode
         except subprocess.TimeoutExpired as e:
             out, err, code_ = (e.stdout or ""), f"stopped after {timeout} s", -1

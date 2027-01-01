@@ -636,7 +636,8 @@ class Session:
         rec = {"seq": self.seq, "ts": round(time.time(), 3), "record": "meta", **self.meta}
         self._write(json.dumps(rec, ensure_ascii=False) + "\n")
 
-    def record_command(self, line: str, text: str, markdown: bool = False) -> None:
+    def record_command(self, line: str, text: str, markdown: bool = False,
+                       review: bool = False) -> None:
         """A typed command and what it answered: kept for a reopened chat to show,
         never read by the model. It takes two places in the order (line, answer)."""
         if self._held is None and not self.path.exists():
@@ -647,7 +648,8 @@ class Session:
         self._write(json.dumps({"seq": self.seq - 1, "ts": round(time.time(), 3), "record": "command",
                                 "line": _scrub(scrub_secrets(line))[:2_000],
                                 "text": _scrub(scrub_secrets(text))[:20_000],
-                                **({"markdown": True} if markdown else {})},
+                                **({"markdown": True} if markdown else {}),
+                                **({"review": True} if review else {})},
                                ensure_ascii=False) + "\n")
 
     def record_flags(self, **flags) -> None:

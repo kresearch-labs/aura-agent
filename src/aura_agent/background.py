@@ -38,7 +38,8 @@ def spawn_background(parent_root: Path, profile, scope,
                      audit_path: Path, task: str, name: str = "sub",
                      max_steps: int | None = None, role: dict | None = None,
                      steer_queue: list[str] | None = None,
-                     workspace: Path | None = None, owner: str = "") -> dict:
+                     workspace: Path | None = None, owner: str = "",
+                     touched: list[str] | None = None) -> dict:
     """Start a child in a daemon thread. Returns the handle dict at once:
     {handle, name, root, session(dir), status='running', steer: queue}."""
     role = role or {}
@@ -91,7 +92,8 @@ def spawn_background(parent_root: Path, profile, scope,
                                steer_queue=handle["steer"],
                                workspace=workspace or _workspace_for(parent_root),
                                stop_with_user=False,
-                               kill_check=stop_switch.is_set, more=_more)
+                               kill_check=stop_switch.is_set, more=_more,
+                               touched=touched)
             handle["summary"] = out.get("summary", "")
             handle["steps"] = out.get("steps")
             handle["changes"] = out.get("changes") or []
