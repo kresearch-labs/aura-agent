@@ -2113,7 +2113,7 @@ def import_candidates(h, app, query) -> None:  # GET safety/import-candidates
 def import_preview(h, app, body) -> None:  # POST safety/import-preview {home?}
     """WHAT would come over from one agent home: categories, counts and names.
     Never a key's value; nothing moves."""
-    from ..options import get as _oget
+    from ..rules_import import tokens
     from ..setup_steps import _AGENT_NAMES, find_agents
     home = str(body.get("home") or "").strip()
     if home:
@@ -2147,14 +2147,36 @@ def import_preview(h, app, body) -> None:  # POST safety/import-preview {home?}
             would.append({"kind": "keys", "count": len(keys), "names": sorted(keys)})
         agents_out.append({"agent": agent, "name": _AGENT_NAMES.get(agent, agent),
                            "where": d.get("where", ""), "would_move": would,
+                           "rules_tokens": tokens(ins + mem),
                            "not_brought": list(d.get("not", []))})
     _json(h, 200, {"home": home or str(Path.home()),
                    "agents": agents_out,
-                   "notes_on": bool(_oget("memory.files")),
                    "note": "shows what would come over; nothing has moved"})
 
 
-def import_run(h, app, body) -> None:  # POST safety/import {agent, items, confirm}
+def import_rules(h, app, body) -> None:  # POST safety/import-rules {agent}
+    """The rules the person wrote for that agent, for them to tick: their model
+    reads the files (the page says what that costs first). Nothing is saved."""
+    from .. import rules_import as RI
+    from ..pblocks import personal_ready
+    from ..setup_steps import find_agents
+    from ..setup_ui import plain_error
+    d = find_agents().get(str(body.get("agent") or ""))
+    if d is None:
+        _json(h, 404, {"ok": False, "error": "that agent isn't on this computer"})
+        return
+    if not personal_ready():
+        _json(h, 422, {"ok": False, "error": "Persona isn't ready yet. Turn it on in Persona first."})
+        return
+    try:
+        got = RI.find(d["instructions"] + d["memory"], RI.model())
+    except Exception as exc:                     # noqa: BLE001 - the model didn't answer
+        _json(h, 200, {"ok": False, "error": f"The rules couldn't be read: {plain_error(exc)}"[:300]})
+        return
+    _json(h, 200, {"ok": True, "rules": got["rules"], "left_out": len(got["refused"])})
+
+
+def import_run(h, app, body) -> None:  # POST safety/import {agent, items, rules, confirm}
     """Bring the ticked things over: the terminal's own import (`aura setup
     import`), its backup first and its read-back after."""
     from .. import setup_steps as SS
@@ -2167,13 +2189,26 @@ def import_run(h, app, body) -> None:  # POST safety/import {agent, items, confi
         _json(h, 404, {"ok": False, "error": "that agent isn't on this computer"})
         return
     ctx = {"_agents": {agent: found[agent]}}
+    ans = {f"import.{agent}.{w}": "on" for w in body.get("items") or []}
+    rules = [str(r) for r in body.get("rules") or []]
+    if rules:
+        from ..rules_import import allowed
+        files = found[agent]["instructions"] + found[agent]["memory"]
+        if not all(any(allowed(r, t) for _, t in files) for r in rules):
+            _json(h, 422, {"ok": False, "error": "A rule isn't in that agent's files any more. Look again."})
+            return
+        ctx["_rules"] = {agent: rules}
+        ans |= {f"import.{agent}.text": "on",
+                f"import.{agent}.rules": " ".join(f"r{i}" for i in range(len(rules)))}
     try:
-        lines = SS._import_save(ctx, {f"import.{agent}.{w}": "on" for w in body.get("items") or []})
+        lines = SS._import_save(ctx, ans)
         proof = SS._import_check(ctx)
     except (OSError, ValueError) as exc:
         _json(h, 422, {"ok": False, "error": f"The import stopped: {str(exc)[:200]}"})
         return
-    said = [ln.removeprefix(f"{agent}: ") for ln in lines]
+    said = [ln.removeprefix(f"{agent}: ") for ln in lines if not ln.startswith("backup first: ")]
+    if said:
+        said.append("A backup was saved first.")
     _json(h, 200, {"ok": bool(proof.ok), "done": said,
                    "error": "" if proof.ok else f"{proof.evidence} ({proof.missing})"[:300]})
 

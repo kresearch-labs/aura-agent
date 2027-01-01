@@ -32,6 +32,8 @@ def note_error(exc: BaseException, where: str = "") -> None:
                 continue
             steps.append(f"{name}:{fr.lineno} {fr.name}")
         row = {"ts": int(time.time()), "kind": type(exc).__name__, "where": where, "at": steps[-3:]}
+        if getattr(exc, "why", ""):        # A code or a kind of error, never the message
+            row["why"] = str(exc.why)[:60]
         f = _errors_file()
         lines = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
         from .save_file import write_text

@@ -1,12 +1,10 @@
 """Bringing a resumed chat back as it was.
 
-Three kinds of chat-lived state, three treatments: - preferences (mode, assist
-level, folders the OPERATOR added, remembered nos) restore silently; -
-permissions the model EARNED mid-chat (a file, a folder, a site, the
-outside-box) come back only after one confirm — a grant never outlives the chat
-un-confirmed, and a "no" always stays remembered; - with nobody at the keyboard
-nothing is armed; the stored state is left untouched, so an interactive resume
-can still ask.
+Everything the chat had comes back with it: its mode and assist level, the
+folders the user added, the permissions they gave during the chat (a file, a
+folder, a site, outside the box) and every "no". Nothing is asked again; a
+permission never leaves its chat. With nobody at the keyboard (confirm=None)
+permissions are left parked.
 """
 from pathlib import Path
 import time
@@ -17,13 +15,13 @@ def _allow_ttl():
     try:
         from .options import get as _get
         v = _get("chat.allow_ttl_days")
-        return float(v) if v is not None else 7.0
+        return float(v) if v is not None else 0.0
     except Exception:                                      # noqa: BLE001
-        return 7.0
+        return 0.0
 
 
 GRANT_KEYS = ("outside_box_ok", "granted_files", "granted_dirs",
-              "granted_sites")
+              "granted_sites", "granted_runs", "granted_keys")
 
 
 def capture_authorization(m) -> dict:
@@ -39,6 +37,8 @@ def capture_authorization(m) -> dict:
         "scope_ok": set(getattr(m, "scope_ok", set())),
         "declined": set(m._declined),
         "cfg_ok": set(getattr(m, "_cfg_ok", set())),
+        "chat_grants": set(getattr(m, "chat_grants", set())),
+        "keys_ok": set(getattr(m, "keys_ok", set())),
     }
 
 
@@ -55,6 +55,9 @@ def reset_authorization(m, baseline: dict) -> None:
     m.scope_ok = set(baseline["scope_ok"])
     m._declined = set(baseline["declined"])
     m._cfg_ok = set(baseline["cfg_ok"])
+    m.chat_grants = set(baseline.get("chat_grants", ()))
+    m.keys_ok = set(baseline.get("keys_ok", ()))
+    m.tried_in_box = set()
 
 
 def restore_authorization(m, session, baseline: dict, *, confirm,
@@ -156,6 +159,12 @@ def apply_chat_state(m, cs: dict, confirm=None, ttl_days=None) -> dict:
         held[f"the folder {d}"] = ("granted_dirs", d)
     for s in cs.get("granted_sites") or []:
         held[f"the site {s}"] = ("granted_sites", s)
+    for r in cs.get("granted_runs") or []:
+        what, _, rest = str(r).partition(":")
+        held[{"run": f"running {rest.partition(':')[0][:60]}", "close": f"closing {rest}"}.get(
+            what, "commands with the full network")] = ("granted_runs", r)
+    for k in cs.get("granted_keys") or []:
+        held[f"commands may use {k}"] = ("granted_keys", k)
     if not held:
         return out
 
@@ -192,6 +201,8 @@ def apply_chat_state(m, cs: dict, confirm=None, ttl_days=None) -> dict:
         if not hasattr(m, "scope_ok"):
             m.scope_ok = set()
         m.scope_ok.add(s)
+    m.chat_grants = getattr(m, "chat_grants", set()) | set(cs.get("granted_runs") or [])
+    m.keys_ok = getattr(m, "keys_ok", set()) | set(cs.get("granted_keys") or [])
     if hasattr(m, "_cs"):
         m._cs = dict(cs)       # Future grants accumulate on top of these
     out["notes"].append("carried over: " + "; ".join(heads))

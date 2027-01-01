@@ -300,8 +300,8 @@ def run_setup(mode: str = "quick") -> int:
             [("type it", "you enter the number, e.g. 131072"),
              ("use 128k", f"the default ({DEFAULT_CTX:,} tokens), shown "
                           "as a guess"),
-             ("find it by testing", "Aura sends bigger and bigger prompts "
-                                    "until the server refuses — a few "
+             ("find it by testing", "Aura tries 1M tokens, then less, "
+                                    "until one fits — up to a few "
                                     "minutes; on a paid API it costs "
                                     "prompt tokens")], default_idx=1)
         if how == "type it":

@@ -61,8 +61,8 @@ class StepRecord:
     receipt_summary: str = ""           # 5-line end-of-run summary
     # Every exit carries diff-contract facts.
     diff_emitted: bool = False          # A ```diff block left the model
-    diff_source: str = ""               # Model | engine-salvage | aura-snapshot | none
-    diff_checked: bool = False          # A source looked and found nothing changed
+    diff_source: str = ""               # Model | engine-salvage | Aura's record | none
+    diff_checked: bool = False          # Aura's record of its edits names the files
     work_diff: str = ""                 # The diff text the engine guarantees
     proof: dict | None = None           # Run proof before the final answer
 
@@ -698,6 +698,7 @@ class AgentLoop:
             from ..mediator import BlastRadius
             spec = self.m.tools.get(name)
             self._seq = getattr(self, "_seq", 0) + 1
+            self._work_seen(name, args, raw)
             # 2.6: did a run FAIL before the first change to non-test code?
             if name in (RUN_COMMAND, RUN_CHECKS) and \
                     not getattr(self, "_src_changed", False):
@@ -775,29 +776,6 @@ class AgentLoop:
             self.llm.p.context_length = ctx
         except Exception as _swallowed:                    # noqa: BLE001
             log_swallowed("loop.reprobe_ctx", _swallowed)
-
-    def _check_action(self, cmd: str) -> str:
-        """It sees only the user's request and the command — never the agent's own
-        words, so the agent can't talk it into a yes. "ALLOW" or "ASK: why".
-        """
-        key = (getattr(self, "_task_text", "") or "", cmd)
-        if key in self._check_cache:
-            return self._check_cache[key]
-        from ..action_risk import CHECK_PROMPT
-        verdict = "ASK: the check couldn't run"
-        try:
-            res = self.llm.chat([{"role": "system", "content": CHECK_PROMPT},
-                                 {"role": "user", "content": (
-                                     "The user's request:\n" + key[0][:1500]
-                                     + "\n\nThe command:\n" + cmd[:1500])}],
-                                tools=None, temperature=0, side=True, max_tokens=40)
-            said = str(getattr(res, "content", "") or "").strip()
-            if said.upper().startswith("ALLOW") or said.upper().startswith("ASK"):
-                verdict = said.splitlines()[0][:200]
-        except Exception as _swallowed:                    # noqa: BLE001
-            log_swallowed("loop.check_action", _swallowed)
-        self._check_cache[key] = verdict
-        return verdict
 
     def _model_trouble(self, why: str) -> None:
         """When it isn't giving proper answers, say so once per run, with the
@@ -910,7 +888,7 @@ class AgentLoop:
                              "checks or records: reply to the user now")
                     rec["proof"] = text
                     if proven:                       # The end-of-run report
-                        self._proven = getattr(self, "_proven", 0) + 1
+                        self._proven_n = getattr(self, "_proven_n", 0) + 1
                     self.on_event("result_recorded", {"id": fid, "proven": proven,
                                                       "steps": len(chain)})
                     return json.dumps(rec, ensure_ascii=False)
@@ -926,7 +904,7 @@ class AgentLoop:
                              "it isn't proven, and move on")
                 rec["proof"] = text
                 if proven:                       # The end-of-run report
-                    self._proven = getattr(self, "_proven", 0) + 1
+                    self._proven_n = getattr(self, "_proven_n", 0) + 1
                 self.on_event("result_recorded", {
                     "id": fid, "proven": proven,
                     "steps": len(chain) + (1 if tested else 0)})
@@ -1186,6 +1164,91 @@ class AgentLoop:
         self.on_event("notice", {"text": f"discuss mode off — back to {self.m.mode}; doing it"})
         return True
 
+    def _start_the_plan(self, session, task: str) -> bool:
+        """In plan mode, the user says to begin. True when this message started
+        the work.
+        """
+        if getattr(self.m, "mode", "act") != "plan" or getattr(self, "parent_run", ""):
+            return False
+        from .. import plan_flow as PF
+        said = [str(m.get("content") or "") for m in getattr(session, "messages", []) or []
+                if m.get("role") == "assistant" and m.get("content")]
+        if not PF.says_go(task, said[-1] if said else ""):
+            return False
+        self.m.mode = "act"
+        self.m.remember_chat_state({"mode": "act"})
+        plan = next((t for t in reversed(said[-6:]) if PF.steps(t)), "")
+        chat = str(getattr(self.m, "plan_chat", "") or "")
+        n = PF.checklist(self.root, chat, plan, self._first_goal(session)) if chat else 0
+        self.m.plan_forced = bool(n)
+        self.on_event("notice", {"text": "plan accepted — working on it now"
+                                 + (f" ({n} steps)" if n else ""), "calm": True})
+        return True
+
+    @staticmethod
+    def _first_goal(session) -> str:
+        """What the user asked for in plan mode."""
+        from ..attach import shown
+        asked = [str(m.get("content") or "") for m in getattr(session, "messages", []) or []
+                 if m.get("role") == "user" and not str(m.get("content") or "").startswith("[")]
+        return shown(asked[0])[0].strip().splitlines()[0] if asked and shown(asked[0])[0].strip() else ""
+
+    def draft_plan(self, session, answer: str):
+        """Plan mode ended. None = no plan in it."""
+        if getattr(self.m, "mode", "act") != "plan" or getattr(self, "parent_run", ""):
+            return None
+        from ..plan_flow import draft
+        try:
+            return draft(self.root, str(getattr(self.m, "plan_chat", "") or ""), answer, self._first_goal(session))
+        except OSError as _swallowed:
+            log_swallowed("loop.draft_plan", _swallowed)
+            return None
+
+    def _work_seen(self, name: str, args, raw) -> None:
+        """What was really done since the last tick, for the note a finished
+        step gets. Ticks in a row share it; the next work starts it anew."""
+        if name in _BOOKKEEPING or name in ("clarify", "tools_find", "use_tool"):
+            return
+        ev = getattr(self, "_plan_work", None)
+        if ev is None or getattr(self, "_plan_ticked", False):
+            ev = self._plan_work = {"files": [], "ran": "", "looked": 0, "tests": None, "failed": ""}
+            self._plan_ticked = False
+        a, code = args if isinstance(args, dict) else {}, _exit_code_of(raw)
+        cmd = " ".join(re.sub(r"[()]", " ", str(a.get("cmd") or a.get("kind") or name)).split())[:60]
+        if name in FILE_WRITERS and a.get("path"):
+            base = re.split(r"[\\/]", str(a["path"]))[-1]
+            if base not in ev["files"]:
+                ev["files"].append(re.sub(r"[()]", "", base))
+            ev["tests"] = None                    # Checked before this change.
+        elif _is_test_run(name, args):
+            ev["tests"], ev["failed"] = code in (0, None), "" if code in (0, None) else cmd
+        elif name in (RUN_COMMAND, "process_start", "run_code"):
+            from ..action_risk import only_reads
+            if code not in (0, None):
+                ev["failed"] = cmd
+            elif name == RUN_COMMAND and only_reads(str(a.get("cmd") or "")):
+                ev["looked"] += 1
+            else:
+                ev["ran"], ev["failed"] = cmd, ""
+        else:
+            ev["looked"] += 1
+
+    def _plan_proof(self) -> tuple[str, str]:
+        """(the note behind a ticked step, what failed)."""
+        ev = getattr(self, "_plan_work", None) or {}
+        self._plan_ticked = True
+        if ev.get("failed"):
+            return "not checked", ev["failed"]
+        files = ev.get("files") or []
+        changed = "changed " + ", ".join(files[:3]) + (f" and {len(files) - 3} more" if len(files) > 3 else "") \
+            if files else ""
+        if ev.get("tests"):
+            return "checked: tests passed" + (f"; {changed}" if changed else ""), ""
+        if changed or ev.get("ran"):
+            return "done: " + (changed or f"ran {ev['ran']}"), ""
+        n = ev.get("looked") or 0
+        return (f"done: looked at {n} thing{'s' if n != 1 else ''}", "") if n else ("not checked", "")
+
     def _plan_items(self) -> list[dict]:
         """This chat's plan items."""
         try:
@@ -1285,6 +1348,7 @@ class AgentLoop:
                     _q = _hf(Path(session.path), _q)
             except Exception as _swallowed:               # noqa: BLE001
                 log_swallowed("loop.task_view_forget", _swallowed)
+            self._call_is = "sorting your message"
             res = self.llm.chat([{"role": "system", "content": TV.INSTRUCTIONS},
                                  {"role": "user", "content": _q}],
                                 tools=None, temperature=0, side=True)
@@ -1317,6 +1381,7 @@ class AgentLoop:
             return "change"
         from .. import task_view as TV
         try:
+            self._call_is = "sorting your message"
             res = self.llm.chat([{"role": "system", "content": TV.STEER_INSTRUCTIONS},
                                  {"role": "user", "content": TV.steer_question(task, msg)}],
                                 tools=None, temperature=0, side=True)
@@ -1447,6 +1512,8 @@ class AgentLoop:
             # kept for the final check: it re-reads exactly this (the server
             # has it cached a second later, so the re-read costs little)
             self._last_sent = (_send, _tools)
+            self.llm.on_retry = lambda text: self.on_event(
+                "notice", {"text": text, "asked": True})      # Shown in the chat itself
             try:
                 return (self.llm.chat(_send, tools=_tools,
                                       on_delta=self._delta_printer()),
@@ -1576,8 +1643,9 @@ class AgentLoop:
             self.m.no_way_back = ""
             _files = None
             if name in (RUN_COMMAND, "process_start") and isinstance(args, dict):
-                from ..checkpoints import copy_before, destroys, names, note_gone
-                if getattr(self, "snap_chat", "") and destroys(str(args.get("cmd", ""))):
+                from ..checkpoints import could_delete, copy_before, names, note_gone
+                if getattr(self, "snap_chat", "") and could_delete(
+                        str(args.get("cmd", "")), self.work_dir):
                     _files = names(self.work_dir)
                 self.m.no_way_back = copy_before(
                     str(args.get("cmd", "")), self.work_dir, self.root)
@@ -2058,10 +2126,9 @@ class AgentLoop:
 
     def _offer_skills(self, session, messages: list) -> list:
         """skill_pick.py: when the work turns big (the task state: the goal,
-        the latest reply, the open to-dos), the best 2-3 skills are offered
-        to the person once per task (3 offers a chat at most); the picked
-        ones are sent in full. Once per big task: search the public sources?
-        Never for a helper's run. Never stops the work."""
+        the latest reply, the open to-dos), a skill that clearly fits is used,
+        once per task, and one line says so. Never for a helper's run. Never
+        stops the work."""
         if getattr(self, "_skills_offered", True) or getattr(self, "parent_run", "") \
                 or getattr(self.m, "turn_readonly", False):        # A question: no offers
             return messages
@@ -2078,19 +2145,14 @@ class AgentLoop:
             from ..skills import load_skills
             skills = load_skills(self.root)
             text = SP.state_text(goal, getattr(self, "_reply", ""), todos)
-            chat = Path(session.path).stem
-            ask = getattr(self.m, "asker", None)
-            tell = lambda t: self.on_event("notice", {"text": t})
-            picked = SP.offer(self.root, chat, text, skills, ask, tell)
-            if ask is not None:
-                from ..packs import _registry
-                SP.offer_search(self.root, chat, " ".join(goal.split())[:200], text, ask, tell,
-                                _registry(True, None))
+            picked = SP.best(self.root, Path(session.path).stem, text, skills)
             if picked:
-                self._skills_used += picked
-                by = "picked by the user" if ask is not None else "the best match, nobody to ask"
-                messages = messages + [{"role": "system",
-                                        "content": SP.body_block(picked, skills, by)}]
+                self._skills_used.append(picked)
+                self.on_event("notice", {"text": (
+                    f"using the skill: {picked.replace('-', ' ')} (/skills off {picked} to stop this)"),
+                    "calm": True})
+                messages = messages + [{"role": "system", "content": SP.body_block(
+                    [picked], skills, "Aura's own match")}]
         except Exception as e:                       # noqa: BLE001
             log_swallowed("loop.offer_skills", e)
         return messages
@@ -2312,8 +2374,10 @@ class AgentLoop:
             log_swallowed("loop.tools_hint_prompt", _swallowed)
         try:
             from ..options import get as _opt
-            if (getattr(self, "research_mode", None) or _opt("research.mode")) == "deep":
-                hints.add("web")                 # Deep research searches
+            from ..research import asks_deep
+            if (getattr(self, "research_mode", None) or _opt("research.mode")) == "deep" \
+                    or asks_deep(task):
+                hints |= {"web", "helpers"}      # Deep research searches, on several fronts
         except Exception as _swallowed:          # noqa: BLE001
             log_swallowed("loop.tools_hint_research", _swallowed)
         ctx = self.governor.ctx if self.governor is not None else 0
@@ -2370,7 +2434,6 @@ class AgentLoop:
         if getattr(self, "_usage_session", None) != session_key:
             self.chat_usage = session.native_usage()
             self._usage_session = session_key
-        self._later = []          # Messages typed mid-task that run after it
         self._msg_kind = "task"   # Until the first call says otherwise
         # Fresh turn-end discipline per run (2.1: bounced at most once/step)
         self._notdone_step = None
@@ -2386,12 +2449,9 @@ class AgentLoop:
                 self.on_event("notice", {"text": f"continuing: {_act[:160]}"})
         except Exception:        # noqa: BLE001
             pass
-        # a yes to running outside code covers this task only; the checker model
-        # decides commands the rules can't read (action_risk.py)
+        # a yes to running outside code covers this task only
         self.m.task_grants = set()
-        self.m.checker = self._check_action
         self._reprobe_ctx()
-        self._check_cache = {}
         # Deliverable gate — where TASK.md-named artifacts live (sandbox cwd in
         # arena runs, engagement dir otherwise) the workspace: the user's
         # project (build_agent sets it; same as the notebook in old-style
@@ -2399,7 +2459,6 @@ class AgentLoop:
         self.work_dir = (work_dir or getattr(self, "workspace", None)
                          or self.root)
         self.m.work_dir = self.work_dir   # 2.5: where run_checks runs
-        self._work_baseline = self._take_baseline()
         self._pick_tools(task)
         # every session remembers what it runs with (aura run, cron;
         # chat records its own, with the chat-only toggles)
@@ -2440,7 +2499,10 @@ class AgentLoop:
             self.on_event("notice", {"text": f"{getattr(getattr(self.llm, 'p', None), 'model', None) or 'this model'}'s "
                           "context size isn't known — using 128k. Set it: /model ctx <tokens> · "
                           "find it: /model ctx find"})
-        self.m.plan_forced = False
+        from ..todo import plan_open
+        self.m.plan_forced = plan_open(self.root, self.m.plan_chat)
+        self.m.plan_proof, self.m.plan_finished = self._plan_proof, None
+        self._plan_work, self._plan_ticked, self.m._plan_failed_tick = None, False, None
         try:
             from ..todo import archive_done
             archive_done(self.root, self.m.plan_chat)
@@ -2473,8 +2535,10 @@ class AgentLoop:
         self._web_used = False           # Set when a web tool runs this run
         try:
             from ..options import get as _opt
-            from ..research import ResearchMonitor
+            from ..research import ResearchMonitor, asks_deep
             _mode = getattr(self, "research_mode", None) or _opt("research.mode")
+            if asks_deep(task):
+                _mode = "deep"               # Said in the message: for this task
             self._research = ResearchMonitor(_mode, _opt("research.deep_max_searches"))
         except Exception as _swallowed:      # noqa: BLE001
             log_swallowed("loop.research_init", _swallowed)
@@ -2527,7 +2591,7 @@ class AgentLoop:
         self._features = _features_on()        # 2.2: features, read per run
         self._last_proof = None
         self._unproven = 0                     # 'not proven' replies this run
-        self._proven = 0                       # The end-of-run report
+        self._proven_n = 0                     # The end-of-run report
         self._changed_files = []
         self._tests_edited = []
         self._added, self._ran_anything = [], False     # claim_check: per task
@@ -2565,6 +2629,9 @@ class AgentLoop:
             self._receipt_steps = 0
         except Exception:
             self._receipt = None  # Receipt must never kill the loop
+        self._call_is = ""
+        if self.llm is not None:
+            self.llm.on_call = self._time_call
 
     def _with_images(self, task: str, session=None):
         """The user's text plus images pasted with it (set by the chat as
@@ -2620,6 +2687,7 @@ class AgentLoop:
         talk = getattr(self.m, "mode", "act") == "discuss"
         if talk and self._discuss_switch(task):
             talk = False                 # The user said: switch off and do it
+        _going = self._start_the_plan(session, task)
         self.m.turn_readonly = False
         self._q_rounds = 0
         _shown, self.task_shown = getattr(self, "task_shown", ""), ""
@@ -2660,7 +2728,9 @@ class AgentLoop:
                         self.on_event("notice", {"text": _w, "calm": True})
                 _pg = _pb.ground(task, str(self.root),
                                  instance_id=self._pb_chat, chat=self._pb_chat)
-                if _pg and not self._same_ground(session, _pg):
+                _new = not self._same_ground(session, _pg)
+                _pg = _pb.rules_once(_pg, session.messages)
+                if _pg and _new and not self._same_ground(session, _pg):
                     session.append("system", content=_pg)
                     self.on_event("pblock_ground", {"lines": len(_pg.splitlines()),
                                                     "seats": _pb.ground_seats(_pg)})
@@ -2735,20 +2805,34 @@ class AgentLoop:
                     _pq = f"{_prev}\n{task}"
                 _pg = _pb.ground(_pq, str(self.root),
                                  instance_id=self._pb_chat, chat=self._pb_chat)
-                if _pg and not self._same_ground(session, _pg):
+                _new = not self._same_ground(session, _pg)
+                _pg = _pb.rules_once(_pg, session.messages)
+                if _pg and _new and not self._same_ground(session, _pg):
                     session.append("system", content=_pg)
                     self.on_event("pblock_ground", {"lines": len(_pg.splitlines()),
                                                     "seats": _pb.ground_seats(_pg)})
             messages = list(session.messages)
         if task and not talk:
             messages = self._everyday_skill(session, task, messages)
+        if getattr(self.m, "mode", "act") == "plan" or _going:
+            from ..plan_flow import GO_NOTE, PLAN_NOTE
+            session.note(GO_NOTE if _going else PLAN_NOTE)
+            from .. import plan_file as _PL
+            _chat = str(getattr(self.m, "plan_chat", "") or "")
+            if not _going and _PL.user_edited(self.root, _chat, ("draft",)):
+                _mine = _PL.of(self.root, _chat, ("draft",))
+                if _mine is not None:            # Their own changes come first in a new version
+                    session.note("[THE USER CHANGED THE PLAN FILE] It says now:\n" + "\n".join(_mine.lines)[:12000])
+            messages = list(session.messages)
+            if _going:
+                kind = "task"
+                self._skills_offered = True      # The user said start: no more questions first
         if kind in ("question", "chat") and not self._reply and not talk:
             # answered, nothing changed for it (the user can say "do it")
             self.m.turn_readonly = True
             if kind == "question":
                 self.on_event("notice", {"text": (
-                    "a question — Aura answers it; before writing to your files, it "
-                    "asks you first"), "calm": True})
+                    "a question — Aura answers it"), "calm": True})
         if not talk and (kind == "task" or self._reply):
             self._ledger_chat = self._chat_key(session)
             self._ledger_open(task, reply=bool(self._reply))   # Talk and questions open no task
@@ -2876,15 +2960,18 @@ class AgentLoop:
         # Live steer: a queued operator/parent message enters as a user turn
         # BEFORE the next proposal. The check says what it is (legend.py):
         # [ASK] answered, the task unchanged · [CHANGE] the task changes · a
-        # separate request waits and runs after this task.
+        # separate request waits and runs after this task, when the screen says
+        # it runs those (runs_later); anywhere else (a helper, `aura run`)
+        # nobody would, so it is part of this task.
         if steer_queue:
             items = []
             while steer_queue:
                 msg = steer_queue.pop(0)
                 kind = self._steer_kind(getattr(self, "_goal", "") or "", msg)
+                if kind == "later" and not getattr(self, "runs_later", False):
+                    kind = "change"
                 items.append({"kind": kind, "text": msg})
                 if kind == "later":
-                    self._later = getattr(self, "_later", []) + [msg]
                     continue
                 label = "[ASK]" if kind == "question" else "[CHANGE]"
                 session.append("user", content=f"{label} {msg}", step=step, by="user")
@@ -3280,9 +3367,9 @@ class AgentLoop:
         if todo_items:
             open_items = [i for i in todo_items if i["status"] != "archived"]
             if open_items:
-                from ..todo import render_block
-                messages = messages + [{
-                    "role": "system", "content": render_block(todo_items)}]
+                from ..todo import shown_block
+                messages = messages + [{"role": "system", "content": shown_block(
+                    self.root, getattr(self.m, "plan_chat", ""), todo_items)}]
         # Persistent memory — durable facts + operator preferences (only with
         # memory.files on; off by default: Persona + the chat files carry it)
         try:
@@ -3749,6 +3836,12 @@ class AgentLoop:
     # for granted, each next to the newest thing the person said about it —
     # then judge. It changes an answer only with proof from the chat — never
     # because it cannot see something.
+    CHECK_PROOF = (
+        "Then end with one line: PROOF: \"<the words that prove the draft wrong, copied "
+        "exactly from the person's message or a tool's result>\". What the assistant said "
+        "earlier (\"I can't confirm…\") proves nothing, and neither does an error when the same "
+        "step worked later. Never turn a clear answer into \"I can't confirm\": correct the "
+        "fact or reply OK. No such words: reply OK. ")
     CHECK_ASK = (
         "Check the draft answer to the user's last message before it is shown. Is it "
         "CORRECT for what they asked, given everything here?\n"
@@ -3772,7 +3865,7 @@ class AgentLoop:
         "number, and never say something was not mentioned, just because you cannot find it "
         "yourself — keep the draft as it is.\n"
         "If all of it is right, reply exactly OK. If not, reply with the corrected answer "
-        "only. Respect a question about the past. Never replace an answer with a "
+        "only. " + CHECK_PROOF + "Respect a question about the past. Never replace an answer with a "
         "question. No tools.")
 
     @staticmethod
@@ -3842,13 +3935,13 @@ class AgentLoop:
                 "USED_OLD.\n"
                 "If any USED_OLD remains, the corrected answer replaces the "
                 "draft: end with VERDICT: <the corrected answer, newest facts, "
-                "ready to show>.\n"
+                "ready to show>, then its proof line. " + self.CHECK_PROOF + "\n"
                 "End with VERDICT: OK only when every audited fact is USED_NEW. "
                 "Never mark USED_NEW from memory of the draft — quote the chat.")
             # doubt mode answers in ASSUMES … VERDICT form only: the plain
             # check's "reply exactly OK / the corrected answer only" is left out
             _plain_reply = ("If all of it is right, reply exactly OK. If not, reply with "
-                            "the corrected answer only. ")
+                            "the corrected answer only. " + self.CHECK_PROOF)
             # and its trust stance ("change only when proven wrong … keep the
             # draft") is left out too; the rule against dropping facts stays
             _trust = ("Change the draft only when the chat shows it is wrong: newer words that "
@@ -3862,8 +3955,10 @@ class AgentLoop:
         else:
             body = self.CHECK_ASK
         ask = aura_note("A check for Aura — answer in plain text and call no tools. Your "
-                        "draft answer is just above; it has not been shown yet.\n"
-                        + body)
+                        "draft answer is just above"
+                        + (".\n" if getattr(self, "sink_buffers", False)
+                           else "; it has not been shown yet.\n") + body)
+        self._call_is = "checking the answer"
         res = self.llm.chat(list(send) + [{"role": "assistant", "content": _strip(draft)},
                                           {"role": "user", "content": ask}],
                             tools=tools, side=True, temperature=0)
@@ -4014,7 +4109,8 @@ class AgentLoop:
         asked? Runs on every answer in a chat that has earlier messages. It sees
         exactly what the answer was built from — the same chat, the memory it
         was given — plus the person's recent words in order. While it runs,
-        the answer is held off the screen."""
+        the answer is held off a screen that can't replace it; the chat screens
+        show it as being checked."""
         if getattr(res, "finish_reason", None) == "cancelled":
             return res                     # An interrupted answer is not checked again
         if not self._check_due(session):
@@ -4029,7 +4125,7 @@ class AgentLoop:
             # it
             recent = getattr(self, "_link_pairs", "") or ""
             self._checked_for = (task, res.content)
-            self.on_event("notice", {"calm": True, "status": True,
+            self.on_event("notice", {"calm": True, "status": True, "checking": True,
                                      "text": "checking the answer against what you said…"})
             checked = self._check_in_chat(res.content or "", recent)
         except Exception as _swallowed:                # noqa: BLE001
@@ -4043,6 +4139,10 @@ class AgentLoop:
             res.usage_parts = ([main_usage] if main_usage else []) + [guard_usage]
         reply = (getattr(checked, "content", "") or "").strip()
         answer = self._verdict_of(reply)
+        answer, _proof = self._proof_of(answer, reply)
+        if self._verdict_of(answer) != "OK" and not self._proven(_proof, recent, reply, answer, res.content or ""):
+            self._note_check(False, res.content or "", answer, "not proven wrong: the draft stays")
+            answer = "OK"
         # a forget request earlier in the chat that was never acted on: the
         # check found it — the same code as the answer's own forget line acts on
         # it (the person's words checked; hidden from then on)
@@ -4058,7 +4158,11 @@ class AgentLoop:
         answer = _strip(answer).strip()
         draft_was = res.content or ""
         if answer and not re.match(r"^\W*(OK|NO_CONTRADICTION)\W*$", answer, re.I):
-            self.on_event("answer_checked", {"changed": True})
+            # a screen that showed the first answer already takes exactly that
+            # much away and shows this one in its place
+            self.on_event("answer_checked", {
+                "changed": True, "text": answer,
+                "shown": (getattr(self, "_sent_live", None) or {}).get("content", 0)})
             if not getattr(self, "_held_answer", False) and not getattr(self, "sink_buffers", False):
                 # the draft already streamed (nothing related was known when it
                 # started): say plainly that this answer replaces it
@@ -4074,12 +4178,104 @@ class AgentLoop:
                     log_swallowed("loop.show_revised", _swallowed)
             self._log_check({"changed": True, "question": task[:300], "draft": draft_was[:2000],
                              "check": reply[:4000]})
+            self._note_check(True, draft_was, answer, _proof)
             res.content = answer
             self._checked_for = (task, res.content)
             return res
         self.on_event("answer_checked", {"changed": False})
         self._log_check({"changed": False, "question": task[:300], "check": reply[:4000]})
         return res
+
+    _PROOF = re.compile(r"(?im)^[\W_]*PROOF[\W_]*:\s*(.+?)\s*$")
+
+    @classmethod
+    def _proof_of(cls, answer: str, reply: str) -> tuple[str, str]:
+        """(the answer without its PROOF line, the words it quotes)."""
+        found = cls._PROOF.findall(answer) or cls._PROOF.findall(reply)
+        return cls._PROOF.sub("", answer).strip(), (found[-1].strip(" \"'“”`*") if found else "")
+
+    _DOUBT = re.compile(
+        r"\b(?:can(?:no|')t|could(?: not|n't)|(?:am|is|are|was|were|'m) not able to|unable to|won't|"
+        r"should(?: not|n't)) (?:yet |reliably |honestly |responsibly |currently |still )*"
+        r"(?:confirm|verify|say|tell|claim|determine|know)\b|"
+        r"\b(?:do|does|did)(?: not|n't) (?:yet |currently |actually )*(?:know|have (?:any |the |your |that |"
+        r"enough )*(?:information|details?|record|specs?|specifications?|data))\b|"
+        r"\b(?:unconfirmed|unverified|(?:remains?|is|are|still) (?:unknown|unclear|uncertain)|"
+        r"not (?:yet )?(?:been )?(?:confirmed|verified|provided))\b", re.I)
+
+    @classmethod
+    def _only_doubts(cls, answer: str, draft: str) -> bool:
+        """The check took a clear answer and turned it into "I can't confirm":
+        that corrects no fact. One honest caveat in a clear answer is fine;
+        opening with the doubt, or a third of it being doubt, is not."""
+        def unsure(text: str) -> bool:
+            parts = [x for x in re.split(r"(?<=[.!?])\s+|\n+", str(text or "").replace("’", "'"))
+                     if re.search(r"\w{3}", x)]
+            hits = [bool(cls._DOUBT.search(x)) for x in parts]
+            return bool(hits) and (hits[0] or 3 * sum(hits) >= len(hits))
+        return unsure(answer) and not unsure(draft)
+
+    @staticmethod
+    def _settled(messages: list) -> set[int]:
+        """Failed results whose very same call worked later: what they say is
+        over. Positions in messages."""
+        from ..task_view import _text
+        calls, failed, over = {}, {}, set()
+        for i, m in enumerate(messages):
+            for tc in m.get("tool_calls") or []:
+                f = tc.get("function") or {}
+                calls[tc.get("id")] = (f.get("name"), str(f.get("arguments")))
+            call = calls.get(m.get("tool_call_id")) if m.get("role") == "tool" else None
+            if call is None:
+                continue
+            head = _text(m.get("content")).lstrip()[:200]
+            if re.match(r'\{"(?:status": "(?:refused|error|blocked)"|ok": false)|(?:error|refused)\b', head, re.I):
+                failed.setdefault(call, []).append(i)
+            else:
+                over.update(failed.pop(call, []))
+        return over
+
+    def _proven(self, quote: str, evidence: str, reply: str, answer: str = "",
+                draft: str = "") -> bool:
+        """The words are really there: in something the person said, a tool
+        returned or the memory given for this question — not only in what Aura
+        said itself, and not in an error that was overcome since. A request to
+        forget needs no quote (it may not repeat it)."""
+        if "[forget:" in reply.lower():
+            return True
+        norm = lambda t: " ".join(re.sub(r"[^\w%$€£.:/-]+", " ", str(t).lower()).split())
+        q = norm(quote)
+        from ..task_view import _text
+        sent = (getattr(self, "_last_sent", None) or ([],))[0]
+        for m in sent:                       # Something forgotten is in the draft: it goes
+            text = _text(m.get("content"))
+            if m.get("role") == "system" and text.lstrip().startswith("[FORGOTTEN"):
+                for topic in re.findall(r"(?m)^- (.+?) \(asked ", text):
+                    words = re.findall(r"\w{3,}", topic.lower())
+                    if words and 2 * sum(w in draft.lower() for w in words) >= len(words):
+                        return True
+        if self._only_doubts(answer, draft):
+            return False
+        settled = self._settled(sent)
+        said, own = [str(evidence or ""), str(getattr(self, "_synth_text", "") or "")], []
+        for i, m in enumerate(sent):
+            text = _text(m.get("content"))
+            if i in settled or text.startswith(("[AURA NOTE] [FAILED", "[AURA NOTE] [SAME ERROR")):
+                continue
+            if "FORGOTTEN" in text and m.get("role") == "system" and re.search(
+                    r"\b(forget|forgot|removed?|asked (me|aura) (not )?to)\b", reply, re.I):
+                return True
+            (own if m.get("role") == "assistant" else said).append(text)
+        return len(q) >= 3 and any(q in norm(t) for t in said) and not any(
+            q in norm(t) for t in own if len(q.split()) > 3)
+
+    def _note_check(self, changed: bool, draft: str, check: str, why: str) -> None:
+        """What the check did goes into the run's receipt, the draft too: an
+        answer that was changed can be looked up."""
+        if self._receipt is None:
+            return
+        self._receipt.data.setdefault("answer_checks", []).append(
+            {"changed": changed, "why": why[:300], "draft": draft[:4000], "check": check[:4000]})
 
     def _finish_or_resume(self, session, messages: list, res, step: int,
                           task: str, kill_check):
@@ -4436,6 +4632,9 @@ class AgentLoop:
                                                 "note": _w[:100]})
             except Exception as _swallowed:
                 log_swallowed("loop.loopwatch", _swallowed)
+            self._time(tc["name"], (result.get("duration_ms") or 0) / 1000)
+            if tc["name"] in ("run_command", "process_start"):
+                self._say_box_once()
             self.on_event("tool_done", {
                 "step": step, "tool": tc["name"],
                 "status": result["status"],
@@ -4504,8 +4703,11 @@ class AgentLoop:
                     "args": tc.get("parsed_arguments") or {},
                     "status": result["status"],
                     "error": str(result.get("error", ""))[:300]})
-                self._exchange_failures.append(
-                    {"call": tc["name"], "retried": False})
+                # a refusal (the user's no, plan mode, a limit) is an answer,
+                # not a failure to repair
+                if result["status"] != "refused":
+                    self._exchange_failures.append(
+                        {"call": tc["name"], "retried": False})
             elif result["status"] == "ok":
                 self.failure_streak = 0
                 # A later success of the same tool says the failure was
@@ -4551,6 +4753,11 @@ class AgentLoop:
             # offered) is the mode working, not a failure to climb or report
             if _err and self._talk_only() and \
                     getattr(self.m.tools.get(tc["name"]), "blast_radius", None) != BlastRadius.READ:
+                _err = None
+            # Blocked by the safe box for the first time: its own note says what to
+            # do, running it again (which asks the user) included
+            from ..tools.shell import BLOCKED_ONCE
+            if _err and BLOCKED_ONCE in str(content):
                 _err = None
             if _err and not result.get("_relabeled"):
                 # Verify-before-retry: a cheap local check whether the effect
@@ -4638,43 +4845,54 @@ class AgentLoop:
                     log_swallowed("loop.salvage_patch", _swallowed)
                 return rec
             rec.diff_source = "none"
+            if _err:
+                rec.diff_source = f"git could not say: {' '.join(_err.split())[:90]}"
+            elif self._in_git() and getattr(self, "_last_change_seq", -1) >= 0:
+                files = list(getattr(self, "_changed_files", []) or [])   # Git ignores some files
+                rec.diff_checked = True
+                rec.diff_source = ("Aura's record of its edits (git shows no changes)" if files
+                                   else "git shows no changes")
+                if files and self._receipt is not None:
+                    self._receipt.data["changed_files"] = files[:50]
         except Exception:
             rec.diff_source = rec.diff_source or "none"
-        # (3) no git: Aura's own snapshot from the start of the task
-        base = getattr(self, "_work_baseline", None)
-        if base is not None:
-            try:
-                from ..workdiff import changes
-                if base.too_big:
-                    rec.diff_source = "none (project too big for Aura's snapshot)"
-                    return rec
-                patch, files = changes(base)
-                if patch.strip():
-                    rec.diff_emitted = True
-                    rec.diff_source = "aura-snapshot"
-                    rec.work_diff = patch
-                    if self._receipt is not None:
-                        self._receipt.data["changed_files"] = files[:50]
-                else:
-                    rec.diff_checked = True
-                    rec.diff_source = "aura-snapshot: nothing changed"
-            except Exception as _swallowed:      # noqa: BLE001
-                log_swallowed("loop.work_snapshot", _swallowed)
+        # (3) no git: the record of Aura's own edits. What a command changed by
+        # itself is not in it, so an empty record is no claim that nothing changed
+        if not self._in_git():
+            files = list(getattr(self, "_changed_files", []) or [])
+            rec.diff_checked = bool(files)
+            rec.diff_source = ("Aura's record of its edits" if files
+                               else "none (no git, and no file edited by Aura's own tools)")
+            if files and self._receipt is not None:
+                self._receipt.data["changed_files"] = files[:50]
         return rec
 
-    def _take_baseline(self):
-        """Not for the notebook itself (Aura's own files change there) or a git
-        project.
-        """
+    def _say_box_once(self) -> None:
+        """A Linux computer without the strong box: said in the chat, once."""
         try:
-            wd = Path(self.work_dir).resolve()
-            if wd == Path(self.root).resolve() or                     any((d / ".git").exists() for d in (wd, *wd.parents)):
-                return None
-            from ..workdiff import Baseline
-            return Baseline.take(wd)
+            from ..sandbox_os import weaker_box_once
+            text = weaker_box_once()
+            if text:
+                self.on_event("notice", {"text": text, "asked": True})    # Shown in the chat itself
         except Exception as _swallowed:          # noqa: BLE001
-            log_swallowed("loop.work_baseline", _swallowed)
-            return None
+            log_swallowed("loop.box_notice", _swallowed)
+
+    def _time_call(self, side: bool, secs: float, first_ms: int) -> None:
+        """How long a model call took, its retries included, for the receipt."""
+        what, self._call_is = (self._call_is if side else ""), ""
+        self._time(what or ("other model calls" if side else "the model's answers and steps"),
+                   secs, None if side else first_ms)
+
+    def _time(self, what: str, secs: float, first_ms: int | None = None) -> None:
+        if self._receipt is not None:
+            self._receipt.took(what, secs, first_ms)
+
+    def _in_git(self) -> bool:
+        try:
+            wd = Path(getattr(self, "work_dir", None) or self.root).resolve()
+            return any((d / ".git").exists() for d in (wd, *wd.parents))
+        except OSError:
+            return False
 
     def _receipt_snapshot(self, step: int, usage: dict | None = None) -> None:
         """Fold the current step's facts into the receipt (cheap, local)."""
@@ -4788,8 +5006,8 @@ class AgentLoop:
                        or (word in ("test", "tests") and _is_test_path(c))]
                 if hit:
                     out.append(f"you said not to change '{word}' — changed: " + ", ".join(hit[:3]))
-            if getattr(self, "_proven", 0):
-                out.append(f"proven: {self._proven} result(s)")
+            if getattr(self, "_proven_n", 0):
+                out.append(f"proven: {self._proven_n} result(s)")
             if getattr(self, "_unproven", 0):
                 out.append(f"not proven: {self._unproven} result(s)")
             _ld = getattr(self, "_ladder", None)
@@ -4898,11 +5116,13 @@ class AgentLoop:
                     else "code was changed without first showing the bug "
                          "fail (no failing test/command before the fix)")
             # Diff-contract receipt check — no silent no-diff exits
-            self._receipt.add_check(
-                "work_diff_accounted", rec.diff_emitted or rec.diff_checked,
-                f"diff source: {rec.diff_source or 'none'}"
-                + ("" if rec.diff_emitted or rec.diff_checked else " — no changes on disk or "
-                   "model diff missing (A2)"))
+            if rec.diff_emitted or rec.diff_checked or (
+                    getattr(self, "_last_change_seq", -1) >= 0 and self._in_git()):
+                self._receipt.add_check(
+                    "work_diff_accounted", rec.diff_emitted or rec.diff_checked
+                    or bool(self._receipt.data.get("outputs")),
+                    f"diff source: {rec.diff_source or 'none'}"
+                    + ("" if rec.diff_emitted or rec.diff_checked else " — no diff could be made"))
             if rec.gate_missing:
                 self._receipt.add_check(
                     "deliverables_written", False,
@@ -4927,7 +5147,7 @@ class AgentLoop:
         # an answer that will be checked is held until the check is done, then
         # shown whole (the chat UI shows a reply that didn't stream at the end).
         # A screen that holds the text itself until it knows what it is
-        # (sink_buffers: the chat screen) gets it as it comes — its notes show
+        # (sink_buffers: the chat screens) gets it as it comes — its notes show
         # live — and shows the checked answer at the end.
         self._held_answer = (self._check_due(getattr(self, "_session_ref", None))
                              and not getattr(self, "sink_buffers", False))
@@ -4947,7 +5167,13 @@ class AgentLoop:
         # a chat UI that draws the stream itself sets stream_sink(kind, text)
         sink = getattr(self, "stream_sink", None)
         if sink is not None:
+            sent = self._sent_live = {"content": 0, "reasoning": 0}
             def to_sink(kind, text):
+                if kind in sent:            # Counted as a web page counts characters
+                    sent[kind] += len(str(text).encode("utf-16-le", "surrogatepass")) // 2
+                elif kind == "restart":     # What the screen has of the cut-off reply
+                    text = {"text": str(text), **sent}
+                    sent.update(content=0, reasoning=0)
                 if kind == "usage":
                     self.on_event("llm_usage", text if isinstance(text, dict)
                                   else {})

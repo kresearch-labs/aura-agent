@@ -77,6 +77,8 @@ SHORTCUTS = [
 SPLIT_MIN = 90       # The slash menu splits into list | details from this width
 
 
+SETTLE_S = 0.5      # A new permission card takes no answer from keys that were on their way
+
 class ChatApp:
     def __init__(self, *, eng, loop, m, profile, session, state,
                  open_session_settings=None, defaults_take=None,
@@ -398,6 +400,7 @@ class ChatApp:
             self.events.put(("event", kind, data))
         self.loop.on_event = on_event
         self.loop.stream_sink = lambda kind, text: self.events.put(("stream", kind, text))
+        self.loop.runs_later = True            # The "steer" event below keeps them waiting
         self.m.approver = self.approver
         self.m.asker = self.asker
         self.m.secret_asker = self.secret_asker
@@ -690,8 +693,11 @@ class ChatApp:
             self._on_agent_event(ev[1], ev[2] if isinstance(ev[2], dict) else {})
         elif kind == "approval":
             self._flush_answer()
+            from ..approvals import card_of
+            _main = [x.get("tone") == "main" for x in card_of(ev[1])["choices"]]
             self.overlay = {"kind": "approval", "req": ev[1], "slot": ev[2],
-                            "i": 0, "reason": None}
+                            "i": _main.index(True) if True in _main else 0, "reason": None,
+                            "quiet": time.monotonic() + SETTLE_S}
             self._notify("Aura is waiting for your approval")
         elif kind == "secret":
             self._flush_answer()
@@ -737,7 +743,7 @@ class ChatApp:
             self._end_thinking()
         self.writing_tail = []
         if kind == "restart":                  # The reply starts over: the half one goes
-            self.pend_text = ""
+            self.pend_text = self.reasoning = ""
             return
         if kind == "content" and text:
             self.reasoning = ""
@@ -1416,12 +1422,20 @@ class ChatApp:
         self.say(cells.footer_cell(parts, s, ok=not problem and not stopped and not missing))
         if not stopped and not problem:
             self._auto_review()
-        if (getattr(self.m, "mode", "act") == "plan" and not problem and not stopped
-                and self.last_answer.strip() and not self.last_answer.rstrip().endswith("?")):
-            self.m.mode = "act"
+        if getattr(self.m, "mode", "act") == "plan" and not problem and not stopped:
+            _p = self.loop.draft_plan(self.ctx.session, self.last_answer)
+            if _p is not None:
+                self.say(cells.notice_cell(
+                    f"plan ready: {_p.title} — {len(_p.steps)} steps"
+                    + (f" in {len(_p.phases)} phases" if len(_p.phases) > 1 else "")
+                    + ". Say go to start it, or what to change · /plan open to edit it yourself", s, w, "info"))
+        _fin = getattr(self.m, "plan_finished", None)
+        if _fin:
+            _un = _fin["unchecked"]
             self.say(cells.notice_cell(
-                "plan ready — back to act mode: say go to build it, or tell me what to "
-                "change · /mode plan to keep planning", s, w, "info"))
+                f"Plan complete: {_fin['title']} — {_fin['steps']} steps"
+                + (f", {len(_un)} not checked: " + "; ".join(_un[:4]) if _un else ", all done"), s, w,
+                "warn" if _un else "ok"))
         self.running = False
         self.activity = ""
         self.reasoning = ""
@@ -2047,30 +2061,17 @@ class ChatApp:
     approver.ttl_s = _WAIT
 
     def _approval_options(self, req) -> list[tuple[str, str]]:
-        opts = [("once", "Yes")]
-        if req.get("can_always"):
-            opts.append(("always", "Yes, and don't ask again for "
-                                   + cut(str(req.get("target", "this")), 40)))
-        opts.append(("deny", "No — tell Aura what to do instead"))
-        # (folder ladder): the operator may name a different place for the work
-        # — Browse (native dialog) or a typed path.
-        if req.get("heading") == "where should this be written?":
-            opts.append(("other", "Other folder… (browse or type)"))
-        return opts
+        from ..approvals import card_of
+        return [(x["id"], x["label"]) for x in card_of(req)["choices"]]
 
     def _pick_other_folder(self, req) -> str | None:
         """Browse for a folder (native dialog when tkinter is available),
         falling back to typing one. None = keep the original card."""
         start = (req.get("target") or "").strip()
         try:
-            import tkinter as tk
-            from tkinter import filedialog
-            root = tk.Tk()
-            root.withdraw()
-            chosen = filedialog.askdirectory(
-                parent=root, initialdir=start or None,
-                title="Where should the work live?")
-            root.destroy()
+            from ..outside import pick_folder
+            chosen = str(pick_folder(Path(start) if start else None,
+                                     title="Where should the work live?") or "")
         except Exception:                              # noqa: BLE001 — no display
             chosen = input("folder for the work (Enter: keep the original): ")
         return f"redirect:{chosen}" if chosen and chosen.strip() else None
@@ -2085,12 +2086,14 @@ class ChatApp:
         slot["answer"] = answer
         self.overlay = None
         s = self.s
-        verb, target = cells.tool_title(req.get("tool", ""), req.get("args") or {})
-        what = f"{verb} {cut(target or str(req.get('target', '')), 60)}".strip()
-        text = {"once": "",
-                "always": s("ok", f"{s.g('tick')} allowed from now on: ") + s("dim", what),
-                "deny": s("warn", f"{s.g('cross')} not allowed: ") + s("dim", what)
-                + (s("faint", f" — “{reason}”") if reason else "")}[answer]
+        from ..approvals import card_of
+        from ..ask_card import ALLOWS, label_of
+        c = card_of(req)
+        label = "Use another folder" if answer.startswith("redirect:") else label_of(answer, c)
+        ok = answer in ALLOWS or answer.startswith("redirect:")
+        text = ("" if answer == "once" else
+                s("ok" if ok else "warn", f"{s.g('tick' if ok else 'cross')} {label or 'No'}: ")
+                + s("dim", cut(c["title"], 60)) + (s("faint", f" — “{reason}”") if reason else ""))
         if text:
             self.say(["  " + text])
         slot["done"].set()
@@ -2197,6 +2200,13 @@ class ChatApp:
             return
         if kind == "approval":
             opts = self._approval_options(ov["req"])
+            if k.id in ("char", "enter", "tab", "shift+tab") and time.monotonic() < ov.get("quiet", 0):
+                # Keys meant for the message being typed when the card came: they
+                # go on to the message, and never answer the question
+                if k.id == "char":
+                    _edit(self.editor, k)
+                    ov["quiet"] = time.monotonic() + SETTLE_S
+                return
             if ov.get("reason") is not None:
                 ed: Editor = ov["reason"]
                 if k.id == "enter":
@@ -2206,46 +2216,30 @@ class ChatApp:
                 else:
                     _edit(ed, k)
                 return
+
+            def take(i: int) -> None:
+                if opts[i][0] == "other":          # Browse or type a folder
+                    redir = self._pick_other_folder(ov["req"])
+                    if redir:
+                        self._answer_approval(redir)
+                else:
+                    self._answer_approval(opts[i][0])
             if k.id in ("up", "ctrl+p"):
                 ov["i"] = (ov["i"] - 1) % len(opts)
-            elif k.id in ("down", "ctrl+n", "tab"):
-                if k.id == "tab" and opts[ov["i"]][0] == "deny":
-                    ov["reason"] = Editor()
-                else:
-                    ov["i"] = (ov["i"] + 1) % len(opts)
+            elif k.id in ("down", "ctrl+n"):
+                ov["i"] = (ov["i"] + 1) % len(opts)
+            elif k.id == "tab":                    # Say what to do instead
+                ov["reason"] = Editor()
             elif k.id == "enter":
-                choice = opts[ov["i"]][0]
-                if choice == "deny":
-                    ov["reason"] = Editor()
-                elif choice == "other":        # browse/typed folder
-                    redir = self._pick_other_folder(ov["req"])
-                    self._answer_approval(redir or "deny")
-                else:
-                    self._answer_approval(choice)
+                take(ov["i"])
             elif k.id == "escape":
                 self._answer_approval("deny")
             elif k.id == "ctrl+c":             # Ctrl+C: no, and stop the task
                 self._answer_approval("deny")
                 self.interrupt()
             elif k.id == "char" and k.text in "123456789":
-                i = int(k.text) - 1
-                if i < len(opts):
-                    ov["i"] = i
-                    if opts[i][0] == "deny":
-                        ov["reason"] = Editor()
-                    elif opts[i][0] == "other":   # browse/typed folder
-                        redir = self._pick_other_folder(ov["req"])
-                        self._answer_approval(redir or "deny")
-                    else:
-                        self._answer_approval(opts[i][0])
-            elif k.id == "char" and k.text.lower() in ("y", "a", "n"):
-                want = {"y": "once", "a": "always", "n": "deny"}[k.text.lower()]
-                if want == "deny":
-                    ov["reason"] = Editor()
-                elif any(o[0] == want for o in opts):
-                    self._answer_approval(want)
-            elif k.id == "shift+tab" and any(o[0] == "always" for o in opts):
-                self._answer_approval("always")
+                if int(k.text) <= len(opts):
+                    take(int(k.text) - 1)
             return
         if kind == "clarify":
             opts = ov["opts"]
@@ -2757,8 +2751,9 @@ class ChatApp:
         now = time.monotonic()
         if now - self._todos_cache[0] > 1.5:
             try:
-                from ..todo import load_items
-                items = load_items(self.eng, self.ctx.session.path.stem)
+                from ..todo import load_items, plan_open
+                chat = self.ctx.session.path.stem
+                items = load_items(self.eng, chat, plan_open(self.eng, chat))
             except Exception:      # noqa: BLE001
                 items = []
             self._todos_cache = (now, items)
@@ -2770,7 +2765,12 @@ class ChatApp:
         if not open_ and not self.running:
             return []
         done_n = len(items) - len(open_)
-        out = ["  " + s("faint", f"plan {done_n}/{len(items)}")]
+        at = next((i.get("phase") for i in items if i.get("status") == "in_progress"),
+                  next((i.get("phase") for i in open_), ""))
+        out = ["  " + s("faint", f"plan {done_n}/{len(items)}" + (f" · {at}" if at else ""))]
+        if at and len({i.get("phase") for i in items}) > 1:      # A big plan: the phase it is in
+            items = [i for i in items if i.get("phase") == at]
+            open_ = [i for i in items if i.get("status") != "done"]
         shown = items if len(items) <= 7 else (
             [i for i in items if i.get("status") == "done"][-2:] + open_[:5])
         for it in shown:
@@ -3118,48 +3118,39 @@ class ChatApp:
                 + render_diff(cur, new, path, s, w, max_lines=16))
 
     def _approval_lines(self, ov) -> list[str]:
+        """The one card (ask_card.py): the question, what happens, the exact
+        thing, the choices."""
+        from ..approvals import card_of, shown_exact
         s, w = self.s, self.w
         req = ov["req"]
-        grade = str(req.get("grade", ""))
-        risky = grade == "G3"
-        tool = req.get("tool", "")
-        verb, target = cells.tool_title(tool, req.get("args") or {})
-        head_role = "err" if risky else "warn"
-        try:
-            from ..approvals import _GRADE_WORDS
-            risk = _GRADE_WORDS.get(grade, "")
-        except Exception:      # noqa: BLE001
-            risk = "can't be undone or reaches outside" if risky else ""
-        out = ["", "  " + s(head_role, (s.g("lock") if risky else s.g("needs")) + " ", bold=True)
-               + s("strong", req.get("heading") or f"Aura wants to {verb.lower()}", bold=True)
-               + (s(head_role if risky else "faint", "  " + risk) if risk else "")]
-        what = target or str(req.get("target", ""))
-        if what:
-            for ln in wrap(what, w - 8)[:4]:
-                out.append("    " + s("dim", ln))
-        out.extend("    " + ln for ln in self._change_preview(req))
-        det = req.get("detail")
-        if det:
-            for ln in str(det).splitlines()[:6]:
-                out.append("    " + s("dim", cut(ln, w - 8)))
-        if req.get("why"):
-            out.append("    " + s("faint", "why: " + cut(str(req["why"]), w - 14)))
+        c = card_of(req)
+        risky = any(x.get("tone") == "danger" for x in c["choices"])
+        out = ["", "  " + s("err" if risky else "warn", s.g("lock" if risky else "needs") + " ", bold=True)
+               + s("strong", c["title"], bold=True)]
+        for ln in wrap(c.get("about") or "", w - 8)[:3]:
+            out.append("    " + s("dim", ln))
+        change = self._change_preview(req)
+        exact = c.get("exact") or ""
+        if exact and exact != c["title"]:
+            for ln in shown_exact("\n".join(x for row in exact.split("\n") for x in (wrap(row, w - 8) or [""]))):
+                out.append("    " + s("text" if ln[:1] != "…" else "warn", ln))
+        out.extend("    " + ln for ln in change)
+        for ln in str(req.get("detail") or "").splitlines()[:6]:
+            out.append("    " + s("dim", cut(ln, w - 8)))
         if req.get("hint"):
-            out.append("    " + s("warn", cut(str(req["hint"]), w - 8)))
+            out.append("    " + s("faint", cut(str(req["hint"]), w - 8)))
         out.append("")
-        for i, (val, label) in enumerate(self._approval_options(req)):
+        for i, x in enumerate(c["choices"]):
             num = f"{i + 1}. "
             if i == ov["i"]:
-                out.append("  " + s("sel_fg", s.g("arrow") + " " + num + label + " ", bold=True, bg="sel_bg"))
+                out.append("  " + s("sel_fg", s.g("arrow") + " " + num + x["label"] + " ", bold=True, bg="sel_bg"))
             else:
-                out.append("    " + s("faint", num) + label)
+                out.append("    " + s("faint", num) + (s("err", x["label"]) if x.get("tone") == "danger" else x["label"]))
         if ov.get("reason") is not None:
             out.append("    " + s("warn", "what should Aura do instead? ")
                        + s("faint", "type it in the box below · Enter sends · Esc back"))
         else:
-            opts = self._approval_options(req)
-            keys = "y/a/n" if any(o[0] == "always" for o in opts) else "y/n"
-            out.append("    " + s("faint", f"↑↓ Enter · 1-{len(opts)} · {keys} · Esc = no"))
+            out.append("    " + s("faint", f"↑↓ Enter · 1-{len(c['choices'])} · Tab: say what to do instead · Esc = no"))
         return out
 
     def _filtered(self, ov) -> list:

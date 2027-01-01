@@ -263,9 +263,9 @@ def _ask_context(prof) -> int | None:
     how = _choose(f"The server doesn't say how much text {prof.model} can take in at once "
                   "(its context size). What should Aura do?",
                   [("type it", "you enter the number, e.g. 262144"),
-                   ("find it by testing", "Aura sends bigger and bigger prompts until the "
-                                          "server refuses — a few minutes; on a paid API it "
-                                          "costs prompt tokens"),
+                   ("find it by testing", "Aura tries 1M tokens, then less, until one fits "
+                                          "— up to a few minutes; on a paid API it costs "
+                                          "prompt tokens"),
                    ("use 128k", f"{DEFAULT_CTX:,} tokens, kept as your choice")], default_idx=0)
     n = None
     if how == "type it":
@@ -637,7 +637,14 @@ def _you_save(ctx, ans) -> list:
                      replaces=old_start if old_start in cur else "")
         return True
     name = str(ans.get("you.name") or "").strip()
-    if name and keep(f"The user's name is {name}", "The user's name is", name):
+    if name and not _opt("memory.files"):
+        from .pblocks import learn_setup_habit, rules_not_sent
+        text = f"The user's name is {name}"
+        if learn_setup_habit(text, "The user's name is") and not rules_not_sent([text]):
+            out.append(f"Persona: name {name}")
+        else:
+            out.append("your name wasn't saved: Persona isn't ready")
+    elif name and keep(f"The user's name is {name}", "The user's name is", name):
         out.append(f"USER.md: name {name}")
     style = ans.get("you.style")
     if style in ("short", "detailed"):
@@ -646,7 +653,7 @@ def _you_save(ctx, ans) -> list:
         if not _opt("memory.files"):
             # how you like to work is your personal Persona's (memory.files off)
             from .pblocks import learn_setup_habit
-            if learn_setup_habit(text):
+            if learn_setup_habit(text, "Prefers "):
                 out.append(f"Persona: {style} answers")
         elif keep(text, "Prefers ", style):
             out.append(f"USER.md: {style} answers")
@@ -661,7 +668,10 @@ def _you_check(ctx) -> Proof:
     from .memory_store import user_file
     p = user_file()
     has = p.exists() and "about you" in p.read_text(encoding="utf-8", errors="replace").lower()
-    return Proof(True, ("USER.md has what you said" if has else "nothing about you saved "
+    if not _opt("memory.files"):
+        from .pblocks import habits_brief
+        has = bool(re.search(r"(?m)^- (The user's name is|Prefers (short|detailed))", habits_brief("any task", "setup")))
+    return Proof(True, ("the model gets what you said" if has else "nothing about you saved "
                         "(that's fine)") + f" · earlier chats looked up: "
                  + ("on" if _opt("history.auto_recall") else "off"))
 
@@ -1782,23 +1792,8 @@ def find_agents(home: Path | None = None, env: dict | None = None) -> dict:
     return out
 
 
-def _lines(text: str, limit: int = 60) -> list[str]:
-    """The instruction/fact lines of a markdown file (headings, blank and
-    code lines left out), at most `limit`."""
-    out, code = [], False
-    for raw in text.splitlines():
-        s = raw.strip()
-        if s.startswith("```"):
-            code = not code
-            continue
-        if code or not s or s.startswith(("#", "<!--", "---")):
-            continue
-        s = s.lstrip("-*• ").strip()
-        if len(s) > 3:
-            out.append(s[:300])
-        if len(out) >= limit:
-            break
-    return out
+def _n_lines(files: list) -> int:
+    return sum(1 for _, t in files for ln in t.splitlines() if ln.strip())
 
 
 def _import_look(ctx) -> list:
@@ -1810,9 +1805,9 @@ def _import_look(ctx) -> list:
     for agent, d in found.items():
         bits = []
         if d["instructions"]:
-            bits.append(f"instructions ({sum(len(_lines(t)) for _, t in d['instructions'])} lines)")
+            bits.append(f"instructions ({_n_lines(d['instructions'])} lines)")
         if d["memory"]:
-            bits.append(f"about you ({sum(len(_lines(t)) for _, t in d['memory'])} lines)")
+            bits.append(f"about you ({_n_lines(d['memory'])} lines)")
         if d["mcp"]:
             bits.append("MCP servers: " + ", ".join(d["mcp"]))
         pm = d.get("project_mcp") or {}
@@ -1833,16 +1828,50 @@ def _import_look(ctx) -> list:
     return out
 
 
+def _rules_now(ctx, ans, agent: str, files: list, pick: Ask):
+    """Read the rules in that agent's files and make them the next question."""
+    if ans.get(f"import.{agent}.text") != "on":
+        return None
+    from . import rules_import as RI, setup_ui as SU
+    SU.note("Your model is reading them…")
+    got = RI.find(files, RI.model())
+    rules = ctx.setdefault("_rules", {})[agent] = got["rules"]
+    if got["refused"]:
+        SU.note(f"{len(got['refused'])} left out: private, or not word for word from the file.")
+    if not rules:
+        SU.note("No rules about how you like to work were found there.")
+        return None
+    pick.choices[:] = [(f"r{i}", r, "") for i, r in enumerate(rules)]
+    pick.default = " ".join(c[0] for c in pick.choices)
+    ans[f"import.{agent}.found"] = "yes"
+    return None
+
+
+def _rules_n(n: int) -> str:
+    return f"{n} rule" + ("" if n == 1 else "s")
+
+
+def _ticked_rules(ctx, ans, agent: str) -> list:
+    on = str(ans.get(f"import.{agent}.rules") or "").split()
+    return [r for i, r in enumerate((ctx.get("_rules") or {}).get(agent) or []) if f"r{i}" in on]
+
+
 def _import_asks(ctx) -> list:
     found = ctx.get("_agents") or find_agents()
     asks = []
     for agent, d in found.items():
         if d["instructions"] or d["memory"]:
-            asks.append(Ask(f"import.{agent}.text", f"{agent}: bring its instructions and "
-                            "what it knows about you into Aura's USER.md?",
-                            [("on", "Yes", ""), ("off", "No", "")], default="on",
-                            why="they're yours; lines written for that agent's own tools "
-                                "may not fit Aura — look at USER.md afterwards"))
+            from .rules_import import tokens
+            files = d["instructions"] + d["memory"]
+            pick = Ask(f"import.{agent}.rules", "Which of these should Aura follow?", [],
+                       multi="list", when=f"import.{agent}.found=yes",
+                       help="Ticked ones go into your personal Persona, for all work.")
+            asks += [Ask(f"import.{agent}.text", f"{agent}: bring over the rules you wrote for it?",
+                         [("on", "Yes", f"your AI model reads them (about {tokens(files):,} tokens), "
+                                        "then you tick what to keep"),
+                          ("off", "No", "")], default="on", skip_to="off",
+                         then=lambda ctx, ans, a=agent, f=files, k=pick: _rules_now(ctx, ans, a, f, k)),
+                     pick]
         if d["mcp"] or d.get("project_mcp"):
             names = list(d["mcp"]) + sorted({n for v in (d.get("project_mcp") or {}).values() for n in v})
             asks.append(Ask(f"import.{agent}.mcp", f"{agent}: add its MCP servers "
@@ -1886,12 +1915,12 @@ def _project_mcp_file(folder: str) -> Path:
 
 def _backup_before_import() -> Path:
     import zipfile
-    from .memory_store import user_file
     from .paths import profile_dir
+    from .pblocks import PERSONAL, stores_dir
     dest = profile_dir() / "backups" / f"pre-import-{time.strftime('%Y%m%d-%H%M%S')}.zip"
     dest.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(dest, "w") as z:
-        for p in (user_file(), _mcp_path()):
+        for p in (stores_dir() / f"{PERSONAL}_store.jsonl", _mcp_path()):
             if p.exists():
                 z.write(p, p.name)
     return dest
@@ -1906,22 +1935,17 @@ def _import_save(ctx, ans) -> list:
     if not picked:
         return []
     out = [f"backup first: {_backup_before_import()}"]
-    from .memory_store import user_file, write_memory
-    from .paths import no_project_dir
+    from .pblocks import learn_rules
+    ctx["_waiting"] = []
     for agent, d in picked:
         if ans.get(f"import.{agent}.text") == "on":
-            cur = _read(user_file())
-            n = 0
-            for label, text in d["instructions"] + d["memory"]:
-                for line in _lines(text):
-                    if line in cur:
-                        continue
-                    write_memory(no_project_dir(), "user", "[PROVEN] " + line,
-                                 section="From " + _AGENT_NAMES.get(agent, agent),
-                                 source=f"import:{label}",
-                                 quote=line)
-                    n += 1
-            out.append(f"{agent}: {n} line(s) into USER.md")
+            rules = _ticked_rules(ctx, ans, agent)
+            if agent in (ctx.get("_rules") or {}):
+                n = learn_rules(rules, "import:" + agent)
+                out.append(f"{agent}: {_rules_n(n)} added to your personal Persona")
+            else:                            # Nobody was there to tick them
+                ctx["_waiting"].append(agent)
+                out.append(f"{agent}: its rules wait for your ticks")
         if ans.get(f"import.{agent}.mcp") == "on":
             have = R.listing(_mcp_path())
             for name, sp in d["mcp"].items():
@@ -1952,7 +1976,8 @@ def _import_save(ctx, ans) -> list:
                 put(k, v)
             out.append(f"{agent}: keys copied — " + ", ".join(d["keys"]))
     ctx["_imported"] = [(a, d, {w for w in ("text", "mcp", "keys")
-                                 if ans.get(f"import.{a}.{w}") == "on"}) for a, d in picked]
+                                 if ans.get(f"import.{a}.{w}") == "on"},
+                         _ticked_rules(ctx, ans, a)) for a, d in picked]
     return out
 
 
@@ -1960,20 +1985,23 @@ def _import_check(ctx) -> Proof:
     """Read back everything that was brought over."""
     from . import mcp_registry as R
     from .keystore import get as kget
-    from .memory_store import user_file
+    from .pblocks import missing_packages, rules_not_sent
     picked = ctx.pop("_imported", None)
     if not picked:
         return Proof(True, "nothing brought over")
     have = R.listing(_mcp_path())
-    usr = _read(user_file())
     bad, said = [], []
-    for agent, d, parts in picked:
+    for agent, d, parts, rules in picked:
         got = []
         if "text" in parts:
-            lines = [ln for _, t in d["instructions"] + d["memory"] for ln in _lines(t)]
-            gone = [ln for ln in lines if ln not in usr]
-            bad += [f"{agent}: {len(gone)} USER.md line(s)"] if gone else []
-            got.append(f"{len(lines) - len(gone)} line(s) in USER.md")
+            if agent in ctx.get("_waiting", ()):
+                got.append("rules not brought over yet: tick them in aura setup import")
+            else:
+                gone = rules_not_sent(rules)     # Read from what a task really sends
+                if gone:
+                    bad.append(f"{agent}: {_rules_n(len(gone))} the model doesn't get"
+                               + (" (Persona's packages are missing)" if missing_packages() else ""))
+                got.append(f"{_rules_n(len(rules) - len(gone))} sent with every task")
         if "mcp" in parts:
             gone = [n for n in d["mcp"] if n not in have]
             for folder, servers in (d.get("project_mcp") or {}).items():
@@ -2318,11 +2346,12 @@ def _bwrap_now(ctx, ans):
 STEPS: list[Step] = [
     Step("username", 0, "Your username", True, "aura profile",
          run=_username_run, check=_username_check),
+    Step("model", 1, "Your AI model", True, "aura setup model", look=_model_look,
+         run=_model_run, check=_model_check),
+    # After the model: it reads the rules
     Step("import", 0, "Bring over from another agent", False, "aura setup import",
          show=lambda ctx: bool(_import_asks(ctx)),
          look=_import_look, asks=_import_asks, save=_import_save, check=_import_check),
-    Step("model", 1, "Your AI model", True, "aura setup model", look=_model_look,
-         run=_model_run, check=_model_check),
     Step("asking", 2, "How much Aura asks", True, "aura setup asking  ·  /mode in a chat",
          asks=_asking_asks, save=_asking_save, check=_asking_check),
     Step("safety", 3, "Safety", False, "aura setup safety",

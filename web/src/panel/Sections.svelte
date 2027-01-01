@@ -30,9 +30,23 @@ let {
              rows?: { kind: string; status: string; detail?: string; command?: string }[] };
 } = $props();
 
-let plan = $state<{ done: number; total: number; items: { id: string; text: string; status: string }[] }>({ done: 0, total: 0, items: [] });
+type PlanItem = { id: string; text: string; status: string; note?: string; phase?: number };
+let plan = $state<{ done: number; total: number; items: PlanItem[]; title?: string; progress?: string; file?: string;
+  saved?: boolean; state?: string; phase?: number; phases?: string[] }>({ done: 0, total: 0, items: [] });
+let planSaid = $state("");
+async function planDo(line: string) {
+  planSaid = "";
+  const r = await fetchApi(`/api/v1/chats/${chatId}/command`, {
+    method: "POST", headers: { "X-Aura-App": "1", "Content-Type": "application/json" },
+    body: JSON.stringify({ line }) }).catch(() => null);
+  if (!r?.ok) { planSaid = "That didn't work. Try again."; return; }
+  await refresh();
+  if (line === "/plan save") planSaid = `Saved in your project: ${plan.file?.split(/[\\/]/).pop() ?? "PLAN.md"}`;
+}
 let showAllPlan = $state(false);
-const shownPlan = $derived(showAllPlan ? plan.items : plan.items.filter((item) => item.status !== "done"));
+// A plan with phases shows the phase it is in; Ctrl+T shows all of it
+const shownPlan = $derived(showAllPlan ? plan.items : plan.items.filter((item) =>
+  (plan.phases?.length ?? 0) > 1 ? item.phase === plan.phase : item.status !== "done"));
 let helpers = $state<{ id: string; name: string; task: string; status: string; started: number;
   finished?: number; finished_ts?: number; steps?: number; summary?: string }[]>([]);
 let helperFinished = $state<Record<string, number>>({});
@@ -341,15 +355,26 @@ function allCheckRows() {
 <div class="sec">
   <div class="lab">Plan</div>
   {#if plan.total > 0}
-    <div class="row">plan {plan.done}/{plan.total} done · {showAllPlan ? "all steps" : "open steps · Ctrl+T for all"}</div>
-    {#each shownPlan as it (it.id)}
-      <div class="row sm">
+    {#if plan.title}<div class="row pt">{plan.title}</div>{/if}
+    <div class="row">{plan.state === "draft" ? "not started yet" : plan.title ? plan.progress : `plan ${plan.done}/${plan.total} done`} · {showAllPlan ? "all steps" : "open steps · Ctrl+T for all"}</div>
+    {#each shownPlan as it, k (it.id)}
+      {#if plan.phases?.[it.phase ?? 0] && (k === 0 || shownPlan[k - 1].phase !== it.phase)}
+        <div class="row sm ph">{plan.phases[it.phase ?? 0]}</div>
+      {/if}
+      <div class="row sm" title={it.note || undefined}>
         <span class="mk">{it.status === "done" ? "✓" : it.status === "in_progress" ? "◐" : "○"}</span>
-        {it.text}
+        {it.text}{#if it.note === "not checked"} <span class="muted">not checked</span>{/if}
       </div>
     {:else}
       <div class="row sm muted">all steps done · Ctrl+T to show them</div>
     {/each}
+    {#if plan.file}
+      <div class="row pbtns">
+        <button class="lk" title={plan.file} onclick={() => planDo("/plan open")}>Open the file</button>
+        {#if !plan.saved}<button class="lk" onclick={() => planDo("/plan save")}>Save in my project</button>{/if}
+      </div>
+    {/if}
+    {#if planSaid}<div class="row sm muted" role="status">{planSaid}</div>{/if}
   {:else}
     <div class="row muted">no plan open</div>
   {/if}
@@ -502,6 +527,11 @@ function allCheckRows() {
 </details>
 
 <style>
+.pt { font-weight: 600; color: var(--text); }
+.ph { color: var(--text); margin-top: 4px; }
+.pbtns { display: flex; gap: 12px; }
+.lk { padding: 2px 0; font: inherit; font-size: 12.5px; color: var(--accent); background: none; border: 0; cursor: pointer; }
+.lk:hover { text-decoration: underline; }
 .sec { padding: 12px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .sec + .sec { border-top: 1px solid var(--line); }
 .folds { border-top: 1px solid var(--line); }

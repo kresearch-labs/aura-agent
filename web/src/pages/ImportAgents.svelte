@@ -5,7 +5,10 @@ let { found, post }: { found: any[]; post: (u: string, b: any) => Promise<any> }
 
 let open = $state("");
 let look = $state<any>(null);
-let notesOn = $state(false);
+let rules = $state<{ text: string; on: boolean }[] | null>(null);
+let left = $state(0);
+let reading = $state(false);
+let readFault = $state("");
 let ticked = $state<Record<string, boolean>>({});
 let busy = $state(false);
 let done = $state<any>(null);
@@ -14,24 +17,34 @@ const text = (a: any) => (a?.would_move ?? []).filter((w: any) => !/^(MCP|keys)/
 const apps = (a: any) => [...new Set((a?.would_move ?? []).filter((w: any) => w.kind.startsWith("MCP")).flatMap((w: any) => w.names ?? []))] as string[];
 const keys = (a: any) => (a?.would_move ?? []).filter((w: any) => w.kind.startsWith("keys")).flatMap((w: any) => w.names ?? []) as string[];
 const any = $derived(!!look && (text(look).length > 0 || apps(look).length > 0 || keys(look).length > 0));
-const items = $derived(["text", "mcp", "keys"].filter((i) => ticked[i]));
+const items = $derived(["mcp", "keys"].filter((i) => ticked[i]));
+const chosen = $derived((rules ?? []).filter((r) => r.on).map((r) => r.text));
 
 async function show(agent: string) {
   if (busy) return;
   if (open === agent) { open = ""; return; }
-  busy = true; done = null; look = null;
+  busy = true; done = null; look = null; rules = null; readFault = "";
   try {
     const d = await post("/api/v1/safety/import-preview", {});
     look = (d?.agents ?? []).find((a: any) => a.agent === agent) ?? { would_move: [], not_brought: [] };
-    notesOn = !!d?.notes_on;
-    ticked = { text: text(look).length > 0 && notesOn, mcp: apps(look).length > 0, keys: false };
+    ticked = { mcp: apps(look).length > 0, keys: false };
     open = agent;
   } finally { busy = false; }
 }
+async function read() {
+  if (busy) return;
+  busy = reading = true; readFault = "";
+  try {
+    const d = await post("/api/v1/safety/import-rules", { agent: open });
+    if (d?.ok) { rules = (d.rules ?? []).map((text: string) => ({ text, on: true })); left = d.left_out ?? 0; }
+    else readFault = d?.error || "The rules couldn't be read.";
+  } catch { readFault = "Aura didn't answer. Try again."; }
+  finally { busy = reading = false; }
+}
 async function bring() {
-  if (busy || !items.length) return;
+  if (busy || !(items.length || chosen.length)) return;
   busy = true;
-  try { done = await post("/api/v1/safety/import", { agent: open, items, confirm: true }); }
+  try { done = await post("/api/v1/safety/import", { agent: open, items, rules: chosen, confirm: true }); }
   catch { done = { ok: false, error: "Aura didn't answer. Look here again before you retry." }; }
   finally { busy = false; }
 }
@@ -47,9 +60,17 @@ async function bring() {
     {#if open === c.agent && look}
       <div class="card" role="region" aria-label="import preview">
         {#if text(look).length}
-          <label><input type="checkbox" bind:checked={ticked.text} disabled={busy || !!done?.ok} />
-            <span>Its instructions and what it knows about you
-              <small>Saved in your notes file, USER.md.{#if !notesOn} Aura doesn't read that file now: "Notes files" in General is off.{/if}</small></span></label>
+          <div class="rules" role="group" aria-label="Your rules">
+            <span>The rules you wrote for it
+              <small>{#if rules}Ticked ones go into your personal Persona, for all work.{:else}Your AI model reads them, about {(look.rules_tokens ?? 0).toLocaleString()} tokens. Then you tick what to keep.{/if}</small></span>
+            {#if !rules}
+              <div><button class="quiet" disabled={busy} onclick={() => void read()}>{reading ? "Reading…" : "Find my rules"}</button></div>
+            {:else if rules.length}
+              <div class="list">{#each rules as r}<label><input type="checkbox" bind:checked={r.on} disabled={busy || !!done?.ok} /><span>{r.text}</span></label>{/each}</div>
+            {:else}<small>No rules about how you like to work were found there.</small>{/if}
+            {#if rules && left}<small>{left} left out: private, or not word for word from the file.</small>{/if}
+            {#if readFault}<div class="fault" role="alert">{readFault}</div>{/if}
+          </div>
         {/if}
         {#if apps(look).length}
           <label><input type="checkbox" bind:checked={ticked.mcp} disabled={busy || !!done?.ok} />
@@ -62,7 +83,7 @@ async function bring() {
         {#if !any}<p>Nothing here that Aura can bring over.</p>{/if}
         {#each look.not_brought ?? [] as n}<small>Stays there: {n.replace(/ or with aura [^)]*/, "")}</small>{/each}
         {#if any && !done?.ok}
-          <div><button class="main" disabled={busy || !items.length} onclick={() => void bring()}>{busy ? "Bringing over…" : "Bring over"}</button></div>
+          <div><button class="main" disabled={busy || !(items.length || chosen.length)} onclick={() => void bring()}>{busy ? "Bringing over…" : "Bring over"}</button></div>
         {/if}
         {#if done?.ok}
           <div role="status"><b>Done.</b>{#each done.done ?? [] as line}<small>{line}</small>{/each}</div>
@@ -84,6 +105,9 @@ p { margin: 4px 0 8px; color: var(--muted); font-size: 12.5px; }
   border: 1px solid var(--line-2); border-radius: var(--r-ctl); }
 label { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; color: var(--text); cursor: pointer; }
 label input { margin-top: 3px; accent-color: var(--acc); }
+.rules { display: grid; gap: 8px; font-size: 13.5px; color: var(--text); }
+.list { display: grid; gap: 8px; max-height: 280px; overflow-y: auto; }
+.list span { overflow-wrap: anywhere; }
 small { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 button { font: inherit; font-size: 13px; cursor: pointer; border-radius: var(--r-ctl); padding: 6px 12px; }
 .quiet { background: none; color: var(--text-2); border: 1px solid var(--line-2); }

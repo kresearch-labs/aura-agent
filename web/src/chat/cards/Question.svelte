@@ -124,7 +124,7 @@ let remaining = $derived(payload.timeout_s);
   <div class="note mono">(no answer — Aura continues on its own)</div>
 {:else}
   <div class="card" bind:this={cardEl} role="alertdialog" aria-label="question" onkeydown={numKey} tabindex="-1">
-    <div class="q">{payload.question}</div>
+    <div class="qt">{payload.question}</div>
     {#if opts.length}
       <div class="opts" role="group" aria-label="options">
         {#each opts as opt, i}
@@ -141,11 +141,11 @@ let remaining = $derived(payload.timeout_s);
       <input class="own mono" bind:value={own} placeholder="Your own words"
              aria-label="your own words" onkeydown={enterSend} />
     {/if}
-    <div class="btns">
-      <button class="send acc" onkeydown={actionKey} onclick={(e) => actionClick(e, submit)} disabled={pending || (!own && (!picked || (Array.isArray(picked) && picked.length === 0)))}>
-        send ⏎
+    <div class="qb">
+      <button class="send main" onkeydown={actionKey} onclick={(e) => actionClick(e, submit)} disabled={pending || (!own && (!picked || (Array.isArray(picked) && picked.length === 0)))}>
+        Send
       </button>
-      <button class="cancel" onkeydown={actionKey} onclick={(e) => actionClick(e, cancel)} disabled={pending} title="don't answer this question">cancel esc</button>
+      <button class="cancel" onkeydown={actionKey} onclick={(e) => actionClick(e, cancel)} disabled={pending} title="don't answer this question">Skip</button>
       {#if payload.timeout_s}<span class="mtimer mono">{remaining}s</span>{/if}
     </div>
     {#if answerError}<div class="answererr" role="alert">{answerError}</div>{/if}
@@ -153,21 +153,16 @@ let remaining = $derived(payload.timeout_s);
 {/if}
 
 <style>
-.card { border: 1px solid var(--line-strong); border-radius: 6px; padding: 10px 12px;
-  margin: 6px 0; background: var(--raised); outline: none; }
-.q { color: var(--text); margin-bottom: 8px; }
-.opts { display: grid; gap: 4px; }
-.opt { display: flex; gap: 8px; align-items: center; background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; cursor: pointer; text-align: left; color: var(--text-2); }
+.card { display: grid; gap: 10px; padding: 14px 16px; margin: 8px 0; outline: none;
+  background: var(--raised); border: 1px solid var(--line-strong); border-radius: 12px; }
+.opts { display: grid; gap: 6px; }
+.opt { display: flex; gap: 8px; align-items: center; background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; text-align: left; color: var(--text-2); }
 .opt:hover, .opt:focus-visible { background: var(--bg); }
 .opt.sel { background: var(--ok-bg); border-color: var(--ok); color: var(--text); }
 .num { color: var(--muted); width: 16px; }
 .rec { margin-left: auto; color: var(--ok); font-size: 11.5px; }
-.own { width: 100%; background: var(--bg); border: 1px solid var(--line-strong); border-radius: 4px; padding: 6px 8px; color: var(--text); margin-top: 8px; font: inherit; }
-.btns { margin-top: 8px; display: flex; gap: 10px; align-items: center; }
-.acc { background: var(--accent); color: var(--on-accent); border: none; border-radius: 4px; padding: 4px 12px; cursor: pointer; }
+.own { width: 100%; background: var(--bg); border: 1px solid var(--line-strong); border-radius: 8px; padding: 7px 10px; color: var(--text); font: inherit; font-size: 13px; }
 .mtimer { color: var(--muted); font-size: 12px; }
-.cancel { background: none; border: 1px solid var(--line-strong); color: var(--text-2);
-  border-radius: 4px; padding: 3px 10px; cursor: pointer; font: inherit; font-size: 12px; }
 .answered { color: var(--ok); padding: 4px 0; }
 .note { color: var(--muted); font-size: 12.5px; }
 </style>

@@ -26,6 +26,7 @@ export type Msg = {
   reasoningStartedAt?: number;  // live reasoning start, milliseconds; omitted from old history
   reasoningSecs?: number;       // elapsed reasoning at turn_done, not total turn duration
   footer?: string;              // run end (B.7?)
+  corrected?: boolean;          // the final check put this answer in place of the first one
   attachments?: { name: string; chip: string; note: string }[];
   [key: symbol]: unknown;         // local optimistic-row metadata
 };
@@ -159,6 +160,8 @@ function readGroupSize(index: number): number {
           <Working label="Stopping" />
         {:else if live.waiting}
           <Working label="Waiting for your answer" still />
+        {:else if live.checking}
+          <Working label="Checking the answer" />
         {:else if live.writing}
           <Working label={live.writing.words} since={live.writing.since} code={live.writing.tail} />
         {:else if thinking}
@@ -167,6 +170,7 @@ function readGroupSize(index: number): number {
           <Working label="Working" since={live.since} />
         {/if}
       {/if}
+      {#if msg.corrected}<div class="note">Corrected after checking it against what you said</div>{/if}
       {#if msg.text.trim() && !streaming}
         <button class="copyall" onclick={copyAnswer} aria-label="copy this answer">{copied ? "Copied" : "Copy"}</button>
       {/if}

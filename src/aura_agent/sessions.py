@@ -636,6 +636,20 @@ class Session:
         rec = {"seq": self.seq, "ts": round(time.time(), 3), "record": "meta", **self.meta}
         self._write(json.dumps(rec, ensure_ascii=False) + "\n")
 
+    def record_command(self, line: str, text: str, markdown: bool = False) -> None:
+        """A typed command and what it answered: kept for a reopened chat to show,
+        never read by the model. It takes two places in the order (line, answer)."""
+        if self._held is None and not self.path.exists():
+            return                          # The command removed the chat itself
+        from .receipts import _scrub
+        from .secrets_guard import scrub_secrets
+        self.seq += 2
+        self._write(json.dumps({"seq": self.seq - 1, "ts": round(time.time(), 3), "record": "command",
+                                "line": _scrub(scrub_secrets(line))[:2_000],
+                                "text": _scrub(scrub_secrets(text))[:20_000],
+                                **({"markdown": True} if markdown else {})},
+                               ensure_ascii=False) + "\n")
+
     def record_flags(self, **flags) -> None:
         """pinned / archived, and `copy`: the separate git copy this chat works
         in, by name (the newest record wins on load)."""
@@ -1017,9 +1031,15 @@ class Session:
         """
         state = self.state_at_seq(seq)
         dest_dir = sessions_dir or self.path.parent
-        branch = Session(dest_dir / (
-            f"{time.strftime('%Y%m%d-%H%M%S')}-{slugify(label)}.jsonl"))
-        branch.path.touch()
+        ts, n = time.strftime("%Y%m%d-%H%M%S"), 0
+        while True:                        # Two copies in one second are two files
+            path = dest_dir / f"{ts}{f'-{n:02d}' if n else ''}-{slugify(label)}.jsonl"
+            try:
+                path.touch(exist_ok=False)
+                break
+            except FileExistsError:
+                n += 1
+        branch = Session(path)
         records = self._records()
         ordered = self._records_are_seq_ordered(records)
         with branch.path.open("w", encoding="utf-8") as f:

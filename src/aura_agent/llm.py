@@ -34,6 +34,44 @@ from .config import ProviderProfile
 TRANSIENT = (urllib.error.URLError, TimeoutError, ConnectionError)
 
 
+MAX_RETRIES = 10
+
+
+def short_reason(e) -> str:
+    """Why a call failed in a few words, with nothing private: a code or the
+    kind of error."""
+    code = getattr(e, "code", None)
+    if isinstance(code, int):
+        return f"HTTP {code}"
+    r = getattr(e, "reason", None)
+    return type(r if isinstance(r, BaseException) else e).__name__
+
+
+def _short_wait(e) -> bool:
+    """Failures that more tries won't help soon: nothing listens at the
+    address, the address can't be found, or a whole long wait ran out."""
+    import socket
+    r = getattr(e, "reason", None)
+    r = r if isinstance(r, BaseException) else e
+    return isinstance(r, (ConnectionRefusedError, socket.gaierror, TimeoutError))
+
+
+def _gateway_page(e, code: int) -> bool:
+    """A 404 that is a web page: the gateway in front of the model answered
+    for it, as it does while the model server restarts."""
+    if code != 404:
+        return False
+    kind = str((getattr(e, "headers", None) or {}).get("Content-Type") or "")
+    return "html" in kind.lower()
+
+
+class ModelUnreachable(RuntimeError):
+    """The model server didn't answer, after every try. `why` is safe to log."""
+    def __init__(self, message: str, why: str = ""):
+        super().__init__(message)
+        self.why = why
+
+
 class ContextOverflow(RuntimeError):
     """The provider rejected the request because the prompt does not fit
     the model's context window. Retrying the same request cannot succeed;
@@ -281,8 +319,22 @@ class LLMClient:
     # ------------------------------------------------------------- streaming
     def chat(self, messages: list[dict], tools: list[dict] | None = None,
              temperature: float | None = None, max_tokens: int | None = None,
-             on_delta=None, max_retries: int = 3,
+             on_delta=None, max_retries: int | None = None,
              extra: dict | None = None, side: bool = False) -> StreamResult:
+        t0, res = time.monotonic(), None
+        try:
+            res = self._chat(messages, tools, temperature, max_tokens, on_delta, max_retries, extra, side)
+            return res
+        finally:
+            told = getattr(self, "on_call", None)      # A failed call took its time too
+            if told is not None:
+                try:
+                    told(side, time.monotonic() - t0, getattr(res, "first_token_ms", 0) or 0)
+                except Exception:                       # noqa: BLE001 - a clock never breaks a call
+                    pass
+
+    def _chat(self, messages, tools, temperature, max_tokens, on_delta, max_retries,
+              extra, side) -> StreamResult:
         # The server's own default applies; a limit is sent only when the user
         # sets AI_MAX_TOKENS or a caller asks for one.
         if max_tokens is None:
@@ -356,7 +408,12 @@ class LLMClient:
         except Exception:                               # noqa: BLE001
             self.last_cache = None
 
-        attempt, backoff = 0, 2.0
+        attempt = 0
+        # A short outage (a restart, a busy server) is waited out: the work
+        # goes on by itself. Side calls and an address where nothing listens
+        # give up sooner; so does a server that stays silent for minutes.
+        budget = max_retries if max_retries is not None else (3 if side else MAX_RETRIES)
+        max_retries = budget
         # Nothing was listening a moment ago (a side call just used up all its
         # tries): try once more, don't make the person wait through them again.
         down = getattr(self, "_refused", None)
@@ -397,7 +454,8 @@ class LLMClient:
                 # message; 401/403/408/409/429 and 5xx keep the retry path.
                 code = getattr(e, "code", 0) or 0
                 if isinstance(e, urllib.error.HTTPError) \
-                        and 400 <= code < 500 and code not in _RETRYABLE_4XX:
+                        and 400 <= code < 500 and code not in _RETRYABLE_4XX \
+                        and not _gateway_page(e, code):
                     detail = _http_body(e)
                     # one of Aura's own optional fields refused → leave it
                     # out (or rename it), remember, send again
@@ -458,11 +516,14 @@ class LLMClient:
                             kidx = 0
                             attempt = 0
                             continue
-                        raise RuntimeError(unreachable_message(
-                            e, self.p, max_retries + 1)) from e
-                    time.sleep(backoff * attempt)
+                        raise ModelUnreachable(unreachable_message(
+                            e, self.p, max_retries + 1), short_reason(e)) from e
+                    if self._pause(attempt, max_retries, e):
+                        return StreamResult(finish_reason="cancelled")
                     continue
                 attempt += 1
+                if _short_wait(e):
+                    max_retries = min(budget, 3)
                 if attempt > max_retries:
                     # 2.8: fallback chain — transparent re-route when the
                     # primary is dead and a fallback is configured+live
@@ -478,9 +539,32 @@ class LLMClient:
                     if isinstance(getattr(e, "reason", e), ConnectionRefusedError):
                         self._refused = (self.p.base_url, time.monotonic())
                     # plain words: what happened, the code, what to try
-                    raise RuntimeError(unreachable_message(
-                        e, self.p, max_retries + 1)) from e
-                time.sleep(backoff * attempt)
+                    raise ModelUnreachable(unreachable_message(
+                        e, self.p, max_retries + 1), short_reason(e)) from e
+                if self._pause(attempt, max_retries, e):
+                    return StreamResult(finish_reason="cancelled")
+
+    def _pause(self, attempt: int, of: int, e) -> bool:
+        """Wait before the next try: 2 s, then doubling to 30, or what the
+        server asks for. True = the user pressed Stop meanwhile."""
+        secs = min(30.0, 2.0 ** attempt)
+        try:
+            asked = float((getattr(e, "headers", None) or {}).get("Retry-After") or 0)
+            secs = min(60.0, max(secs, asked))
+        except (TypeError, ValueError):
+            pass
+        told = getattr(self, "on_retry", None)
+        if attempt == 3 and told is not None:
+            try:
+                told(f"the model isn't answering ({short_reason(e)}) — Aura keeps trying "
+                     f"(up to {of} times) and goes on by itself")
+            except Exception:                           # noqa: BLE001
+                pass
+        cancel = getattr(self, "cancel_event", None)
+        if cancel is not None:
+            return bool(cancel.wait(secs))
+        time.sleep(secs)
+        return False
 
     def _switch_profile(self, profile: ProviderProfile) -> None:
         """Change models without attributing the old model's cache to the new one."""

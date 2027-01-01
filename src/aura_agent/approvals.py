@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextvars import ContextVar
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -155,53 +156,67 @@ def shown_args(args: dict, limit: int = 240) -> dict:
     return out
 
 
+OTHER_WAYS = "if_no"        # An argument of the model's: what else could be done, for the card
+
+OTHER: ContextVar = ContextVar("aura_other_ways", default=None)      # … of the running call
+
 _GRADE_WORDS = {"G0": "read-only", "G1": "changes files here (undoable)",
                 "G2": "runs a command", "G3": "can't be undone or reaches outside"}
 
 
+def card_of(req: dict) -> dict:
+    """The card of a request (one from an older record has none: made here)."""
+    from . import ask_card as C
+    return req.get("card") or C.generic(str(req.get("tool") or ""), req.get("heading"),
+                                        str(req.get("why") or ""), bool(req.get("can_always")))
+
+
+def shown_exact(text: str, first: int = 6, last: int = 4) -> list[str]:
+    """A long command keeps its end: what is left out is counted, never silent."""
+    lines = str(text or "").replace("\r", "").split("\n")
+    if len(lines) <= first + last + 1:
+        return lines
+    return [*lines[:first], f"… {len(lines) - first - last} more lines here …", *lines[-last:]]
+
+
 def card_lines(req: dict) -> list[str]:
-    """The question every chat screen shows: what, why, the real
-    arguments, and the possible answers."""
-    left = max(0, int(req.get("expires_ts", 0) - time.time()))
-    head = req.get("heading") or (
-        f"{_GRADE_WORDS.get(req.get('grade'), req.get('grade'))} "
-        f"({req.get('grade')})")
-    lines = [f"? approve {req.get('tool')} — {head}",
-             f"  why asked: {req.get('why')}"]
+    """The question as plain lines: the same words and choices as every screen."""
+    c = card_of(req)
+    lines = [f"? {c['title']}"]
+    if c.get("about"):
+        lines.append(f"  {c['about']}")
+    lines += [f"    {ln}" for ln in shown_exact(c.get("exact") or "") if ln.strip()]
     if req.get("detail"):
-        lines.append(f"  {req['detail']}")
-    for k, v in (req.get("args") or {}).items():
-        v = str(v).replace("\r", "").replace("\n", "⏎ ")
-        lines.append(f"  {k}: {v}")
+        lines += [f"    {ln}" for ln in str(req["detail"]).splitlines()[:12]]
     if req.get("hint"):
         lines.append(f"  note: {req['hint']}")
-    opts = "y = yes, once"
-    if req.get("can_always"):
-        opts += f" · a = always for {req.get('target')}"
-    opts += (f" · n = no (n <why> tells the agent why)   "
-             f"(expires in {left // 60}m{left % 60:02d}s)")
-    lines.append("  " + opts)
+    lines += [f"  {i}. {x['label']}" for i, x in enumerate(c["choices"], 1)]
+    lines.append("  type a number, or say what to do instead")
     return lines
 
 
 def parse_answer(text: str, req: dict) -> str | None:
-    """Operator reply → "once" | "always" | "deny"; None = not an answer.
-    "n <why>" (or "no, <why>") denies WITH a reason — kept on the request
-    as req["deny_reason"] so the model is told why, not just "no"."""
+    """What was typed → a choice id; None = not an answer. Words that aren't a
+    number or a yes/no are a no with what to do instead."""
+    choices = card_of(req)["choices"]
+    ids = [x["id"] for x in choices]
     raw = (text or "").strip().lstrip("/")
     t = raw.lower()
+    if t.isdigit():
+        return ids[int(t) - 1] if 1 <= int(t) <= len(ids) else None
     if t in ("y", "yes", "approve", "ok"):
-        return "once"
-    if t in ("a", "always") and req.get("can_always"):
-        return "always"
+        return next((i for i in ids if i in ("once", "chat")), None)
+    if t in ("a", "always"):
+        return "always" if "always" in ids else None
     if t in ("n", "no", "deny", "reject"):
         return "deny"
+    if len(t) < 3:
+        return None
     word, _, rest = raw.partition(" ")
-    if word.lower().rstrip(",:;-") in ("n", "no", "deny", "reject") \
-            and rest.strip():
-        req["deny_reason"] = rest.strip().lstrip(",:;- ")[:300]
-        return "deny"
-    return None
+    if word.lower().rstrip(",:;-") in ("n", "no", "deny", "reject"):
+        raw = rest.strip().lstrip(",:;- ")
+    req["deny_reason"] = raw[:300]
+    return "deny"
 
 
 def ask_operator(eng, approver, tool: str, args: dict, grade: str,
@@ -209,57 +224,71 @@ def ask_operator(eng, approver, tool: str, args: dict, grade: str,
                  detail: str | None = None,
                  heading: str | None = None,
                  hint: str | None = None,
-                 on_always=None) -> tuple[bool, str]:
+                 on_always=None, card: dict | None = None) -> tuple[bool, str]:
     """Ask the operator about one call, using the primitives above — a durable
     pending record, exactly-once consume (expired = no), and the re-check that
     the call about to run is the one that was approved.
 
-    `approver(request) -> "once" | "always" | "deny"` is supplied by the chat
-    surface. Returns (run_it, note). "always" saves a permission for this tool
-    + target when that is allowed (never for G3), or calls on_always instead
-    when given (e.g. save a folder, outside.py).
+    `approver(request) -> a choice's id` is supplied by the chat surface; the
+    question and its choices are request["card"] (ask_card.py). Returns
+    (run_it, note), with the choice in note.picked. "always" saves a permission
+    for this tool + target when that is allowed (never for G3), or calls
+    on_always instead when given (e.g. save a folder, outside.py).
     """
     import copy
-    digest = _digest_args(args or {})
-    # An approver that waits for someone keeps the question open as long as it
-    # waits; an interactive one uses the normal countdown
+    from . import ask_card as C
+    ways = (args or {}).get(OTHER_WAYS) or OTHER.get()
+    args = {k: v for k, v in (args or {}).items() if k != OTHER_WAYS}
+    digest = _digest_args(args)
+    # The question stays open for as long as the approver waits: a yes given
+    # hours later still counts (the call is re-checked before it runs)
     pa = PendingApproval.create(eng, {
         "tool": tool, "args_digest": digest, "grade": grade,
         "target": target, "intent": why},
-        ttl_s=getattr(approver, "ttl_s", DEFAULT_TTL_S))
+        ttl_s=getattr(approver, "ttl_s", WAIT_TTL_S))
     can_always = (allow_always and grade in ("G1", "G2")
                   and target not in ("", "?", "*", None))
+    card = card or C.generic(tool, heading, why, can_always)
+    if not can_always:
+        card = {**card, "choices": [x for x in card["choices"] if x["id"] != "always"]}
+    card = C.with_other_ways(card, ways)
+    if not card.get("exact"):
+        full = shown_args(copy.deepcopy(args), limit=C.MAX_EXACT)
+        card = {**card, "exact": next((full[k] for k in ("cmd", "path", "url", "what", "text") if full.get(k)),
+                                      "\n".join(f"{k}: {v}" for k, v in full.items()))}
     request = {"id": pa.id, "tool": tool, "grade": grade, "target": target,
                "why": why, "args": shown_args(copy.deepcopy(args or {})),
                # long form for screens that preview the change (a diff);
                # still secret-scrubbed
                "preview_args": shown_args(copy.deepcopy(args or {}), limit=200_000),
                "can_always": can_always, "expires_ts": pa.expires_ts,
-               "detail": detail, "heading": heading, "hint": hint}
+               "detail": detail, "heading": heading, "hint": hint, "card": card}
     try:
-        answer = str(approver(request) or "deny").lower()
+        answer = str(approver(request) or "deny")
     except Exception:                                # noqa: BLE001
         answer = "deny"                              # A broken prompt is a no
     # A surface may answer "redirect:<folder>" — the operator named a DIFFERENT
     # place for the work. The caller allows that folder and tells the model to
     # redo the write there.
+    answer, instead = C.settle(answer, card)
     if answer.startswith("redirect:"):
-        return True, answer
-    if answer == "always" and not can_always:
-        answer = "once"
+        return True, C.Note(answer, "other")
+    if instead and not request.get("deny_reason"):
+        request["deny_reason"] = instead
     # the person's card answers teach the personal pblock their habits
     try:
         from .pblocks import record_choice as _choice
         _choice(heading or f"{tool} — {target}",
-                {"once": "yes", "always": "yes, always", "deny": "no"}.get(answer, answer))
+                {"once": "yes", "always": "yes, always", "deny": "no"}.get(
+                    answer, C.label_of(answer, card)))
     except Exception:                                # noqa: BLE001
         pass
     why_no = str(request.get("deny_reason") or "").strip()
     rec = consume_approval(eng, pa.id,
-                           "approve" if answer in ("once", "always")
+                           "approve" if answer in C.ALLOWS
                            else "reject",
                            reason=(f"deny: {why_no}" if why_no and
-                                   answer not in ("once", "always")
+                                   answer not in C.ALLOWS
                                    else answer),
                            approver="operator")
     if not rec or rec.get("outcome") != "approved":
@@ -267,8 +296,8 @@ def ask_operator(eng, approver, tool: str, args: dict, grade: str,
             else "declined"
         note = f"operator {why_not} (approval {pa.id})"
         if why_no and why_not == "declined":
-            note += f' — their reason: "{why_no}"'
-        return False, note
+            note += f' — what they want instead: "{why_no}"'
+        return False, C.Note(note, answer)
     # safety re-check: the call that runs is exactly the one approved
     if not revalidate(eng, pa.id, tool, _digest_args(args or {})):
         return False, f"call changed after approval {pa.id} — not run"
@@ -286,7 +315,7 @@ def ask_operator(eng, approver, tool: str, args: dict, grade: str,
             note = f"approved; saved permission {g['id']} for {tool} → {target}"
         except (ValueError, OSError) as e:
             note = f"approved once ({pa.id}); not saved: {e}"
-    return True, note
+    return True, C.Note(note, answer)
 
 
 def revalidate(eng, approval_id: str, tool: str, args_digest: str) -> bool:
@@ -353,9 +382,9 @@ def waiting_approver(eng, say=print, poll_s: float = 1.0):
                 except (OSError, ValueError):
                     rec = {}
                 ans.unlink(missing_ok=True)
-                if rec.get("answer") == "approve":
-                    say(f"  approved ({rid}) — continuing")
-                    return "once"
+                if rec.get("answer") in ("approve", "choice"):
+                    say(f"  answered ({rid}) — continuing")
+                    return str(rec.get("choice") or "once")
                 request["deny_reason"] = str(rec.get("reason") or "")[:300]
                 say(f"  rejected ({rid}) — continuing without it")
                 return "deny"
@@ -378,12 +407,13 @@ def find_pending(approval_id: str, first=None) -> Path | None:
 
 
 def answer(approval_id: str, approve: bool, reason: str = "",
-           first=None) -> str:
+           first=None, choice: str = "") -> str:
     """`aura approve|reject <id>`: hand the answer to the waiting run."""
     nb = find_pending(approval_id, first)
     if nb is None:
         return f"no open approval {approval_id}"
     answer_path(nb, approval_id).write_text(json.dumps(
+        {"answer": "choice", "choice": choice} if choice else
         {"answer": "approve" if approve else "reject", "reason": reason}),
         encoding="utf-8")
     return (f"{'approved' if approve else 'rejected'} {approval_id} — the "

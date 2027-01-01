@@ -3,6 +3,7 @@ what it learned, and all its lessons. Same engine as /persona in the terminal
 (uiapi/persona.py). The personal pblock is always on. Training runs in the chat. -->
 
 <script lang="ts">
+import AskBox from "../lib/parts/AskBox.svelte";
 import { untrack } from "svelte";
 import { Ellipsis } from "@lucide/svelte";
 import "../views/library.css";
@@ -257,16 +258,9 @@ $effect(() => {
               title={ui.currentChatId ? "Aura asks what you work on, then trains them in this chat" : "Open a chat first: Aura trains them there"}>Train new ones</button>
       {#if blocks.length > 7}<input class="find" bind:value={find} aria-label="find a pblock" placeholder="Find a pblock" />{/if}
     </div>
-    {#if replacing}
-      <div class="reader" role="alertdialog" aria-label="replace a pblock">
-        <div class="name">Replace {replacing.names.join(", ")}?</div>
-        <div class="sm">{replacing.names.length === 1 ? "It is" : "They are"} already in your collection. What {replacing.names.length === 1 ? "it" : "they"} learned here stays.</div>
-        <div class="line">
-          <button class="go accb" disabled={busy} onclick={() => bring({ path: replacing!.path, replace: true })}>Replace</button>
-          <button class="act" onclick={() => (replacing = null)}>Keep the old</button>
-        </div>
-      </div>
-    {/if}
+    {#if replacing}<AskBox label="replace a pblock" title={`Replace ${replacing.names.join(", ")}?`} yes="Replace" no="Keep the old" busy={busy}
+      about={`${replacing.names.length === 1 ? "It is" : "They are"} already in your collection. What ${replacing.names.length === 1 ? "it" : "they"} learned here stays.`}
+      onyes={() => bring({ path: replacing!.path, replace: true })} onno={() => (replacing = null)} />{/if}
     {@render saidAt("")}
     {#if !ui.currentChatId && blocks.length > 1}<div class="sm">Open a chat to choose which pblocks it uses.</div>{/if}
 
@@ -296,16 +290,8 @@ $effect(() => {
                            disabled={!enabled || busy || !ui.currentChatId} change={(on) => inChat(b, "switch", on)} />{/if}
           </div>
           {@render saidAt(b.name)}
-          {#if asking === b.name}
-            <div class="reader" role="alertdialog" aria-label={`delete ${b.name}`}>
-              <div class="name">Delete {b.name}?</div>
-              <div class="sm">Its files and everything it learned are removed, for every chat. This can't be undone.</div>
-              <div class="line">
-                <button class="act danger" disabled={busy} onclick={() => remove(b)}>Delete</button>
-                <button class="act" onclick={() => (asking = null)}>Keep</button>
-              </div>
-            </div>
-          {/if}
+          {#if asking === b.name}<AskBox label={`delete ${b.name}`} title={`Delete ${b.name}?`} about="Its files and everything it learned are removed, for every chat. This can't be undone." yes="Delete" danger busy={busy}
+            onyes={() => remove(b)} onno={() => (asking = null)} />{/if}
           {#if open?.name === b.name}
             <div class="drawer">
               {#if open.what === "all"}

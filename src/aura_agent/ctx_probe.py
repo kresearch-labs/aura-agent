@@ -380,16 +380,15 @@ def remember_measured(base_url: str, model: str, ctx: int) -> None:
 
 def find_by_testing(base_url: str, model: str, api_key: str | None = None,
                     say=print, timeout: float = 180.0,
-                    ceiling: int = 2_097_152, memory_check=None) -> int | None:
-    """Find the real window by trying: send prompts of growing size until the
-    server refuses ("too long") or stops answering, then narrow down. Generic —
-    any OpenAI-compatible server. Returns tokens, or None when not even a small
+                    ceiling: int = 1_048_576, memory_check=None) -> int | None:
+    """Find the real window by trying: one prompt of the biggest size, then
+    smaller ones until the server takes it, then narrow down. Generic — any
+    OpenAI-compatible server. Returns tokens, or None when not even a small
     prompt works. Each try asks for a 1-token reply (this probe only) so it
-    costs prompt tokens, not answers.
+    costs prompt tokens, not answers. A refused prompt costs nothing.
 
-    Memory is watched between tries: on a local server, before each bigger
-    prompt the free memory is checked again — low → stop at the biggest size
-    that worked and say so, instead of pushing the machine into a freeze.
+    Memory is watched between tries: on a local server that is low on memory
+    it stops instead of pushing the machine into a freeze.
     """
     if memory_check is None:
         from .machine import heavy_job_risk
@@ -433,26 +432,30 @@ def find_by_testing(base_url: str, model: str, api_key: str | None = None,
                 return used
         return "ok"
 
-    say("  finding the context size by testing (bigger and bigger prompts)…")
-    lo, hi, n = 0, None, 4096
-    while n <= ceiling:
-        why = memory_check() if lo else None
-        if why:
-            say(f"    stopped at {lo:,} tokens to protect this machine: {why}")
-            return lo
-        say(f"    trying {n:,} tokens…")
+    say("  finding the context size…")
+    # From the biggest down: a server that is asked for too much usually names
+    # its limit, so most models take one try. A local server is asked only as
+    # far as the free memory allows.
+    why = memory_check()
+    if why:
+        say(f"  not tested, to protect this machine: {why}")
+        return None
+    lo, hi, n = 0, None, ceiling
+    while n >= 4096:
         r = attempt(n)
         if isinstance(r, int):
-            say(f"    the server says its limit is {r:,}")
             return r
         if r == "ok":
-            lo, n = n, n * 2
-        else:
-            hi = n
+            lo = n
             break
+        hi, n = n, n // 2
+        why = memory_check()
+        if why:
+            say(f"  stopped, to protect this machine: {why}")
+            return None
     if lo == 0:
         return None
-    if hi is None:                        # Everything fit up to the ceiling
+    if hi is None:                        # The biggest size fits
         return lo
     for _ in range(6):                    # Narrow down to a few percent
         if hi - lo <= max(1024, lo // 20):
@@ -460,9 +463,7 @@ def find_by_testing(base_url: str, model: str, api_key: str | None = None,
         mid = (lo + hi) // 2
         why = memory_check()
         if why:
-            say(f"    stopped at {lo:,} tokens to protect this machine: {why}")
             break
-        say(f"    trying {mid:,} tokens…")
         r = attempt(mid)
         if isinstance(r, int):
             return r

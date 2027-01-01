@@ -6,7 +6,8 @@ one-click restore, and doc-grounding so the agent KNOWS recovery exists (their
 agent lied "rollback impossible"; ours must never have to).
 
 Design: - git-FIRST when the engagement is a repo (git_head recorded in
-history), but the snapshot itself is a TAR of the engagement tree — so restore
+history), but the snapshot itself is TARs of the engagement tree (each file
+saved again only when it changed) — so restore
 works even after `.git` is deleted (the append-only sidecar survives). -
 history.jsonl is APPEND-ONLY: written once per checkpoint, never edited. -
 checkpoints live in `.aura/checkpoints/` INSIDE the engagement; tar
@@ -22,7 +23,9 @@ Test-safety: all checkpoint tests run in synthetic sandbox roots.
 """
 from __future__ import annotations
 
+import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -35,7 +38,8 @@ HISTORY = "history.jsonl"          # Append-only sidecar
 KEEP_LAST = 20                     # Tar pruned to last N; history never pruned
 MAX_TREE_BYTES = 200_000_000      # Auto-snapshot skip guard (~200MB)
 EXCLUDE_PARTS = {".git", ".shadow", ".worktrees", "__pycache__", "node_modules",
-                 ".venv", "venv", ".aura/checkpoints"}
+                 ".venv", "venv", "aura-cache"}
+SLOW_WALK_S = 2.0                  # Looking through the folder took longer: only before a delete
 
 # Commands that can delete, move or empty files, on every system's shell: Linux
 # and macOS, Windows cmd, PowerShell. A copy is saved before one runs.
@@ -68,21 +72,41 @@ _KEEPS_FILES = {"chmod", "chown", "shutdown", "reboot"}
 
 
 def copy_before(cmd: str, root: Path, store: Path | None = None) -> str:
-    """Save a copy before a command that can delete or overwrite files. Returns
-    why the files could not be brought back afterwards, else ''."""
+    """Save a copy before a command that could change files — any command that
+    isn't known to only read, since a script can delete without saying so.
+    Returns why the files could not be brought back afterwards, else '' (only
+    for a command that says it deletes: for the rest a missing copy is no
+    reason to ask)."""
     word = destroys(cmd)
-    if not word:
+    if not word and (_only_reads(cmd) or _too_slow(root)):
         return ""
     try:
-        rec = create(root, label=f"pre-{word}", auto=True, store=store)
+        rec = create(root, label=f"pre-{word or 'run'}", auto=True, store=store)
         why = "this folder is too big to keep a copy" if rec.get("skipped") else ""
     except Exception as e:                         # noqa: BLE001
         from .eventlog import log_swallowed
         log_swallowed("checkpoints.copy_before", e)
         why = "a copy could not be saved"
-    if not why or word in _KEEPS_FILES:
+    if not why or not word or word in _KEEPS_FILES:
         return ""
     return f"it can delete or overwrite files, and {why}, so they can't be brought back"
+
+
+def could_delete(cmd: str, root: Path) -> bool:
+    """Worth comparing the folder's files before and after this command."""
+    return bool(destroys(cmd)) or not (_only_reads(cmd) or _too_slow(root))
+
+
+def _only_reads(cmd: str) -> bool:
+    from .action_risk import only_reads
+    return only_reads(cmd)
+
+
+_SLOW: set[str] = set()            # Folders too big to look through before every command
+
+
+def _too_slow(root: Path) -> bool:
+    return str(Path(root)) in _SLOW
 
 
 def _ckpt_root(root: Path) -> Path:
@@ -99,72 +123,179 @@ def _git_head(root: Path) -> str | None:
         return None
 
 
-def _tree_bytes(root: Path) -> int:
-    total = 0
-    for p in Path(root).rglob("*"):
-        try:
-            parts = set(p.relative_to(root).parts)
-            if parts & EXCLUDE_PARTS:
+def _walk(root: Path):
+    """(name, path, its stat) for every file and link a copy holds; folders
+    that are left out are never entered."""
+    top = str(root)
+    for here, dirs, files in os.walk(top):
+        links = [d for d in dirs if d not in EXCLUDE_PARTS and os.path.islink(os.path.join(here, d))]
+        dirs[:] = sorted(d for d in dirs if d not in EXCLUDE_PARTS and d not in links
+                         and not (d == "checkpoints" and os.path.basename(here) == ".aura"))
+        for f in sorted(files + links):
+            if f in EXCLUDE_PARTS:
                 continue
-            if p.is_file():
-                total += p.stat().st_size
-        except OSError:
-            continue
+            p = os.path.join(here, f)
+            try:
+                yield os.path.relpath(p, top).replace(os.sep, "/"), p, os.lstat(p)
+            except OSError:
+                continue
+
+
+def _files_now(root: Path) -> dict[str, tuple[str, os.stat_result]] | None:
+    """What the folder holds; None = too much to keep a copy of."""
+    out, total, t0 = {}, 0, time.monotonic()
+    for rel, p, st in _walk(root):
+        out[rel] = (p, st)
+        total += st.st_size
         if total > MAX_TREE_BYTES:
-            return total
-    return total
+            _SLOW.add(str(Path(root)))
+            return None
+    if time.monotonic() - t0 > SLOW_WALK_S:
+        _SLOW.add(str(Path(root)))
+    return out
+
+
+def _read(p: str) -> bytes | None:
+    try:
+        with open(p, "rb") as f:
+            return f.read()
+    except OSError:
+        return None                          # Unreadable file must not kill the checkpoint
+
+
+def _last_list(croot: Path, root: Path, store: Path | None) -> tuple[dict | None, dict]:
+    """The newest copy of this folder that is still whole: (record, its files)."""
+    for rec in reversed(list_checkpoints(root, store)):
+        if rec.get("files"):
+            m = _file_list(croot, rec)
+            if m is not None and m.get("root") == str(root.resolve()):
+                return rec, m["files"]
+            return None, {}
+    return None, {}
+
+
+def _file_list(croot: Path, rec: dict) -> dict | None:
+    """The files of one copy and the archive each one is in, when all of them
+    are still there."""
+    try:
+        m = json.loads((croot / rec["files"]).read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError):
+        return None
+    return m if all((croot / t).is_file() for t in {v[2] for v in m["files"].values()}) else None
+
+
+def usable(rec: dict, store: Path) -> bool:
+    """This copy can still be brought back (not cleared since, not skipped)."""
+    croot = _ckpt_root(Path(store))
+    if rec.get("files"):
+        return _file_list(croot, rec) is not None
+    return bool(rec.get("tar")) and (croot / rec["tar"]).is_file()
 
 
 def create(root: Path, label: str = "", auto: bool = False,
            store: Path | None = None) -> dict:
-    """Snapshot the tree at `root` (the workspace) into `store` (the
-    notebook; default root). Returns the history record."""
+    """Save a copy of the tree at `root` (the workspace) into `store` (the
+    notebook; default root). Only files that changed since the last copy are
+    saved again; the copy's list says which archive each file is in. Returns
+    the history record (the last one again when an automatic copy would hold
+    nothing new)."""
     root = Path(root)
     croot = _ckpt_root(store or root)
     croot.mkdir(parents=True, exist_ok=True)
-    ts = time.strftime("%Y%m%d-%H%M%S")
-    cid = f"{ts}-{label}" if label else ts
+    stem = time.strftime("%Y%m%d-%H%M%S") + (f"-{label}" if label else "")
+    cid, n, taken = stem, 1, {r.get("id") for r in _records(croot)}
+    while cid in taken or (croot / f"{cid}.tar.gz").exists():      # Two in one second: never over the other
+        n += 1
+        cid = f"{stem}-{n}"
     tar_path = croot / f"{cid}.tar.gz"
 
-    size = _tree_bytes(root)
-    if auto and size > MAX_TREE_BYTES:
+    now = _files_now(root)
+    if now is None and auto:
         rec = {"id": cid, "ts": time.time(), "label": label, "auto": True,
-               "skipped": f"tree too large for auto-snapshot ({size:,}B)",
+               "skipped": f"more than {MAX_TREE_BYTES:,} bytes: too large for an automatic copy",
                "git_head": _git_head(root)}
-        _append_history(croot, rec)
+        if label != "pre-run":
+            _append_history(croot, rec)
         return rec
+    if now is None:                                # Asked for by the user: any size
+        now = {rel: (p, st) for rel, p, st in _walk(root)}
 
-    with tarfile.open(tar_path, "w:gz") as tf:
-        for p in sorted(root.rglob("*")):
+    last, had = _last_list(croot, root, store)
+    listed = {rel: ([st.st_size, st.st_mtime_ns, had[rel][2]]
+                    if rel in had and had[rel][:2] == [st.st_size, st.st_mtime_ns]
+                    else [st.st_size, st.st_mtime_ns, tar_path.name])
+              for rel, (_p, st) in now.items()}
+    if auto and last is not None and listed == had:
+        return last
+    new = [rel for rel, v in listed.items() if v[2] == tar_path.name]
+    plain = [rel for rel in new if not os.path.islink(now[rel][0])]
+    # Opening a file is the slow part (a virus scanner looks at each): several
+    # at a time, a few hundred files in memory at most
+    from concurrent.futures import ThreadPoolExecutor
+    with tarfile.open(tar_path, "w:gz", compresslevel=1) as tf, ThreadPoolExecutor(8) as pool:
+        for rel in set(new) - set(plain):
             try:
-                rel = p.relative_to(root)
-            except ValueError:
-                continue
-            if set(rel.parts) & EXCLUDE_PARTS or rel.parts[:2] == ("",):
-                continue
-            if ".aura" in rel.parts and "checkpoints" in rel.parts:
-                continue
-            try:
-                tf.add(p, arcname=str(rel), recursive=False)
+                tf.add(now[rel][0], arcname=rel, recursive=False)
             except OSError:
-                continue  # Unreadable file must not kill the checkpoint
-
-    # prune old tars (history.jsonl is NEVER pruned — append-only sidecar)
-    tars = sorted(croot.glob("*.tar.gz"))
-    for old in tars[:-KEEP_LAST]:
-        try:
-            old.unlink()
-        except OSError:
-            pass
+                listed.pop(rel)
+        for i in range(0, len(plain), 200):
+            some = plain[i:i + 200]
+            for rel, data in zip(some, pool.map(lambda r: _read(now[r][0]), some)):
+                if data is None:
+                    listed.pop(rel)
+                    continue
+                st = now[rel][1]
+                ti = tarfile.TarInfo(rel)
+                ti.size, ti.mtime, ti.mode = len(data), st.st_mtime, st.st_mode & 0o7777
+                tf.addfile(ti, io.BytesIO(data))
+    lst = croot / f"{cid}.files.json"
+    lst.write_text(json.dumps({"root": str(root.resolve()), "files": listed}), encoding="utf-8")
 
     rec = {"id": cid, "ts": time.time(), "label": label, "auto": auto,
-           "tar": tar_path.name, "bytes": tar_path.stat().st_size,
-           "tree_bytes": size, "git_head": _git_head(root)}
+           "tar": tar_path.name, "files": lst.name, "bytes": tar_path.stat().st_size,
+           "tree_bytes": sum(v[0] for v in listed.values()), "git_head": _git_head(root)}
     from .worktree import copy_name
     if copy_name(root):                  # Made in a separate git copy: goes back only there
         rec["copy"] = copy_name(root)
     _append_history(croot, rec)
+    _prune(croot)
     return rec
+
+
+def _records(croot: Path) -> list[dict]:
+    out = []
+    try:
+        lines = (croot / HISTORY).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for ln in lines:
+        try:
+            out.append(json.loads(ln))
+        except ValueError:
+            continue
+    return out
+
+
+def _prune(croot: Path) -> None:
+    """Keep the newest KEEP_LAST of each kind (the user's own, automatic); an
+    archive stays while a kept copy still needs a file in it. history.jsonl is
+    never pruned — append-only sidecar."""
+    recs = [r for r in _records(croot) if r.get("tar")]
+    keep = [r for a in (True, False)
+            for r in [x for x in recs if bool(x.get("auto")) is a][-KEEP_LAST:]]
+    kept = {r["id"] for r in keep}
+    need = {r["tar"] for r in keep}
+    for r in keep:
+        m = _file_list(croot, r) if r.get("files") else None
+        need |= {v[2] for v in m["files"].values()} if m else set()
+    for r in recs:
+        gone = [] if r["id"] in kept else [r.get("files")]
+        gone += [] if r["tar"] in need else [r["tar"]]
+        for name in filter(None, gone):
+            try:
+                (croot / name).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def retire(store: Path, copy: str) -> None:
@@ -203,12 +334,7 @@ def list_checkpoints(root: Path, store: Path | None = None) -> list[dict]:
 
 def names(root: Path) -> set[str]:
     """The files a saved copy of this folder holds."""
-    out = set()
-    for p in Path(root).rglob("*"):
-        rel = p.relative_to(root)
-        if not set(rel.parts) & EXCLUDE_PARTS and ".aura" not in rel.parts and p.is_file():
-            out.add(rel.as_posix())
-    return out
+    return {rel for rel, _p, _st in _walk(root) if ".aura" not in rel.split("/")}
 
 
 def note_gone(root: Path, store: Path, chat: str, before: set[str]) -> None:
@@ -253,21 +379,31 @@ def restore(root: Path, cid: str | None = None,
     if not recs:
         return "no checkpoints to restore"
     rec = recs[-1]
-    tar_path = croot / rec["tar"]
-    if not tar_path.exists():
-        return f"checkpoint tar '{rec['tar']}' missing (pruned or deleted)"
+    if not usable(rec, store or root):
+        return f"checkpoint '{rec['id']}' is no longer there (cleared or deleted)"
     staging = croot / f".staging-{rec['id']}"
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
-    with tarfile.open(tar_path, "r:gz") as tf:
-        tf.extractall(staging)  # Trusted: we created this tar ourselves
+    where: dict[str, set[str] | None] = {rec["tar"]: None}      # None = everything in it
+    if rec.get("files"):
+        where = {}
+        for rel, v in (_file_list(croot, rec) or {"files": {}})["files"].items():
+            where.setdefault(v[2], set()).add(rel)
+    for tar, rels in where.items():
+        with tarfile.open(croot / tar, "r:gz") as tf:
+            if hasattr(tarfile, "fully_trusted_filter"):
+                tf.extraction_filter = tarfile.fully_trusted_filter    # We made this tar ourselves
+            tf.extractall(staging, members=None if rels is None else
+                          [m for m in tf if m.name in rels])
 
     moved = 0
     for p in sorted(staging.rglob("*")):
         rel = p.relative_to(staging)
         dest = root / rel
-        if p.is_dir():
+        if p.is_symlink():
+            dest.unlink(missing_ok=True)
+        elif p.is_dir():
             dest.mkdir(parents=True, exist_ok=True)
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)

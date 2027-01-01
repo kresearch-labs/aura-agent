@@ -22,7 +22,7 @@ NOTEBOOK_ITEMS = {
     "processes", "graph.json", "changes.json", "constraints.md", "resolution.jsonl",
     "scorecard.json", "trajectories.jsonl", "ui_fallback.log", "actions.log", "salvage",
     "state.md", "report.md", "events.jsonl", "history.jsonl", "swallowed.jsonl",
-    "cron.jsonl", "cron_folders.json", "hooks", "logs", "aura-cache",
+    "cron.jsonl", "plan-files", "cron_folders.json", "hooks", "logs", "aura-cache",
 }
 _FILLER = {
     "a", "an", "the", "me", "my", "make", "build", "create", "write", "code", "please",

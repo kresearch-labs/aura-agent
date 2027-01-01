@@ -101,7 +101,10 @@ def diff_snapshot(eng: Path, sha: str) -> str:
 
 
 def _content(d: Path) -> Path | None:
-    return next((f for f in d.iterdir() if f.name != "meta.json"), None)
+    try:
+        return next((f for f in d.iterdir() if f.name != "meta.json"), None)
+    except OSError:                      # Cleaned up since it was listed
+        return None
 
 
 def _kept(shadow: Path) -> dict:

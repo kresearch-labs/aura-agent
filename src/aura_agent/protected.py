@@ -31,9 +31,11 @@ _FILES = {
     "events.jsonl": "the event log — written only by Aura",
     "resolution.jsonl": "Aura's resolution log — written only by Aura",
     "todos.jsonl": "the plan — change it with todo_write",
+    "plan-files": "the plans — change them with todo_write",
     "tasks.json": "the task ledger — written only by Aura",
 }
 _DIRS = {
+    "plan-files": "the plans — change them with todo_write; the user edits them by hand",
     "memories": "durable memory — written only through the memory tools",
     "skills": "skills — written only through the skill tools",
     "receipts": "run receipts — tamper-evident, never edited",

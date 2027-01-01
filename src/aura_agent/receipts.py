@@ -81,6 +81,14 @@ class RunReceipt:
         if not ok:
             self.data["tool_errors"] += 1
 
+    def took(self, what: str, secs: float, first_ms: int | None = None) -> None:
+        """Seconds spent on one kind of work; first_ms: the wait for the first word."""
+        t = self.data.setdefault("times", {}).setdefault(str(what)[:60], {"n": 0, "secs": 0.0})
+        t["n"] += 1
+        t["secs"] = round(t["secs"] + max(0.0, float(secs or 0)), 2)
+        if first_ms and "first_word" not in t:
+            t["first_word"] = round(first_ms / 1000, 2)
+
     def record_guard(self, name: str, usage: dict | None) -> None:
         """Record a guard that really returned, without inventing native usage."""
         from .usage_stats import add_native_usage, new_native_usage
@@ -170,7 +178,19 @@ def render_receipt_card(eng: Path, run_id: str) -> str:
     rec = dict(rec)
     rec.setdefault("_eng", str(eng))
     head = f"receipt {run_id} · task: {rec.get('task', '?')[:60]}"
-    return head + "\n" + render_summary(rec)
+    return "\n".join(x for x in (head, render_summary(rec), render_times(rec)) if x)
+
+
+def render_times(rec: dict) -> str:
+    """Where the time went, the longest first. Empty for a receipt from before this was kept."""
+    rows = sorted((rec.get("times") or {}).items(), key=lambda kv: -kv[1].get("secs", 0))
+    if not rows:
+        return ""
+    out = [f"time: {max(0.0, rec.get('finished_ts', 0) - rec.get('started_ts', 0)):.1f} s in all"]
+    for what, t in rows:
+        first = f" · first word after {t['first_word']:.1f} s" if t.get("first_word") else ""
+        out.append(f"  {t.get('secs', 0):.1f} s  {what}" + (f" ×{t['n']}" if t.get("n", 1) > 1 else "") + first)
+    return "\n".join(out)
 
 
 def load_receipt(eng: Path, run_id: str) -> dict | None:

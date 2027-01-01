@@ -1,23 +1,18 @@
-"""skill_pick.py — the right skills for the work, picked with the person.
+"""skill_pick.py — the right skill for the work, found by itself.
 
 The problem: over months people collect many skills. Listing them all to the
 model on every turn costs tokens and doesn't help.
 
-  - a small task gets no skills (nothing listed, nothing spent);
+  - a small task gets no skill (nothing listed, nothing spent);
   - when the work is big or semi-big (testing a system, building an app,
     a plan of several steps), Aura matches the TASK STATE — the soul of the
     chat: the goal in the person's words, their latest reply, the open
-    calls) and shows the best 2–3 with their descriptions and how well they
-    worked before; the person picks (or none). Only the picked ones reach
-    the model, in full, once;
-  - at most 3 offers in one chat;
-  - once per big task, the person is asked whether to search for a skill
-    that would suit the work better (the public skill sources — added as
-    untrusted, to review before use; nothing downloads without a yes);
-  - nobody to ask (scheduled / piped runs): the top match is used when the
-    work is big, and that is said;
-  - how each skill did is kept (the runs it was picked for, and how many
-    ended well) and shown when it is offered.
+    to-dos — with the skills. One that clearly fits reaches the model, in
+    full, once, and one line says so. Nobody is asked: `/skills off <name>`
+    stops a skill, `/<name>` uses one;
+  - at most MAX_USED in one chat;
+  - how each skill did is kept (the runs it was used for, and how many
+    ended well): one that keeps failing is not used by itself again.
 """
 from __future__ import annotations
 
@@ -26,12 +21,12 @@ import math
 import re
 from pathlib import Path
 
-MAX_OFFERS = 3                 # Offers in one chat
-SHOW = 3                       # Skills shown in one offer
+MAX_USED = 3                   # Skills used by themselves in one chat
+CLEAR_FIT = 3                  # Words of the work a skill must share to be used unasked
 BIG_TODOS = 3                  # Open to-dos that make the work big
 BIG_WORDS = 25                 # A request this long is big work by itself
 BODY_MAX = 8000                # One skill's text sent to the model
-PICKS = ".skill_picks.json"    # Per chat: offers, picked, declined, searched
+PICKS = ".skill_picks.json"    # Per chat: the skills used
 OUTCOMES = ".outcomes.json"    # Per skill: runs picked for, runs that ended well
 _COMMON = {"the", "and", "for", "with", "from", "that", "this", "into", "what", "when", "how",
            "you", "your", "its", "are", "can", "all", "one", "out", "before", "after", "about",
@@ -62,7 +57,7 @@ def state_text(goal: str, reply: str, todos: list[dict]) -> str:
 
 # ---------------------------------------------------------- matching ---
 def rank(text: str, skills: dict[str, dict], skip: set[str] = frozenset(),
-         limit: int = SHOW) -> list[tuple[str, float]]:
+         limit: int = 3) -> list[tuple[str, float]]:
     """Two different words in common at least, so 'the' never picks a skill."""
     from .everyday import NAMES            # Aura's everyday skills have their own way in
     docs = {n: _words(n.replace("-", " ") + " " + s.get("description", ""))
@@ -119,8 +114,7 @@ def _write(p: Path, d: dict) -> None:
 
 
 def chat_state(eng: Path, chat: str) -> dict:
-    return _read(Path(eng) / PICKS).get(chat) or {"offers": 0, "picked": [], "declined": [],
-                                                  "searched": []}
+    return _read(Path(eng) / PICKS).get(chat) or {"picked": []}
 
 
 def save_chat_state(eng: Path, chat: str, st: dict) -> None:
@@ -152,12 +146,6 @@ def record(names: list[str], ok: bool) -> None:
     _write(p, d)
 
 
-def label(name: str, s: dict, out: dict) -> str:
-    r = out.get(name) or {}
-    how = f" (worked {r['ok']}/{r['runs']} times)" if r.get("runs") else ""
-    return f"{name} — {s.get('description', '')[:110]}{how}"
-
-
 def body_block(chosen: list[str], skills: dict[str, dict], by: str) -> str:
     parts = [f"[SKILLS FOR THIS WORK — {by}. Follow them where they fit.]"]
     for n in chosen:
@@ -165,74 +153,18 @@ def body_block(chosen: list[str], skills: dict[str, dict], by: str) -> str:
     return "\n".join(parts)
 
 
-# --------------------------------------------------------------- offer ---
-def offer(eng: Path, chat: str, text: str, skills: dict[str, dict], ask,
-          tell) -> list[str]:
-    """One offer for big work. ask(question, options, multi=...) -> answer |
-    None, or None when nobody can answer. Returns the skills picked."""
+# ---------------------------------------------------------------- use ---
+def best(eng: Path, chat: str, text: str, skills: dict[str, dict]) -> str:
+    """The skill this work clearly calls for, or ''. Remembered per chat."""
     st = chat_state(eng, chat)
-    if st["offers"] >= MAX_OFFERS:
-        return []
-    cands = rank(text, skills, skip=set(st["picked"]) | set(st["declined"]))
-    if not cands:
-        return []
-    st["offers"] += 1
-    out = outcomes()
-    if ask is None:
-        top = cands[0][0]
-        st["picked"].append(top)
-        save_chat_state(eng, chat, st)
-        tell(f"using the skill '{top}' for this work (the best match; nobody to ask)")
-        return [top]
-    labels = [label(n, skills[n], out) for n, _ in cands]
-    try:
-        ans = ask("Skills that fit this work — use any?", labels + ["none of these"],
-                  multi=True)
-    except TypeError:
-        ans = ask("Skills that fit this work — use any?", labels + ["none of these"])
-    picked_labels = ans if isinstance(ans, (list, tuple)) else ([ans] if ans else [])
-    picked = [cands[labels.index(a)][0] for a in picked_labels if a in labels]
-    st["picked"] += picked
-    st["declined"] += [n for n, _ in cands if n not in picked]
-    save_chat_state(eng, chat, st)
-    return picked
-
-
-def offer_search(eng: Path, chat: str, task_key: str, text: str, ask, tell,
-                 registry: Path, fetch=None) -> str | None:
-    """Once per big task: search the public skill sources for a better
-    fit — only on a yes; what is added stays untrusted until reviewed."""
-    st = chat_state(eng, chat)
-    if ask is None or st["searched"]:          # Once per chat, not per message
-        return None
-    st["searched"].append(task_key)
-    save_chat_state(eng, chat, st)
-    a = ask("Want me to search the public skill sources for a skill that suits this "
-            "work better? (I only look; nothing is added without your yes)",
-            ["yes, search", "no"])
-    if not (a and str(a).startswith("yes")):
-        return None
-    from . import skill_hub as H
-    words = " ".join(sorted(set(_words(text)), key=lambda w: -len(w))[:6])
-    try:
-        hits = [h for h in H.search(words, fetch=fetch, limit=5) if "name" in h]
-    except Exception as e:                           # noqa: BLE001
-        tell(f"couldn't search the skill sources: {e}")
-        return None
-    if not hits:
-        tell("no public skill matched this work")
-        return None
-    labels = [f"{h['repo']}/{h['folder']} — {h['description'][:90]} [licence: {h['license']}]"
-              for h in hits]
-    a = ask("Found these — add one? (added as untrusted: review it, then "
-            "`aura skills adopt <name>` to use it)", labels + ["none"])
-    if a not in labels:
-        return None
-    h = hits[labels.index(a)]
-    r = H.add(h["repo"], h["folder"], registry, fetch=fetch)
-    if not r.get("ok"):
-        tell(f"not added: {r.get('error')}")
-        return None
-    tell(f"added '{h['name']}' as untrusted — review it, then `aura skills adopt "
-         f"{h['name']}` to use it")
-    return h["name"]
+    used = st.get("picked") or []
+    if len(used) >= MAX_USED:
+        return ""
+    out, want = outcomes(), set(_words(text))
+    for name, _score in rank(text, skills, skip=set(used)):
+        s, r = skills[name], out.get(name) or {}
+        shared = want & set(_words(name.replace("-", " ") + " " + str(s.get("description", ""))))
+        if len(shared) >= CLEAR_FIT and not (r.get("runs", 0) >= 3 and r.get("ok", 0) * 3 < r["runs"]):
+            save_chat_state(eng, chat, {**st, "picked": [*used, name]})
+            return name
+    return ""

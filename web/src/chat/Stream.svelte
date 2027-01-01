@@ -22,7 +22,6 @@ let {
   onStop = () => {},
   onTakeBack = async (): Promise<string | null> => null,
   isRunning = false,
-  checking = false,
   reviewing = false,
   live = {} as Live,
   hasMore = false,
@@ -45,7 +44,6 @@ let {
   onStop?: () => void;
   onTakeBack?: () => Promise<string | null>;
   isRunning?: boolean;
-  checking?: boolean;
   reviewing?: boolean;
   live?: Live;
   hasMore?: boolean;
@@ -395,11 +393,6 @@ $effect(() => {
     {/if}
   </div>
 
-  {#if checking}
-    <div class="checking" role="status">
-      ◌ Checking the answer <span>— the draft stays hidden until the check finishes</span>
-    </div>
-  {/if}
   {#if reviewing}
     <div class="checking" role="status">◌ Reviewing the changes <span>— Esc stops it</span></div>
   {/if}

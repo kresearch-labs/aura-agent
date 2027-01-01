@@ -74,6 +74,13 @@ def spawn_background(parent_root: Path, profile, scope,
     stop_switch = threading.Event()
     handle["_switch"] = stop_switch
 
+    def _more() -> list[str]:
+        with _LOCK:
+            late = list(handle["steer"])
+            handle["steer"].clear()
+            handle["_closed"] = not late       # From here on steer says no
+            return late
+
     def _run():
         from .sandbox_os import detach_from_user_stop
         detach_from_user_stop()           # Its own stop; the user's stop leaves it be
@@ -84,7 +91,7 @@ def spawn_background(parent_root: Path, profile, scope,
                                steer_queue=handle["steer"],
                                workspace=workspace or _workspace_for(parent_root),
                                stop_with_user=False,
-                               kill_check=stop_switch.is_set)
+                               kill_check=stop_switch.is_set, more=_more)
             handle["summary"] = out.get("summary", "")
             handle["steps"] = out.get("steps")
             handle["changes"] = out.get("changes") or []
@@ -115,7 +122,7 @@ def steer(h_id: str, message: str | None) -> bool:
         return False
     with _LOCK:
         h = _HANDLES.get(h_id)
-        if h is None or h["status"] != "running":
+        if h is None or h["status"] != "running" or h.get("_closed"):
             return False
         h["steer"].append(message)
         return True

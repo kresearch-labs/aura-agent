@@ -17,6 +17,7 @@ The receipt records the counts, the coverage and why research stopped.
 """
 from __future__ import annotations
 
+import re
 import urllib.parse
 
 SATURATION = 0.2          # A search with < 20 % new addresses adds little
@@ -29,18 +30,32 @@ MAX_RETHINKS = 2          # Deep mode: re-think notes before giving up on gaps
 KNEE = 4
 
 DEEP_INSTRUCTION = (
-    "[DEEP RESEARCH MODE — the user switched it on] Work like a careful "
+    "[DEEP RESEARCH MODE — the user asked for it] Work like a careful "
     "researcher:\n"
     "1. First write the questions this task needs answered as todo items "
     "(todo_write), then show them to the user with clarify and ask if "
     "anything should be added or dropped.\n"
     "2. For each question find at least two independent sources (different "
     "sites) with web_search and read them with web_crawl.\n"
+    "When the questions don't depend on each other, give them to helpers "
+    "(delegate, several at once) and put their findings together.\n"
     "3. Mark a question done only when its sources are read. Keep going "
     "while questions are open — change your searches when they stop "
     "finding new things.\n"
     "4. Then write the answer, citing only pages you read; say plainly what "
     "stayed uncertain.")
+
+
+_DEEP = re.compile(
+    r"\b(deep|in[- ]depth|thorough|exhaustive|comprehensive)[\s-]+(web\s+)?(research|dive|investigation)\b|"
+    r"\bresearch\b[^.?!\n]{0,60}\b(deeply|thoroughly|in[- ]depth|exhaustively)\b", re.I)
+_NO_DEEP = re.compile(r"\b(no|not|don'?t|without|skip|avoid)\b[^.?!\n]{0,25}\b(deep|thorough|in[- ]depth)", re.I)
+
+
+def asks_deep(message: str) -> bool:
+    """The user's message asks for deep research in words."""
+    t = str(message or "")
+    return bool(_DEEP.search(t)) and not _NO_DEEP.search(t)
 
 
 def _key(url: str) -> str:

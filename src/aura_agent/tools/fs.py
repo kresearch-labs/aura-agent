@@ -33,6 +33,9 @@ def _check_locked(mediator, root: Path, p: Path) -> None:
     a project workspace these names are the user's own files (a `skills/` or
     `commands/` folder in their code).
     """
+    from ..plan_file import is_plan
+    if getattr(mediator, "root", None) and is_plan(mediator.root, p.resolve()):
+        raise Violation(f"'{p.name}' is the plan: change it with todo_write")
     if getattr(mediator, "same_folder", True) is False:
         return
     try:
@@ -577,12 +580,17 @@ def _through_gate(root: Path, shadow: Path, rel: str, content: str, mediator) ->
     new_tool = rel.startswith("src/aura_agent/tools/") and not (Path(root) / rel).exists()
     asker = getattr(mediator, "approver", None) if mediator is not None else None
     if (is_tcb(rel) or new_tool) and asker is not None:
+        from .. import ask_card as C
         from ..approvals import ask_operator
         approved, _note = ask_operator(
             getattr(mediator, "root", root), asker, "change_own_code",
             {"path": rel}, "G3", rel,
             ("change one of the files that check Aura itself" if is_tcb(rel)
-             else "add a new tool to Aura"), allow_always=False)
+             else "add a new tool to Aura"), allow_always=False,
+            card=C.plain("Change Aura itself?", (
+                "This file checks what Aura may do." if is_tcb(rel) else "It adds a new tool to Aura.")
+                + " The change was asked for in this chat; it is tried on a copy first.",
+                "Change it", "Leave Aura as it is"))
     assist = str(getattr(mediator, "assist", "L2") or "L2")
     r = SelfRepair(root, assist=assist, store=Path(shadow).parent / ".selfrepair").apply_change(
         rel, content, human_approved=approved)

@@ -200,7 +200,7 @@ The run waits, and what runs is checked to be exactly what you approved.
 - Saving a **skill** always asks.
 - Runs with nobody to ask (scheduled, piped) refuse instead of waiting.
 - When the same kind of question has been answered three times in one session, Aura nudges the model to propose saving the permission instead of asking again next session — you still say yes or no.
-- **First writes climb the folder ladder**: the first time Aura writes outside the project it asks where — for this chat, for the project, or refuse. Saved permissions expire (`chat.allow_ttl_days`): reopen an old chat and its earned allowances come back only after one confirm.
+- **First writes climb the folder ladder**: the first time Aura writes outside the project it asks where — for this chat, for the project, or refuse. A yes lasts for the whole chat, also when you open it again (`chat.allow_ttl_days` can make it end after some days). Reading never asks, except in places that hold keys or private data.
 - **🔘 The box (`/sandbox`)** — commands can run in an OS sandbox that only reaches your project; `auto-allow` lets boxed commands run without asking (the box IS the permission; without a box strong enough to trust, they still ask). Installs work inside; refusals name the fix; unattended runs pick the strictest box by themselves.
 </details>
 

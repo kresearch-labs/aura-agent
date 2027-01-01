@@ -250,13 +250,12 @@ def _checkpoint_places(app, chat_id: str = ""):
 
 
 def checkpoints_list(h, app, query) -> None:  # GET checkpoints
-    from ..checkpoints import CKPT_DIR, list_checkpoints
+    from ..checkpoints import list_checkpoints, usable
     rows = []
     root, store = _checkpoint_places(app, str(query.get("chat", "") or ""))
     if root is not None:
-        kept = (store / CKPT_DIR)
         for rec in list_checkpoints(root, store):
-            if not rec.get("tar") or not (kept / rec["tar"]).is_file():
+            if not usable(rec, store):
                 continue              # Too big to copy, or cleared since: nothing to restore
             rows.append({"id": rec.get("id", ""), "label": rec.get("label", ""),
                          "auto": bool(rec.get("auto")), "bytes": rec.get("bytes", 0),

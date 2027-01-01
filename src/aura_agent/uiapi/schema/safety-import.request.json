@@ -11,10 +11,17 @@
       "items": {
         "type": "string",
         "enum": [
-          "text",
           "mcp",
           "keys"
         ]
+      }
+    },
+    "rules": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "string",
+        "maxLength": 2000
       }
     },
     "confirm": {

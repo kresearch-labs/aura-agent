@@ -2,6 +2,8 @@
 Settings›Options (generated from the registry), and Models. -->
 
 <script lang="ts">
+import AskBox from "../lib/parts/AskBox.svelte";
+import { did } from "../lib/undo.svelte";
 import { ask } from "../lib/ask";
 import { featureWords, guardWords, presetWords } from "../lib/words";
 import { fetchApi, hello } from "../lib/api";
@@ -295,6 +297,7 @@ function reviewPrice(model: any) {
     input: parseFloat(i ?? "0"),
     output: parseFloat(o ?? "0"),
   };
+  void confirmPrice();
 }
 
 async function confirmPrice() {
@@ -319,9 +322,8 @@ async function confirmPrice() {
 }
 
 // 9.4 — model depth: use/test/prompt/fallback/localfit/proxy + paste-an-endpoint.
-// Every mutating action sits behind a confirm card; keys never come back out.
+// What costs money or can't be undone asks first; keys never come back out.
 let warnings = $state<any[]>([]);
-let useRow = $state<{ id: string; scope: string } | null>(null);
 let useMsg = $state<any>(null);
 let testOut = $state<any>(null);
 let testPreview = $state<any>(null);
@@ -331,7 +333,6 @@ let fbPick = $state<string[]>([]);
 let fbFault = $state("");
 let fitState = $state<any>(null);
 let proxyState = $state<any>(null);
-let proxyConfirm = $state<boolean | null>(null);
 let proxyBusy = $state(false);
 let addForm = $state<Record<string, string>>({});
 let addWhere = $state("");                      // a provider's name, "" = an address
@@ -379,9 +380,8 @@ function showLocalFit() {
 function showProxy() {
   void jget("/api/v1/models/proxy").then((d) => { proxyState = d; });
 }
-async function confirmProxyChange(enabled: boolean) {
+async function changeProxy(enabled: boolean) {
   if (proxyBusy) return;
-  proxyConfirm = null;
   proxyBusy = true;
   try {
     proxyState = await jpost("/api/v1/models/proxy", { enabled, confirm: true });
@@ -537,17 +537,18 @@ async function setStatusLinePart(part: string, checked: boolean, input: HTMLInpu
   }
 }
 
-let pendingPreset = $state<string | null>(null);
 let featureBusy = $state(false);
 let featureResult = $state<any>(null);
-async function confirmPreset() {
-  const preset = pendingPreset;
-  pendingPreset = null;
-  if (!preset || featureBusy) return;
+async function usePreset(preset: string) {
+  if (featureBusy) return;
   featureBusy = true;
+  featureResult = null;
   try {
     featureResult = await jpost("/api/v1/options", { key: "features.preset", value: preset });
-    if (featureResult?.ok) await load();
+    if (featureResult?.ok) {
+      await load();
+      did(`The set “${preset}” is on.`, doUndo);        // the settings' own undo puts every switch back
+    }
   } finally {
     featureBusy = false;
   }
@@ -594,9 +595,6 @@ $effect(() => {
   }
 });
 
-// undo last change: only through the confirm card, like everything
-// else that rewrites settings.
-let undoConfirm = $state(false);
 let undoSaid = $state("");
 const notifyBlocked = typeof Notification !== "undefined" && Notification.permission === "denied";
 async function doUndo() {
@@ -834,19 +832,13 @@ async function doKeyRemove() {
   }
 }
 
-// grants: revoke runs only after the yes-card (it unsaves a permission).
-let revokeId = $state<string | null>(null);
-async function doRevoke() {
-  if (!revokeId) return;
-  await jpost("/api/v1/safety/grants/revoke", { id: revokeId });
-  revokeId = null;
+// Taking a permission back only makes Aura ask again.
+async function doRevoke(id: string) {
+  await jpost("/api/v1/safety/grants/revoke", { id });
   await load();
 }
 
-// allowed websites: add posts straight away; remove needs the yes-card
-// (removal narrows what the project may reach).
 let siteInput = $state("");
-let siteRem = $state<string | null>(null);
 let siteBusy = $state(false);
 let siteFault = $state("");
 async function addSite() {
@@ -873,11 +865,13 @@ async function setWebAll(on: boolean) {
     await load();
   } finally { siteBusy = false; }
 }
-async function doSiteRemove() {
-  if (!siteRem) return;
-  await jpost("/api/v1/safety/sites/remove", { host: siteRem });
-  siteRem = null;
+async function doSiteRemove(host: string) {
+  const r = await jpost("/api/v1/safety/sites/remove", { host });
   await load();
+  if (r?.ok !== false) did(`${host} was removed.`, async () => {
+    await jpost("/api/v1/safety/sites/add", { host });
+    await load();
+  });
 }
 
 let loginForm = $state({ site: "", user: "", password: "", totp: "" });
@@ -932,7 +926,6 @@ async function doSiteLoginRemove() {
 
 let outPath = $state("");
 let outRes = $state<any>(null);
-let outRem = $state<string | null>(null);
 let outBusy = $state(false);
 async function addOutside(usePicker = false) {
   const path = outPath.trim();
@@ -952,28 +945,28 @@ async function addOutside(usePicker = false) {
     outBusy = false;
   }
 }
-async function doOutsideRemove() {
-  const path = outRem;
-  outRem = null;
-  if (!path || outBusy) return;
+async function doOutsideRemove(path: string) {
+  if (outBusy) return;
   outBusy = true;
   try {
     const r = await jpost("/api/v1/safety/outside/remove", { path });
     outRes = { saved: false, removed: !!r?.ok, err: r?.error ?? "",
                reason: r?.ok ? "" : (r?.note ?? "") };
     await load();
+    if (r?.ok) did(`${path} was removed.`, async () => {
+      await jpost("/api/v1/safety/outside/add", { path });
+      outRes = null;
+      await load();
+    });
   } finally {
     outBusy = false;
   }
 }
 
-// the engine selftest: the button runs behind a confirm card (the real
-// checks can take a while), then the result rows render.
-let selftestConfirm = $state(false);
+// the engine selftest: about ten seconds, changes nothing, then the result rows render.
 let selftestBusy = $state(false);
 let selftestOut = $state<any>(null);
 async function runSelftest() {
-  selftestConfirm = false;
   selftestBusy = true;
   selftestOut = await jpost("/api/v1/safety/selftest", {});
   selftestBusy = false;
@@ -1071,7 +1064,9 @@ let phonePending = $state<{ approval: any; decision: "approve" | "deny" } | null
 let phoneBusy = $state(false);
 let phoneRes = $state<any>(null);
 function reviewPhoneDecision(approval: any, decision: "approve" | "deny") {
-  if (!phoneBusy) phonePending = { approval, decision };
+  if (phoneBusy) return;
+  phonePending = { approval, decision };
+  void confirmPhoneDecision();
 }
 async function confirmPhoneDecision() {
   const pending = phonePending;
@@ -1235,8 +1230,8 @@ function fmtNum(value: unknown): string {
           {/if}
           {#if m.model}
           <div class="nk">
-            {#if ui.currentChatId && !inThisChat(m)}<button class="sk" onclick={() => useRow = { id: m.id || m.name, scope: "chat" }}>Use in this chat</button>{/if}
-            {#if !(m.default ?? (m.id || m.name) === currentModel)}<button class="sk" onclick={() => useRow = { id: m.id || m.name, scope: "default" }}>Use for new chats</button>{/if}
+            {#if ui.currentChatId && !inThisChat(m)}<button class="sk" onclick={() => void doUse({ id: m.id || m.name, scope: "chat" })}>Use in this chat</button>{/if}
+            {#if !(m.default ?? (m.id || m.name) === currentModel)}<button class="sk" onclick={() => void doUse({ id: m.id || m.name, scope: "default" })}>Use for new chats</button>{/if}
             <button class="sk" onclick={() => void testModel(m.id || m.name)}>Test</button>
           </div>
           <details class="fold">
@@ -1259,7 +1254,7 @@ function fmtNum(value: unknown): string {
             <button class="sk" aria-label={`Maker's settings — maker settings ${m.id || m.name}`}
                     onclick={() => void reviewMaker(m)}>Maker's settings</button>
             <button class="sk" aria-label={`Use as helper — use helper ${m.id || m.name}`}
-                    onclick={() => helperConfirm = { id: m.id || m.name, name: m.name }}>Use as helper</button>
+                    onclick={() => { helperConfirm = { id: m.id || m.name, name: m.name }; void confirmHelper(); }}>Use as helper</button>
             <button class="sk" aria-label={`check helper ${m.id || m.name}`}
                     onclick={() => void reviewHelperTest(m)}>Check helper</button>
           </div>
@@ -1280,19 +1275,9 @@ function fmtNum(value: unknown): string {
       {#if searching}
         <button class="sk" onclick={() => { optQ = ""; findOrder = []; }}>Clear</button>
       {/if}
-      <button class="sk ubtn" onclick={() => { undoSaid = ""; undoConfirm = true; }}>Undo last change</button>
+      <button class="sk ubtn" onclick={() => { undoSaid = ""; void doUndo(); }}>Undo last change</button>
     </div>
     {#if undoSaid}<div class="sm" role="status">{undoSaid}</div>{/if}
-    {#if undoConfirm}
-      <div class="ecard" use:ask role="alertdialog" aria-label="undo the last change">
-        <div class="etitle">Undo the last change?</div>
-        <div class="sm">This undoes your last option change. Nothing else changes.</div>
-        <div class="ebtns">
-          <button class="accb" onclick={() => { undoConfirm = false; void doUndo(); }}>Yes — undo</button>
-          <button class="dis" onclick={() => undoConfirm = false}>Cancel</button>
-        </div>
-      </div>
-    {/if}
     {#if optionFault}<div class="sm" role="alert">{optionFault}</div>{/if}
     {#if searching}
       {#if shown.length}<div class="sec" role="region" aria-label="settings found">{@render optionRows(shown)}</div>{/if}
@@ -1332,7 +1317,7 @@ function fmtNum(value: unknown): string {
         {#each featurePresets as preset}
           <div class="orow setrow">
             <button class={preset.active ? "accb" : "dis"} aria-label={`${preset.name}${preset.active ? " — in use" : ""} — use ${preset.name} features preset`}
-                    disabled={featureBusy} onclick={() => { featureResult = null; pendingPreset = preset.name; }}>
+                    disabled={featureBusy} onclick={() => void usePreset(preset.name)}>
               {preset.name}{preset.active ? " — in use" : ""}
             </button>
             <span class="sm">{presetWords(preset.features)}</span>
@@ -1341,17 +1326,6 @@ function fmtNum(value: unknown): string {
         {/if}
         {#if featureResult?.message}<div class="sm" role="status">{featureResult.message}</div>{/if}
         {#if featureResult?.error}<div class="sm" role="alert">{featureResult.error}</div>{/if}
-        {#if pendingPreset}
-          <div class="ecard" use:ask role="alertdialog" aria-label="review features preset">
-            <div class="etitle">Use the {pendingPreset} set?</div>
-            <div class="sm">This replaces your feature switches. Safety does not change.</div>
-            <div class="ebtns">
-              <button class="accb" aria-label="confirm features preset" disabled={featureBusy} onclick={confirmPreset}>Use this set</button>
-              <button class="dis" aria-label="cancel features preset" disabled={featureBusy}
-                      onclick={() => pendingPreset = null}>Cancel</button>
-            </div>
-          </div>
-        {/if}
       </div>
     {/if}
     {#if !searching}
@@ -1376,17 +1350,7 @@ function fmtNum(value: unknown): string {
           <span class="sm">{updates.how_to} <a class="inlink" href={updates.page} target="_blank" rel="noreferrer">Open the download page</a></span>
         {/if}
       {/if}
-      {#if pendingUpdate}
-        <div class="ecard" use:ask role="alertdialog" aria-label="update Aura preview">
-          <div class="etitle">{pendingUpdate.operation === "rollback" ? "Roll back" : "Update"} Aura to {pendingUpdate.latest}?</div>
-          <div class="sm">Aura checks that the download is the published one. Nothing changes until you say yes.</div>
-          <div class="ebtns">
-            <button class="accb" aria-label={pendingUpdate.operation === "rollback" ? "confirm rollback" : "confirm update"}
-                    disabled={updateBusy} onclick={confirmUpdate}>{pendingUpdate.operation === "rollback" ? "Roll back" : "Update"}</button>
-            <button class="dis" aria-label="cancel update" disabled={updateBusy} onclick={() => { pendingUpdate = null; }}>Cancel</button>
-          </div>
-        </div>
-      {/if}
+      {#if pendingUpdate}<AskBox label="update Aura preview" title={`${pendingUpdate.operation === "rollback" ? "Go back to" : "Update to"} Aura ${pendingUpdate.latest}?`} about="Aura checks that the download is the published one. Your chats, settings and keys stay." yes={pendingUpdate.operation === "rollback" ? "Go back" : "Update"} no="Not now" yesLabel={pendingUpdate.operation === "rollback" ? "confirm rollback" : "confirm update"} noLabel="cancel update" busy={updateBusy} onyes={confirmUpdate} onno={() => pendingUpdate = null} />{/if}
       {#if updateResult}
         <div class="sm" role="status">{updateResult.text}</div>
         {#if updateResult.restart}<div class="sm">Restart Aura to use the changed installation.</div>{/if}
@@ -1453,7 +1417,7 @@ function fmtNum(value: unknown): string {
         <div class="orow">
           <div class="ohead">
             <span class="okey">{g.words || `${g.tool} → ${g.target}`}</span>
-            <button class="sk" onclick={() => revokeId = g.id} aria-label={`revoke ${g.id}`}>Revoke</button>
+            <button class="sk" onclick={() => void doRevoke(g.id)} aria-label={`revoke ${g.id}`}>Revoke</button>
           </div>
           <span class="sm">{g.scope === "project" ? "in this project" : g.scope}{g.expires ? ` · ends ${new Date(g.expires * 1000).toLocaleString()}` : ""}</span>
         </div>
@@ -1489,7 +1453,7 @@ function fmtNum(value: unknown): string {
         <div class="orow">
           <div class="ohead">
             <span class="okey mono">{host}</span>
-            <button class="sk" onclick={() => siteRem = host} aria-label={`remove ${host}`}>Remove</button>
+            <button class="sk" onclick={() => void doSiteRemove(host)} aria-label={`remove ${host}`}>Remove</button>
           </div>
         </div>
       {:else}
@@ -1514,24 +1478,10 @@ function fmtNum(value: unknown): string {
           {/if}
           <div class="ebtns">
             <button class="accb" aria-label={`turn scope proxy ${proxyState.running ? "off" : "on"}`}
-                    disabled={proxyBusy} onclick={() => proxyConfirm = !proxyState.running}>
+                    disabled={proxyBusy} onclick={() => void changeProxy(!proxyState.running)}>
               Turn {proxyState.running ? "off" : "on"}
             </button>
             <button class="dis" onclick={() => proxyState = null}>Close</button>
-          </div>
-        </div>
-      {/if}
-      {#if proxyConfirm !== null}
-        <div class="ecard" use:ask role="alertdialog" aria-label="confirm scope proxy change">
-          <div class="etitle">Turn the website filter {proxyConfirm ? "on" : "off"}?</div>
-          <div class="sm">{proxyConfirm
-            ? "Commands in the safe box then reach only the websites allowed above."
-            : "It starts again by itself with the next command that runs in the safe box."}</div>
-          <div class="ebtns">
-            <button class="accb" disabled={proxyBusy} onclick={() => void confirmProxyChange(proxyConfirm!)}>
-              Yes — turn {proxyConfirm ? "on" : "off"}
-            </button>
-            <button class="dis" disabled={proxyBusy} onclick={() => proxyConfirm = null}>Cancel</button>
           </div>
         </div>
       {/if}
@@ -1550,7 +1500,7 @@ function fmtNum(value: unknown): string {
         <div class="orow">
           <div class="ohead">
             <span class="okey mono">{folder}</span>
-            <button class="sk" onclick={() => outRem = folder} aria-label={`remove outside folder ${folder}`}>Remove</button>
+            <button class="sk" onclick={() => void doOutsideRemove(folder)} aria-label={`remove outside folder ${folder}`}>Remove</button>
           </div>
         </div>
       {:else}
@@ -1676,7 +1626,7 @@ function fmtNum(value: unknown): string {
             <span class="sr-only">{d.ok ? (d.note ? "worth knowing" : "fine") : "needs attention"}</span></span>
           {#if d.say ?? d.detail}<span class="sm">{d.say ?? d.detail}</span>{/if}
           {#if d.fixable && !d.ok}
-            <button class="sk fixbtn" onclick={() => { fixResult = null; fixRow = d; }} aria-label={`Fix this — fix ${d.name}`}>Fix this</button>
+            <button class="sk fixbtn" onclick={() => { fixResult = null; fixRow = d; void doNativeFix(); }} aria-label={`Fix this — fix ${d.name}`}>Fix this</button>
           {:else if d.to}
             <button class="sk fixbtn" onclick={() => openCheck(d.to)}>{d.to === "models" ? "Open Models" : "Open Safety and keys"}</button>
           {/if}
@@ -1686,7 +1636,7 @@ function fmtNum(value: unknown): string {
       {/each}
       <div class="ebtns">
         <button class="accb" onclick={checkHealth} disabled={healthBusy}>{healthBusy ? "Checking…" : "Check again"}</button>
-        <button class="sk" data-testid="selftest-run" onclick={() => selftestConfirm = true} disabled={selftestBusy}>
+        <button class="sk" data-testid="selftest-run" onclick={runSelftest} disabled={selftestBusy}>
           {selftestBusy ? "Testing…" : "Test Aura itself"}</button>
       </div>
       {#if healthSaid}<div class="sm" role="status">{healthSaid}</div>{/if}
@@ -1720,110 +1670,13 @@ function fmtNum(value: unknown): string {
       {/if}
     </div>
     {/if}
-    {#if loginRem}
-      <div class="ecard" use:ask role="alertdialog" aria-label="remove site login confirmation">
-        <div class="etitle">Remove the saved login for {loginRem.site}?</div>
-        <div class="sm">Aura forgets the password for {loginRem.user}. Your account on the site doesn't change.</div>
-        <div class="ebtns">
-          <button class="accb" onclick={doSiteLoginRemove} disabled={loginBusy}>Yes — remove</button>
-          <button class="dis" onclick={() => loginRem = null}>Cancel</button>
-        </div>
-      </div>
-    {/if}
-    {#if vaultOp}
-      <div class="ecard" use:ask role="alertdialog" aria-label="keystore change confirmation">
-        <div class="etitle">{vaultOp === "lock" ? "Lock your keys with this password?" : "Remove the password from your keys?"}</div>
-        <div class="sm">{vaultOp === "lock"
-          ? "Aura asks for it once each time it starts, and scheduled jobs can't use your keys until then. If you forget it, the keys are lost."
-          : "Your keys move to this computer's own keychain if it has one, otherwise to a file only you can open."}</div>
-        <div class="ebtns">
-          <button class="accb" onclick={confirmKeystoreChange} disabled={vaultBusy}>Yes — {vaultOp === "lock" ? "lock" : "remove"}</button>
-          <button class="dis" onclick={() => vaultOp = null}>Cancel</button>
-        </div>
-      </div>
-    {/if}
-    {#if keyRem}
-      <div class="ecard" use:ask role="alertdialog" aria-label="remove key confirmation">
-        <div class="etitle">Remove {keyRem.label || keyRem.name}?</div>
-        <div class="sm">Aura forgets this key. What uses it stops working until you add it again.</div>
-        <div class="ebtns">
-          <button class="accb" onclick={doKeyRemove} disabled={keyBusy}>Yes — remove</button>
-          <button class="dis" onclick={() => keyRem = null}>Cancel</button>
-        </div>
-      </div>
-    {/if}
-    {#if keyReplace}
-      <div class="ecard" use:ask role="alertdialog" aria-label="replace key confirmation">
-        <div class="etitle">Replace {keyReplace}?</div>
-        <div class="sm">A key with this name is already saved. The new one takes its place.</div>
-        <div class="ebtns">
-          <button class="accb" onclick={() => { const n = keyReplace; keyReplace = ""; void setKey(n, true); }}>Yes — replace</button>
-          <button class="dis" onclick={() => keyReplace = ""}>Cancel</button>
-        </div>
-      </div>
-    {/if}
-    {#if boxAsk}
-      <div class="ecard" use:ask role="alertdialog" aria-label="get the safe box">
-        <div class="etitle">Get a safe box for commands?</div>
-        <div class="sm">Free, from Microsoft, {safety?.safe_box?.size_mb ?? "…"} MB. It is saved in Aura's own folder; nothing is
-          installed into Windows. Commands can then change only your project folder.</div>
-        <div class="ebtns">
-          <button class="accb" onclick={getSafeBox}>Yes — get it</button>
-          <button class="dis" onclick={() => boxAsk = false}>Cancel</button>
-        </div>
-      </div>
-    {/if}
-    {#if revokeId}
-      <div class="ecard" use:ask role="alertdialog" aria-label="revoke the saved permission">
-        <div class="etitle">Revoke this saved permission?</div>
-        <div class="sm">Its calls will ask again — nothing else moves.</div>
-        <div class="ebtns">
-          <button class="accb" onclick={doRevoke}>Yes — revoke</button>
-          <button class="dis" onclick={() => revokeId = null}>Cancel</button>
-        </div>
-      </div>
-    {/if}
-    {#if siteRem}
-      <div class="ecard" use:ask role="alertdialog" aria-label="remove the allowed website">
-        <div class="etitle">Remove {siteRem} from the allowed sites?</div>
-        <div class="sm">Its pages stop being reachable from this project until it is allowed again.</div>
-        <div class="ebtns">
-          <button class="accb" onclick={doSiteRemove}>Yes — remove</button>
-          <button class="dis" onclick={() => siteRem = null}>Cancel</button>
-        </div>
-      </div>
-    {/if}
-    {#if outRem}
-      <div class="ecard" use:ask role="alertdialog" aria-label="remove the outside folder">
-        <div class="etitle">Remove {outRem} from the saved folders?</div>
-        <div class="sm">Open chats here will ask again before using that folder. No files move or change.</div>
-        <div class="ebtns">
-          <button class="accb" onclick={doOutsideRemove}>Yes — remove</button>
-          <button class="dis" onclick={() => outRem = null}>Cancel</button>
-        </div>
-      </div>
-    {/if}
-    {#if fixRow}
-      <div class="ecard" use:ask role="alertdialog" aria-label="doctor fix">
-        <div class="etitle">Fix {(fixRow.label || fixRow.name).toLowerCase()}?</div>
-        <div class="sm">{fixRow.say ?? fixRow.detail}</div>
-        <div class="sm">Aura repairs what it can, then checks everything again. A damaged file is always kept beside the new one.</div>
-        <div class="ebtns">
-          <button class="accb" onclick={doNativeFix} disabled={fixBusy}>{fixBusy ? "Fixing…" : "Fix it"}</button>
-          <button class="dis" onclick={() => fixRow = null} disabled={fixBusy}>Cancel</button>
-        </div>
-      </div>
-    {/if}
-    {#if selftestConfirm}
-      <div class="ecard" use:ask role="alertdialog" aria-label="run the engine selftest">
-        <div class="etitle">Test Aura itself?</div>
-        <div class="sm">Aura runs its own checks on this computer, without a model or the internet. It takes about ten seconds and changes nothing of yours.</div>
-        <div class="ebtns">
-          <button class="accb" onclick={runSelftest}>Start the test</button>
-          <button class="dis" onclick={() => selftestConfirm = false}>Cancel</button>
-        </div>
-      </div>
-    {/if}
+    {#if loginRem}<AskBox label="remove site login confirmation" title={`Remove the saved login for ${loginRem.site}?`} about={`Aura forgets the password for ${loginRem.user}. Your account on the site doesn't change.`} yes="Remove" danger={true} busy={loginBusy} onyes={doSiteLoginRemove} onno={() => loginRem = null} />{/if}
+    {#if vaultOp}<AskBox label="keystore change confirmation" title={vaultOp === "lock" ? "Lock your keys with this password?" : "Remove the password from your keys?"} about={vaultOp === "lock"
+        ? "Aura asks for it once each time it starts, and scheduled jobs can't use your keys until then. If you forget it, the keys are lost."
+        : "Your keys move to this computer's own keychain if it has one, otherwise to a file only you can open."} yes={vaultOp === "lock" ? "Lock my keys" : "Remove the password"} busy={vaultBusy} onyes={confirmKeystoreChange} onno={() => vaultOp = null} />{/if}
+    {#if keyRem}<AskBox label="remove key confirmation" title={`Remove ${keyRem.label || keyRem.name}?`} about="Aura forgets this key. What uses it stops working until you add it again." yes="Remove" danger={true} busy={keyBusy} onyes={doKeyRemove} onno={() => keyRem = null} />{/if}
+    {#if keyReplace}<AskBox label="replace key confirmation" title={`Replace ${keyReplace}?`} about="A key with this name is already saved. The new one takes its place." yes="Replace" no="Keep the old one" onyes={() => { const n = keyReplace; keyReplace = ""; void setKey(n, true); }} onno={() => keyReplace = ""} />{/if}
+    {#if boxAsk}<AskBox label="get the safe box" title="Get a safe box for commands?" about={`Free, from Microsoft, ${safety?.safe_box?.size_mb ?? "…"} MB. It is saved in Aura's own folder; nothing is installed into Windows. Commands can then change only your project folder.`} yes="Get it" no="Not now" onyes={getSafeBox} onno={() => boxAsk = false} />{/if}
     {#if shows("safety")}
     <div class="sec">
       <div class="lab">Safe box for commands</div>
@@ -1998,23 +1851,13 @@ function fmtNum(value: unknown): string {
           {/if}
         </div>
       {/if}
-      {#if chanPending}
-        <div class="ecard" use:ask role="alertdialog" aria-label={`channel ${chanPending.operation === "setup" ? "setup" : chanPending.operation === "remove" ? "removal" : chanPending.operation} confirmation`}>
-          <div class="etitle">{chanPending.operation === "setup" ? `Connect ${chanName(chanPending.kind)}?`
-            : chanPending.operation === "test" ? (chanPending.kind === "outbox" ? "Write a test message to the file?" : `Send a test message to ${chanName(chanPending.kind)}?`)
-            : `Remove ${chanName(chanPending.kind)}?`}</div>
-          <div class="sm">{chanPending.operation === "setup"
-            ? `${chanWho && chanPending.kind === "telegram" ? `Messages go to the chat with ${chanWho}. ` : ""}Its login goes to your saved keys and is never shown here.`
-            : chanPending.operation === "test"
-              ? (chanPending.kind === "outbox" ? "It stays on this computer." : "A real message goes out now.")
-              : "Aura forgets it and its login. Your other chat apps stay."}</div>
-          <div class="ebtns">
-            <button class="accb" aria-label={`confirm channel ${chanPending.operation === "setup" ? "setup" : chanPending.operation === "remove" ? "removal" : chanPending.operation}`}
-                    onclick={confirmChannelAction} disabled={chanBusy}>Yes — continue</button>
-            <button class="dis" aria-label="cancel channel action" onclick={() => chanPending = null} disabled={chanBusy}>Cancel</button>
-          </div>
-        </div>
-      {/if}
+      {#if chanPending}<AskBox label={`channel ${chanPending.operation === "remove" ? "removal" : chanPending.operation} confirmation`} title={chanPending.operation === "setup" ? `Connect ${chanName(chanPending.kind)}?`
+          : chanPending.operation === "test" ? (chanPending.kind === "outbox" ? "Write a test message to the file?" : `Send a test message to ${chanName(chanPending.kind)}?`)
+          : `Remove ${chanName(chanPending.kind)}?`} about={chanPending.operation === "setup"
+          ? `${chanWho && chanPending.kind === "telegram" ? `Messages go to the chat with ${chanWho}. ` : ""}Its login goes to your saved keys and is never shown here.`
+          : chanPending.operation === "test"
+            ? (chanPending.kind === "outbox" ? "It stays on this computer." : "A real message goes out now.")
+            : "Aura forgets it and its login. Your other chat apps stay."} yes={chanPending.operation === "setup" ? "Connect" : chanPending.operation === "test" ? "Send it" : "Remove"} danger={chanPending.operation === "remove"} yesLabel={`confirm channel ${chanPending.operation === "remove" ? "removal" : chanPending.operation}`} noLabel="cancel channel action" busy={chanBusy} onyes={confirmChannelAction} onno={() => chanPending = null} />{/if}
       <div class="ecard calm" role="region" aria-label="phone approvals">
         <div class="etitle">Answer from your phone, or here</div>
         <div class="sm">Accept or deny here is the same answer as in a terminal. Your phone is not contacted.</div>
@@ -2042,20 +1885,6 @@ function fmtNum(value: unknown): string {
             : phoneRes.error || "Your answer was not saved."}</div>
         {/if}
       </div>
-      {#if phonePending}
-        <div class="ecard" use:ask role="alertdialog" aria-label="phone approval confirmation">
-          <div class="etitle">{phonePending.decision === "approve" ? "Accept" : "Deny"} this request?</div>
-          <div class="sm">{phonePending.approval.tool} → {phonePending.approval.target}.
-            Your answer counts for this one request. Your safety settings don't change.</div>
-          <div class="ebtns">
-            <button class={phonePending.decision === "approve" ? "accb" : "dis"}
-                    aria-label="confirm phone approval" onclick={confirmPhoneDecision} disabled={phoneBusy}>
-              Yes — {phonePending.decision === "approve" ? "accept once" : "deny"}
-            </button>
-            <button class="dis" aria-label="cancel phone approval" onclick={() => phonePending = null} disabled={phoneBusy}>Cancel</button>
-          </div>
-        </div>
-      {/if}
     </div>
     {/if}
   </div>
@@ -2213,17 +2042,7 @@ function fmtNum(value: unknown): string {
           <button class="sk fixbtn" aria-label="review context warning" onclick={() => warningReview = w}>Review the fix</button>
         </div>
       {/each}
-      {#if warningReview}
-        <div class="ecard" use:ask role="alertdialog" aria-label="context warning fix">
-          <div class="etitle">Choose a model with a workable context window</div>
-          <div class="efix">{warningReview.text}</div>
-          <div class="sm">Choose a model below, or add one that can read more at once. Aura can't raise the provider's limit.</div>
-          <div class="ebtns">
-            <button class="accb" onclick={() => { document.getElementById(modelListId)?.scrollIntoView(); warningReview = null; }}>Review model choices</button>
-            <button class="dis" onclick={() => warningReview = null}>Dismiss</button>
-          </div>
-        </div>
-      {/if}
+      {#if warningReview}<AskBox label="context warning fix" title="Choose a model that can read more at once" about={`${warningReview.text} Aura can't raise the provider's limit.`} yes="Show me the models" no="Not now" onyes={() => { document.getElementById(modelListId)?.scrollIntoView(); warningReview = null; }} onno={() => warningReview = null} />{/if}
       <div id={modelListId}>
       {#each modelsUsed as m}
 {@render modelCard(m)}
@@ -2239,31 +2058,10 @@ function fmtNum(value: unknown): string {
         </details>
       {/if}
       </div>
-      {#if pendingPrice}
-        <div class="ecard" use:ask role="alertdialog" aria-label="confirm model price">
-          <div class="etitle">Set the price for {pendingPrice.name}?</div>
-          <div class="efix mono">${pendingPrice.input}/million input tokens · ${pendingPrice.output}/million output tokens</div>
-          <div class="sm">Aura uses this price to show what your tasks cost. The provider is not contacted.</div>
-          <div class="ebtns">
-            <button class="accb" onclick={confirmPrice} disabled={priceBusy}>Yes — set the price</button>
-            <button class="dis" onclick={() => pendingPrice = null} disabled={priceBusy}>Cancel</button>
-          </div>
-        </div>
-      {/if}
       {#if priceFault}
         <div class="ecard" role="alert">
           <div class="etitle">The model price was not saved</div>
           <div class="efix">{priceFault}</div>
-        </div>
-      {/if}
-      {#if useRow}
-        <div class="ecard" use:ask role="alertdialog" aria-label="confirm model use">
-          <div class="etitle">{useRow.scope === "chat" ? `Use ${useRow.id} in this chat?` : `Use ${useRow.id} for new chats?`}</div>
-          <div class="sm">{useRow.scope === "chat" ? "takes effect from this chat's next turn" : "chats you already have keep their own model"}</div>
-          <div class="ebtns">
-            <button class="accb" onclick={() => { const r = useRow; useRow = null; if (r) void doUse(r); }}>Yes</button>
-            <button class="dis" onclick={() => useRow = null}>Cancel</button>
-          </div>
         </div>
       {/if}
       {#if useMsg && !useMsg.ok}
@@ -2273,35 +2071,13 @@ function fmtNum(value: unknown): string {
           <div class="ebtns"><button class="dis" onclick={() => useMsg = null}>Close</button></div>
         </div>
       {/if}
-      {#if makerPreview}
-        <div class="ecard" use:ask role="alertdialog" aria-label="confirm maker settings">
-          <div class="etitle">Use {makerPreview.id}'s maker settings or keep Aura's?</div>
-          <div class="sm">The model's maker suggests these values. Keeping Aura's removes any you saved before for this model.</div>
-          <div class="efix mono">{JSON.stringify(makerPreview.sampling?.values ?? {})}</div>
-          <div class="sm">source: {makerPreview.sampling?.source || "not recorded"}</div>
-          <div class="ebtns">
-            <button class="accb" onclick={() => void confirmMaker("maker")}>Yes — use maker settings</button>
-            <button class="dis" onclick={() => void confirmMaker("aura")}>Keep Aura's settings</button>
-            <button class="dis" onclick={() => makerPreview = null}>Cancel</button>
-          </div>
-        </div>
-      {/if}
+      {#if makerPreview}<AskBox label="confirm maker settings" title={`Which settings should ${makerPreview.id} use?`} about={`The model's maker suggests these values (${makerPreview.sampling?.source || "source not recorded"}). Aura's remove any you saved before for this model.`} exact={JSON.stringify(makerPreview.sampling?.values ?? {})} yes="Use the maker's" also="Keep Aura's" onyes={() => confirmMaker("maker")} onalso={() => confirmMaker("aura")} onno={() => makerPreview = null} />{/if}
       {#if makerResult}
         <div class="ecard" role={makerResult.ok ? "status" : "alert"}>
           <div class="etitle">{makerResult.ok ? "Model sampling settings" : "Model sampling wasn't changed"}</div>
           <div class="efix">{makerResult.error || (makerResult.sampling?.choice === "maker"
             ? "Using the maker's settings for this model." : "Keeping Aura's own prompt and sampling choices.")}</div>
           <div class="ebtns"><button class="dis" onclick={() => makerResult = null}>Close</button></div>
-        </div>
-      {/if}
-      {#if helperConfirm}
-        <div class="ecard" use:ask role="alertdialog" aria-label="confirm helper model">
-          <div class="etitle">Use {helperConfirm.id} as the helper model?</div>
-          <div class="sm">Aura will use this model for the small jobs it hands off.</div>
-          <div class="ebtns">
-            <button class="accb" onclick={() => void confirmHelper()}>Yes — use as helper</button>
-            <button class="dis" onclick={() => helperConfirm = null}>Cancel</button>
-          </div>
         </div>
       {/if}
       {#if helperUseResult}
@@ -2311,18 +2087,7 @@ function fmtNum(value: unknown): string {
           <div class="ebtns"><button class="dis" onclick={() => helperUseResult = null}>Close</button></div>
         </div>
       {/if}
-      {#if helperTestPreview}
-        <div class="ecard" use:ask role="alertdialog" aria-label="confirm helper test">
-          <div class="etitle">Check the helper model?</div>
-          <div class="efix mono">{helperTestPreview.helper?.name || helperTestPreview.helper?.model}</div>
-          <div class="efix mono">estimate: {helperTestPreview.est?.tokens ?? "?"} tokens{helperTestPreview.est?.cost_usd != null ? ` · $${helperTestPreview.est.cost_usd}` : " · cost not recorded"}</div>
-          <div class="sm">Saying yes sends one small request to the model.</div>
-          <div class="ebtns">
-            <button class="accb" onclick={() => void confirmHelperTest()}>Yes — check helper</button>
-            <button class="dis" onclick={() => helperTestPreview = null}>Cancel</button>
-          </div>
-        </div>
-      {/if}
+      {#if helperTestPreview}<AskBox label="confirm helper test" title="Check the helper model?" about="It sends one small request to the model." exact={`${helperTestPreview.helper?.name || helperTestPreview.helper?.model}\n${`estimate: ${helperTestPreview.est?.tokens ?? "?"} tokens${helperTestPreview.est?.cost_usd != null ? ` · $${helperTestPreview.est.cost_usd}` : " · cost not recorded"}`}`} yes="Check it" onyes={confirmHelperTest} onno={() => helperTestPreview = null} />{/if}
       {#if helperTestResult}
         <div class="ecard" role={helperTestResult.ok ? "status" : "alert"}>
           <div class="etitle">helper check: {helperTestResult.helper?.value === "yes" ? "passed" : "failed"}
@@ -2331,17 +2096,7 @@ function fmtNum(value: unknown): string {
           <div class="ebtns"><button class="dis" onclick={() => helperTestResult = null}>Close</button></div>
         </div>
       {/if}
-      {#if testPreview}
-        <div class="ecard" use:ask role="alertdialog" aria-label="confirm model test">
-          <div class="etitle">Test {testPreview.id}?</div>
-          <div class="efix mono">estimate: {testPreview.est?.tokens ?? "?"} tokens{testPreview.est?.cost_usd != null ? ` · $${testPreview.est.cost_usd}` : " · cost not recorded"}{testPreview.est?.note ? ` · ${testPreview.est.note}` : ""}</div>
-          <div class="sm">Saying yes sends one real test request to the model.</div>
-          <div class="ebtns">
-            <button class="accb" onclick={confirmModelTest}>Yes — test now</button>
-            <button class="dis" onclick={() => testPreview = null}>Cancel</button>
-          </div>
-        </div>
-      {/if}
+      {#if testPreview}<AskBox label="confirm model test" title={`Test ${testPreview.id}?`} about="It sends one real request to the model." exact={`estimate: ${testPreview.est?.tokens ?? "?"} tokens${testPreview.est?.cost_usd != null ? ` · $${testPreview.est.cost_usd}` : " · cost not recorded"}${testPreview.est?.note ? ` · ${testPreview.est.note}` : ""}`} yes="Test it" onyes={confirmModelTest} onno={() => testPreview = null} />{/if}
       {#if testOut}
         <div class="ecard" role="status">
           <div class="etitle">Test — {testOut.ping === "ok" ? "it answered" : "it did not answer"}</div>
@@ -2361,16 +2116,7 @@ function fmtNum(value: unknown): string {
           </div>
         </div>
       {/if}
-      {#if promptResetConfirm}
-        <div class="ecard" use:ask role="alertdialog" aria-label="confirm prompt reset">
-          <div class="etitle">Reset the old tuned prompt copy?</div>
-          <div class="sm">This removes an old changed copy of Aura's instructions. The standard ones stay the same.</div>
-          <div class="ebtns">
-            <button class="accb" onclick={() => void resetPrompt()}>Yes — reset the prompt</button>
-            <button class="dis" onclick={() => promptResetConfirm = false}>Cancel</button>
-          </div>
-        </div>
-      {/if}
+      {#if promptResetConfirm}<AskBox label="confirm prompt reset" title="Delete the old tuned prompt?" about="Aura's own instructions take its place. The old copy can't be brought back." yes="Delete it" danger={true} onyes={resetPrompt} onno={() => promptResetConfirm = false} />{/if}
       {#if fbState}
         <div class="ecard" role="status">
           <div class="etitle">Backup models</div>
@@ -2541,22 +2287,9 @@ function fmtNum(value: unknown): string {
         {#each devOutcome.lines ?? [] as line}<div class="sm devline">{line}</div>{/each}
       {/if}
     </div>
-    {#if devPending}
-      <div class="ecard" use:ask role="alertdialog" aria-label={devPending.kind === "record" ? "confirm regression recording" : devPending.kind === "regress-run" ? "confirm regression replay" : devPending.kind === "eval-run" ? "confirm eval run" : "confirm training export"}>
-        <div class="etitle">{devPending.kind === "record" ? "Record this run?" : devPending.kind === "regress-run" ? "Replay this recording?" : devPending.kind === "eval-run" ? "Run these tests with your model?" : "Export the training records?"}</div>
-        {#if devPending.kind === "eval-run"}
-          <div class="efix">Selected: {devPending.tasks.join(", ")}. This uses model calls and saves the results; the full set is not picked by itself.</div>
-        {:else if devPending.kind === "training-export"}
-          <div class="efix">Writes trajectories.jsonl with anything that looks like a secret removed. No training starts.</div>
-        {:else}
-          <div class="efix">{devPending.name}{devPending.kind === "record" ? " uses model calls on a project copy." : " uses only its saved replies."}</div>
-        {/if}
-        <div class="ebtns">
-          <button class="accb" disabled={devBusy} onclick={confirmDeveloperAction}>Yes — continue</button>
-          <button class="dis" disabled={devBusy} onclick={() => devPending = null}>Cancel</button>
-        </div>
-      </div>
-    {/if}
+    {#if devPending}<AskBox label={devPending.kind === "record" ? "confirm regression recording" : devPending.kind === "regress-run" ? "confirm regression replay" : devPending.kind === "eval-run" ? "confirm eval run" : "confirm training export"} title={devPending.kind === "record" ? "Record this run?" : devPending.kind === "regress-run" ? "Replay this recording?" : devPending.kind === "eval-run" ? "Run these tests with your model?" : "Export the training records?"} about={devPending.kind === "eval-run" ? `Selected: ${devPending.tasks.join(", ")}. This uses model calls and saves the results.`
+        : devPending.kind === "training-export" ? "Writes trajectories.jsonl with anything that looks like a secret removed. No training starts."
+        : `${devPending.name}${devPending.kind === "record" ? " uses model calls on a project copy." : " uses only its saved replies."}`} yes={devPending.kind === "record" ? "Record" : devPending.kind === "regress-run" ? "Replay" : devPending.kind === "eval-run" ? "Run the tests" : "Export"} busy={devBusy} onyes={confirmDeveloperAction} onno={() => devPending = null} />{/if}
     {#if devBusy}<div class="sm" role="status">{devStep || "Working…"}</div>{/if}
     {#if devFault}<div class="keyfault" role="alert">{devFault}</div>{/if}
     <div class="sec">

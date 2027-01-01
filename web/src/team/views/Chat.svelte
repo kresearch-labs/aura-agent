@@ -2,6 +2,7 @@
      reactions, upload/download, search, typing, mentions. The composer only
      answers with add_messages; read with view_messages. -->
 <script lang="ts">
+  import { askUser } from "../../lib/askUser";
   import { onMount, onDestroy } from "svelte";
   import { get } from "svelte/store";
   import { call } from "../../lib/api/client";
@@ -424,7 +425,7 @@ type Room = { id: number; name: string; kind: "project" | "room" | "dm";
     void pickRoom(openRoom!);
   }
   async function trash(m: Msg) {
-    if (!confirm("delete this message? (it answers \"this message was deleted\")"))
+    if (!(await askUser({ title: "Delete this message?", about: "The others see that a message was deleted.", yes: "Delete", danger: true })))
       return;
     await call("/chat/delete", { msg: m.id }, "POST");
     void pickRoom(openRoom!);

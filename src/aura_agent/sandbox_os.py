@@ -48,6 +48,9 @@ def seatbelt_profile(root: Path, network: bool) -> str:
         "(allow file-write* (subpath %s) (subpath %s) (subpath \"/private/tmp\") "
         "(subpath \"/private/var/folders\") (subpath \"/dev\"))" % (_sb_quote(real), _sb_quote(tmp)),
     ]
+    from .sandbox import allowed_folders
+    rules += ["(allow file-write* (subpath %s))" % _sb_quote(os.path.realpath(d))
+              for d in allowed_folders()]
     if not network:
         rules += ["(deny network-outbound)",
                   "(allow network-outbound (remote unix-socket) (remote ip \"localhost:*\"))"]
@@ -166,7 +169,8 @@ def landlock_preexec(root: Path, network: bool, proxy_port: int | None = None):
     with the network off, TCP may still connect to that one port (Aura's
     site-filtering proxy, netproxy.py)."""
     abi = landlock_abi()
-    writable = [str(Path(root).resolve()), "/tmp", "/dev", "/var/tmp"]
+    from .sandbox import allowed_folders
+    writable = [str(Path(root).resolve()), "/tmp", "/dev", "/var/tmp", *allowed_folders()]
 
     def apply():
         libc = _libc()
@@ -531,17 +535,49 @@ def required() -> bool:
         return False
 
 
+def weaker_box() -> str:
+    """Linux without the strong box: what that means here, in plain words. Else ''."""
+    from .sandbox import _SANDBOX_DISABLED, bwrap_available, bwrap_works, docker_available
+    if not sys.platform.startswith("linux") or os.environ.get("AURA_SANDBOX") == _SANDBOX_DISABLED \
+            or bwrap_works():
+        return ""
+    fix = ("Your system does not let the stronger one (bubblewrap) start." if bwrap_available()
+           else "Installing bubblewrap gives you the stronger one.")
+    abi = landlock_abi()
+    if abi:
+        return ("Commands run in Linux's simpler safe box here: they can change only this project and "
+                "the temp folder, but can read your other files"
+                + ("" if abi >= 4 else " and use the internet") + ". " + fix)
+    return "" if docker_available() else "Commands run without a safe box on this computer. " + fix
+
+
+def weaker_box_once() -> str:
+    """weaker_box(), the first time on this computer only."""
+    text = weaker_box()
+    if not text:
+        return ""
+    from .paths import aura_home
+    told = aura_home() / ".linux-box-told"
+    if told.exists():
+        return ""
+    told.parent.mkdir(parents=True, exist_ok=True)
+    told.touch()
+    return text
+
+
 def describe() -> str:
     """What protects commands on this machine (for doctor and the notice)."""
-    from .sandbox import bwrap_available, docker_available
+    from .sandbox import bwrap_available, bwrap_works, docker_available
     if seatbelt_available():
         return "macOS Seatbelt (writes: project + temp; network off unless allowed)"
-    if bwrap_available():
+    if sys.platform.startswith("linux") and bwrap_works():
         return "bubblewrap (writes: project + /tmp; network off unless allowed)"
     abi = landlock_abi()
     if abi:
         return (f"Landlock v{abi} (writes: project + temp; "
-                + ("TCP off unless allowed)" if abi >= 4 else "network NOT limited — kernel too old)"))
+                + ("TCP off unless allowed)" if abi >= 4 else "network NOT limited — kernel too old)")
+                + (" — bubblewrap, the stronger one, is installed, but this system does not let it start"
+                   if bwrap_available() else ""))
     if os.name == "nt":
         from . import sandbox_win as SW
         if SW.ready():

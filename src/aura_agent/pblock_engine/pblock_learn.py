@@ -131,13 +131,27 @@ def _task_ref(task: str) -> str:
     return "task-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
 
 
-def _is_error(content: str) -> bool:
+_READING = frozenset({"read_file", "list_files", "search_files", "web_crawl", "web_search",
+                      "view_image", "symbols", "history_search", "recall", "write_file",
+                      "edit_file", "make_office_file", "notes_read", "delegate"})
+
+
+def _is_error(content: str, tool: str = "") -> bool:
+    """Did this step fail? A result that says how it ended is believed; a
+    page, a file or a listing that merely contains the word "error" is what
+    was asked for, not a failure."""
     c = str(content or "")
-    if re.search(r'"ok":\s*false|"status":\s*"(error|refused|blocked)"', c):
+    head = c[:400]
+    m = re.search(r'\\?"exit_code\\?":\s*(-?\d+)', c)
+    if m:
+        return m.group(1) != "0"
+    if re.search(r'"ok":\s*false|"status":\s*"(error|refused|blocked)"', head):
         return True
-    m = re.search(r'"exit_code":\s*(-?\d+)', c)
-    if m and m.group(1) != "0":
-        return True
+    if re.search(r'"ok":\s*true|"status":\s*("(ok|success|completed)"|200\b)', head):
+        return False
+    if tool in _READING:
+        return bool(re.match(r"\W{0,3}(error\b|refused\b|traceback\b|[\w.]*(Error|Exception|Violation)\b)",
+                             c.strip(), re.I))
     hits = [mk for mk in _ERR_MARKERS if mk != "OM" and mk in c]
     return bool(hits) or bool(re.search(r"\bOM\b", c))
 
@@ -201,7 +215,7 @@ def _events(msgs: list) -> list:
                 break
         if reading and (_is_fragment(reading) or _host_fault(reading)):
             reading = ""
-        out.append({"i": i, "tool": _tool_name(m, msgs), "error": _is_error(content),
+        out.append({"i": i, "tool": _tool_name(m, msgs), "error": _is_error(content, _tool_name(m, msgs)),
                     "summary": _error_line(content), "reading": reading})
     return out
 

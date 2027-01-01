@@ -1,6 +1,7 @@
 <!-- The must-change law (version) still rides every save.
 -->
 <script lang="ts">
+  import { askUser } from "../../lib/askUser";
   import { onDestroy, onMount } from "svelte";
   import { call } from "../../lib/api/client";
   import { editedTaskFields, isCurrentCommentRead, mergeTaskDraft, snapshotLiveTask, type TaskDraft } from "../../lib/task_live";
@@ -233,7 +234,7 @@
   async function deleteComment(cid: number) {
     const tid = taskId;
     if (!tid || !canDeleteOwn || commentBusy) return;
-    if (!confirm("Delete your comment?")) return;
+    if (!(await askUser({ title: "Delete your comment?", about: "This can't be undone.", yes: "Delete", danger: true }))) return;
     const requestEpoch = ++commentMutationEpoch;
     commentBusy = true; commentError = "";
     try {

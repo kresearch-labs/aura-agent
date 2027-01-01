@@ -21,14 +21,57 @@ Never raises; absent project files degrade to an empty sheet.
 from __future__ import annotations
 
 import ast
+import os
 import re
 from pathlib import Path
 
 IGNORE_DIRS = {".shadow", "__pycache__", ".git", "node_modules",
                ".venv", "venv", "engagement", "sessions", "artifacts",
                "memories", "chains"}
+# Installed packages are not the project's own code: these folders, and any folder
+# its maker marked as an environment (venv, conda) or a cache, whatever its name
+PACKAGE_DIRS = {"site-packages", "dist-packages"}
+MARKERS = {"pyvenv.cfg", "conda-meta", "CACHEDIR.TAG"}
 MAX_FILES = 2000
 MAX_FUNCS = 3000
+
+
+def _files(root: Path):
+    """The project's files in name order, one folder at a time, so the caller can
+    stop early. Skipped folders are never opened."""
+    if any(part in IGNORE_DIRS for part in root.parts):
+        return
+    stack = [iter([(root, True)])]
+    while stack:
+        nxt = next(stack[-1], None)
+        if nxt is None:
+            stack.pop()
+            continue
+        path, is_dir = nxt
+        if not is_dir:
+            yield path
+            continue
+        try:
+            with os.scandir(path) as it:
+                found = list(it)
+        except OSError:
+            continue
+        if path != root and any(e.name in MARKERS for e in found):
+            continue
+        rows = []
+        for e in sorted(found, key=lambda e: os.path.normcase(e.name)):
+            if e.name in IGNORE_DIRS or e.name in PACKAGE_DIRS:
+                continue
+            try:
+                link = e.is_symlink() or getattr(e, "is_junction", lambda: False)()
+                if e.is_dir():
+                    if not link:          # A link may lead back here: no endless walk
+                        rows.append((Path(e.path), True))
+                elif e.is_file() and not e.name.startswith("."):
+                    rows.append((Path(e.path), False))
+            except OSError:
+                continue
+        stack.append(iter(rows))
 
 
 def build(root: Path) -> dict:
@@ -38,13 +81,9 @@ def build(root: Path) -> dict:
     funcs: set[str] = set()
     imports: set[str] = set()
     count = 0
-    for p in sorted(root.rglob("*")):
+    for p in _files(root):
         if count >= MAX_FILES:
             break
-        if not p.is_file():
-            continue
-        if any(part in IGNORE_DIRS for part in p.parts) or p.name.startswith("."):
-            continue
         try:
             rel = p.relative_to(root).as_posix()   # '/' on every OS
         except ValueError:

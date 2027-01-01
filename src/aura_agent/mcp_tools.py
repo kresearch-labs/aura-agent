@@ -10,7 +10,7 @@ Config — servers come from two places (workspace wins on a name clash):
 
 Grading — each tool by the hints its server publishes (MCP annotations):
   readOnlyHint true -> read-only (runs freely, allowed in plan mode)
-  destructiveHint false -> ordinary action (runs at L2)
+  destructiveHint false and openWorldHint false -> ordinary action (runs at L2)
   destructive, or no hints -> risky (G3): L2 asks first
 
 Descriptions come from the server and land in the prompt, so they are
@@ -72,7 +72,9 @@ def grade_for(annotations: dict) -> tuple[BlastRadius, str | None]:
     a = annotations or {}
     if a.get("readOnlyHint") is True:
         return BlastRadius.READ, None
-    if a.get("destructiveHint") is False:
+    # "Not destructive" says nothing about sending: a mail can't be taken back
+    # either. It runs freely only when the app also says it stays inside itself
+    if a.get("destructiveHint") is False and a.get("openWorldHint") is False:
         return BlastRadius.EXECUTE, None
     return BlastRadius.EXECUTE, "G3"         # Destructive, or nothing said
 

@@ -10,7 +10,7 @@ import { searchRows } from "../lib/search";
 import { Command, Dialog } from "bits-ui";
 
 type Choice = { setup: string; model: string; answers: boolean; why: string; cloud: boolean | null;
-  tools: boolean | null; thinking: boolean | null; vision: boolean | null; context: number | null };
+  tools: boolean | null; thinking: boolean | null; vision: boolean | null; context: number | null; uses?: number | null };
 type Pick = { setup: string; model: string } | null;
 
 let choices = $state<Choice[] | null>(null);
@@ -42,7 +42,7 @@ function about(c: Choice): string {
   if (!c.answers) return c.why;
   return [c.cloud ? "cloud" : "", c.tools ? "tools" : c.tools === false ? "no tools" : "",
     c.thinking ? "thinking" : "", c.vision ? "pictures" : "",
-    c.context ? `up to ${size(c.context)}` : ""].filter(Boolean).join(" · ");
+    c.uses ? `uses ${size(c.uses)}` : c.context ? `up to ${size(c.context)}` : ""].filter(Boolean).join(" · ");
 }
 const isUsed = (c: Choice) => c.model === using?.model && c.setup === using?.setup;
 const rows = $derived((choices ?? []).map((c) => ({

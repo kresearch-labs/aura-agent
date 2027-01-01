@@ -1,3 +1,3 @@
 """aura-agent: local-first autonomous AI agent that proves its work."""
 
-__version__ = "0.4.0b2"
+__version__ = "0.4.0b3"

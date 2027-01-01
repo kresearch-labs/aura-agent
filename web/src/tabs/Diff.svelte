@@ -3,6 +3,7 @@ Comment c, undo-step u behind a card, honest limits footer. Data: chat_diff's
 files + hunks; per-hunk POSTs go to /chats/:id/diff/hunk. -->
 
 <script lang="ts">
+import AskBox from "../lib/parts/AskBox.svelte";
 import { untrack } from "svelte";
 import { fetchApi } from "../lib/api";
 import { matchesKey } from "../lib/keys";
@@ -29,36 +30,6 @@ let busy = $state(false);
 let generation = 0;
 let renderedChat: string | undefined;
 let root: HTMLElement;
-
-function confirmDialog(element: HTMLElement, close: () => void) {
-  const previous = document.activeElement as HTMLElement | null;
-  const buttons = () => [...element.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
-  buttons()[0]?.focus();
-  const keydown = (event: KeyboardEvent) => {
-    if (event.key === "Escape") {
-      close(); event.preventDefault(); event.stopPropagation(); return;
-    }
-    if (event.key !== "Tab") return;
-    const items = buttons();
-    const first = items[0];
-    const last = items.at(-1);
-    if (!first || !last) return;
-    if (event.shiftKey && document.activeElement === first) last.focus();
-    else if (!event.shiftKey && document.activeElement === last) first.focus();
-    else return;
-    event.preventDefault();
-  };
-  const contain = (event: FocusEvent) => {
-    if (!element.contains(event.target as Node)) buttons()[0]?.focus();
-  };
-  element.addEventListener("keydown", keydown);
-  document.addEventListener("focusin", contain);
-  return () => {
-    element.removeEventListener("keydown", keydown);
-    document.removeEventListener("focusin", contain);
-    previous?.focus();
-  };
-}
 
 async function responseData(r: Response): Promise<any> {
   const data = await r.json().catch(() => ({}));
@@ -400,20 +371,7 @@ function sides(hunk: Hunk): { before: Line[]; after: Line[] } {
   {/if}
 </div>
 
-{#if undoAsk}
-  <div class="overlay" role="alertdialog" aria-modal="true" aria-label="undo the last edit"
-       {@attach (element) => confirmDialog(element, () => { undoAsk = false; })}>
-    <div class="ucard">
-      <div class="ut">Undo the last edit?</div>
-      <p class="ul what">{undoWords(undoing)}</p>
-      <p class="ul">{note}</p>
-      <div class="ub">
-        <button class="acc" onclick={undoStep} disabled={busy}>Undo</button>
-        <button onclick={() => undoAsk = false} disabled={busy}>Keep everything</button>
-      </div>
-    </div>
-  </div>
-{/if}
+{#if undoAsk}<AskBox label="undo the last edit" title="Undo the last edit?" exact={undoWords(undoing)} about={note} yes="Undo it" busy={busy} onyes={undoStep} onno={() => undoAsk = false} />{/if}
 
 <style>
 .diff-tab { padding: 10px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; container-type: inline-size; }

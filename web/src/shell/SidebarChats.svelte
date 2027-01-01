@@ -3,6 +3,7 @@ opens one; "…" on a row pins, renames, archives or deletes it, also in another
 project; a mark says it works, waits for you, or has an answer you haven't seen. -->
 
 <script lang="ts">
+import AskBox from "../lib/parts/AskBox.svelte";
 import { fetchApi } from "../lib/api";
 import { onMount, tick } from "svelte";
 import { ui, ensureChatTab, closeChatTab } from "../lib/state.svelte";
@@ -299,19 +300,10 @@ function renameKey(e: KeyboardEvent) {
 {#if actionFault}
   <div class="say bad" role="alert"><span>{actionFault}</span><button onclick={() => (actionFault = "")}>Dismiss</button></div>
 {/if}
-{#if asking}
-  <div class="ask" role="alertdialog" aria-label="delete a working chat">
-    <div>Aura is still working in “{asking.title || "(untitled)"}”. Stop it and move the chat to the trash?</div>
-    <span><button class="main" onclick={() => { if (asking) void remove(asking, true); }}>Stop and delete</button>
-      <button onclick={() => (asking = null)}>Keep it</button></span>
-  </div>
-{/if}
-{#if dropping}
-  <div class="ask" role="alertdialog" aria-label={`remove ${dropping.name} from the list`}>
-    <div>Remove “{dropping.name}” from the list? Its chats and notes move to Aura's trash folder.</div>
-    <span><button class="main" onclick={dropProject}>Remove</button><button onclick={() => (dropping = null)}>Cancel</button></span>
-  </div>
-{/if}
+{#if asking}<AskBox label="delete a working chat" title={`Stop and delete “${asking.title || "(untitled)"}”?`} about="Aura is still working in it. It stops, and the chat moves to the trash." yes="Stop and delete"
+  onyes={() => { if (asking) void remove(asking, true); }} onno={() => (asking = null)} />{/if}
+{#if dropping}<AskBox label={`remove ${dropping.name} from the list`} title={`Remove “${dropping.name}” from the list?`} about="Its chats and notes move to Aura's trash folder. Your own files stay where they are." yes="Remove"
+  onyes={dropProject} onno={() => (dropping = null)} />{/if}
 {#if loading}
   <div class="rowdim">Loading…</div>
 {:else if err}

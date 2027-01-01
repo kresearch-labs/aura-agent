@@ -3,6 +3,7 @@
      its default); a custom one can also be renamed or deleted. The hub decides:
      this page only sends the ticks. One person's own exceptions are in Access. -->
 <script lang="ts">
+  import { askUser } from "../../lib/askUser";
   import { call } from "../../lib/api/client";
   import { PERMISSION_GROUPS, type Role } from "../../lib/role_permissions";
   import { TriangleAlert, Plus } from "@lucide/svelte";
@@ -91,7 +92,7 @@
   }
   async function resetDefault() {
     if (!selected?.builtin || busy) return;
-    if (!confirm(`Put ${selected.name} back to its default for everyone with it?`)) return;
+    if (!(await askUser({ title: `Put ${selected.name} back to its default?`, about: "It changes for everyone who has this role.", yes: "Put it back" }))) return;
     busy = true; error = ""; note = "";
     try {
       await call(`/roles/${selected.id}`, { reset: true }, "PATCH");
@@ -103,7 +104,7 @@
   }
   async function deleteRole(role: Role) {
     if (role.builtin || busy) return;
-    if (!confirm(`Delete the role ${role.name}?`)) return;
+    if (!(await askUser({ title: `Delete the role ${role.name}?`, about: "This can't be undone.", yes: "Delete", danger: true }))) return;
     busy = true; error = ""; note = "";
     try {
       await call(`/roles/${role.id}`, {}, "DELETE");

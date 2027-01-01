@@ -4,6 +4,7 @@ messages, or branch from it, both cards too. Data: GET/POST /checkpoints;
 GET /chats/:id; POST /chats/:id/rewind, /fork. -->
 
 <script lang="ts">
+import AskBox from "../lib/parts/AskBox.svelte";
 import { api, fetchApi } from "../lib/api";
 let { chatId = "" }: { chatId?: string } = $props();
 
@@ -20,36 +21,6 @@ let asked = $state<Asked[]>([]);             // the person's own messages, newes
 let older = $state<number | null>(null);     // where the page before these starts
 let chatGeneration = 0;
 let viewedChat = $state("");
-
-function confirmDialog(element: HTMLElement, close: () => void) {
-  const previous = document.activeElement as HTMLElement | null;
-  const buttons = () => [...element.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
-  buttons()[0]?.focus();
-  const keydown = (event: KeyboardEvent) => {
-    if (event.key === "Escape") {
-      close(); event.preventDefault(); event.stopPropagation(); return;
-    }
-    if (event.key !== "Tab") return;
-    const items = buttons();
-    const first = items[0];
-    const last = items.at(-1);
-    if (!first || !last) return;
-    if (event.shiftKey && document.activeElement === first) last.focus();
-    else if (!event.shiftKey && document.activeElement === last) first.focus();
-    else return;
-    event.preventDefault();
-  };
-  const contain = (event: FocusEvent) => {
-    if (!element.contains(event.target as Node)) buttons()[0]?.focus();
-  };
-  element.addEventListener("keydown", keydown);
-  document.addEventListener("focusin", contain);
-  return () => {
-    element.removeEventListener("keydown", keydown);
-    document.removeEventListener("focusin", contain);
-    previous?.focus();
-  };
-}
 
 async function load() {
   const r = await fetchApi(`/api/v1/checkpoints?chat=${encodeURIComponent(chatId)}`, { headers: { "X-Aura-App": "1" } });
@@ -189,7 +160,7 @@ function when(ts: number): string {
             <span class="ll said" title={m.text}>{m.text}</span>
             <span class="lt">{when(m.ts)}</span>
             <button class="rw" aria-label={`Go back to before: ${m.text.slice(0, 60)}`} onclick={() => rewindAsk = m}>Go back</button>
-            <button class="fk" aria-label={`New chat from here, before: ${m.text.slice(0, 60)}`} onclick={() => forkAsk = m}>New chat from here</button>
+            <button class="fk" aria-label={`New chat from here, before: ${m.text.slice(0, 60)}`} onclick={() => { forkAsk = m; void fork(); }}>New chat from here</button>
           </li>
         {/each}
       </ul>
@@ -202,49 +173,11 @@ function when(ts: number): string {
   </div>
 </div>
 
-{#if restoreAsk}
-  <div class="overlay" role="alertdialog" aria-modal="true" aria-label="restore checkpoint"
-       {@attach (element) => confirmDialog(element, () => { restoreAsk = null; })}>
-    <div class="card">
-      <div class="ct">Restore the copy from {when(restoreAsk.ts)}?</div>
-      <p class="cl">Every file in the copy comes back as it was then, over the one you have now. Files made since stay.</p>
-      <div class="cb">
-        <button class="acc" onclick={restore}>Restore</button>
-        <button onclick={() => restoreAsk = null}>Leave it</button>
-      </div>
-    </div>
-  </div>
-{/if}
+{#if restoreAsk}<AskBox label="restore checkpoint" title={`Restore the copy from ${when(restoreAsk.ts)}?`} yes="Restore" onyes={restore} onno={() => restoreAsk = null}
+  about="Every file in the copy comes back as it was then, over the one you have now. Files made since stay." />{/if}
 
-{#if rewindAsk}
-  <div class="overlay" role="alertdialog" aria-modal="true" aria-label="go back in this chat"
-       {@attach (element) => confirmDialog(element, () => { rewindAsk = null; })}>
-    <div class="card">
-      <div class="ct">Go back to before this message?</div>
-      <p class="said">{rewindAsk.text}</p>
-      <p class="cl">That message and everything after it leave the chat; Aura keeps a full copy. Your files stay as they are now.</p>
-      <div class="cb">
-        <button class="acc" onclick={rewind}>Go back</button>
-        <button onclick={() => rewindAsk = null}>Stay</button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-{#if forkAsk}
-  <div class="overlay" role="alertdialog" aria-modal="true" aria-label="new chat from a message"
-       {@attach (element) => confirmDialog(element, () => { forkAsk = null; })}>
-    <div class="card">
-      <div class="ct">Start a new chat from here?</div>
-      <p class="said">{forkAsk.text}</p>
-      <p class="cl">This chat stays as it is. The new one holds everything up to just before that message.</p>
-      <div class="cb">
-        <button class="acc" onclick={fork}>New chat</button>
-        <button onclick={() => forkAsk = null}>Cancel</button>
-      </div>
-    </div>
-  </div>
-{/if}
+{#if rewindAsk}<AskBox label="go back in this chat" title="Go back to before this message?" exact={rewindAsk.text} yes="Go back" onyes={rewind} onno={() => rewindAsk = null}
+  about="That message and everything after it leave the chat; Aura keeps a full copy. Your files stay as they are now." />{/if}
 
 <style>
 .ck-tab { padding: 10px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; }

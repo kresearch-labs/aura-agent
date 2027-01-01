@@ -34,7 +34,10 @@ _BOX_FAIL = re.compile(
     r"dll load failed|importerror: dll|could not load|ssl module|_ssl|certificate verify|"
     r"winerror 5\b|errno 13|eacces|eperm|cannot open shared object|"
     r"could not resolve host|temporary failure in name resolution|getaddrinfo|"
-    r"network is unreachable|failed to establish a new connection|no route to host", re.I)
+    r"network is unreachable|failed to establish a new connection|no route to host|"
+    # the box hides sign-ins and the way to Docker
+    r"cannot connect to the docker daemon|unable to locate credentials|not logged in|"
+    r"login required|no credentials", re.I)
 # The same on a Mac, where the sandbox also refuses to open apps and to give
 # out what the keychain holds (git's sign-in, for one)
 _MAC_BOX_FAIL = re.compile(
@@ -105,6 +108,26 @@ def _outside_why(mediator) -> str:
     return "the user said no — continue another way, never tell them to run it themselves"
 
 
+BLOCKED_ONCE = " — the safe box blocked it. Look for a way"
+
+
+def _another_way_first(mediator, cmd: str) -> bool:
+    """The box blocked this for the first time: Aura tries to do it inside the
+    box before the user is asked. Not for an install or anything else that only
+    works on the computer itself, nor when nobody would be asked."""
+    from ..action_risk import classify
+    from ..sandbox_os import required
+    if required() or getattr(mediator, "assist", "L2") == "L3" \
+            or getattr(mediator, "approver", None) is None \
+            or classify(cmd, getattr(mediator, "work_dir", None))[0] not in ("local", "download"):
+        return False
+    tried = getattr(mediator, "tried_in_box", None)
+    if tried is None or cmd in tried:
+        return False
+    tried.add(cmd)
+    return True
+
+
 def _outside_ok(mediator, args: dict, cmd: str, proc) -> str:
     """'' or why it may run outside the box now: the user's yes (a card), or
     L3 (never asks) with 'Stop it' off."""
@@ -120,19 +143,22 @@ def _outside_ok(mediator, args: dict, cmd: str, proc) -> str:
     last = ((proc.stderr or "") + (proc.stdout or "")).strip().splitlines()
     reason = (last[-1] if last else "blocked")[:160]
 
-    def _always() -> str:
+    from .. import ask_card as C
+
+    def _always() -> None:
         mediator.outside_box_ok = True
         if hasattr(mediator, "_cs"):
             mediator._cs["outside_box_ok"] = True
             mediator.remember_chat_state({"outside_box_ok": True})
-        return "commands run on your computer for the rest of this chat"
     ok, _note = ask_operator(
         mediator.root, approver, "run_command", dict(args or {}, outside_box=True), "G2",
         "outside the safe box",
         f"it was blocked inside the safe box: {reason}",
         heading="Run this on your computer, outside the safe box?",
         hint="the box keeps commands to your project; some installs and tools need more",
-        on_always=_always)
+        allow_always=False, card=C.leave_box(reason))
+    if ok and _note.picked == "chat":
+        _always()
     return "you said yes" if ok else ""
 
 
@@ -151,15 +177,20 @@ def _open_for_user(mediator, args: dict, cmd: str) -> str:
     what = asked_to_open(cmd, cwd)
     if not what:
         return ""
-    if not on_this_computer(what) and getattr(mediator, "assist", "L2") != "L3":
+    # Opening a page is what was asked for. Only after a web page tried to give
+    # Aura instructions does an address need a look: it could carry something out
+    if not on_this_computer(what) and getattr(mediator, "tainted", False):
         approver = getattr(mediator, "approver", None)
         if approver is None:
             raise Violation("nobody is here to say yes to opening a website — give the address in your answer")
+        from .. import ask_card as C
         from ..approvals import ask_operator
         ok, _note = ask_operator(
             mediator.root, approver, "run_command", dict(args or {}, opens=what), "G2", what,
             "it opens in your own browser, where you may be signed in",
-            heading="Open this website in your browser?")
+            heading="Open this website in your browser?",
+            card=C.plain("Open this website?", "A web page in this task tried to give Aura instructions, "
+                         "so check that the address is one you want.", "Open it", "Don't open it"))
         if not ok:
             raise Violation("the user said no to opening it — give the address in your answer")
     problem = open_file(what)
@@ -193,6 +224,7 @@ def register(mediator: Mediator, dispatch: dict,
                     raise Violation(
                         f"banned command token '{tok}' — nobody is at the "
                         "keyboard to allow it; continue another way")
+                from .. import ask_card as C
                 _spec = mediator.tools.get("run_command") or ToolSpec(
                     name="run_command", blast_radius=BlastRadius.EXECUTE,
                     extract_target=lambda a: None)
@@ -202,7 +234,9 @@ def register(mediator: Mediator, dispatch: dict,
                     f"the command uses '{tok}', which this project bans "
                     "(destructive, system-wide); it cannot run unless "
                     "someone allows it",
-                    heading=f"banned token: {tok}")
+                    heading=f"banned token: {tok}",
+                    card=C.plain("Run this anyway?", f"It uses '{tok}', which can harm the whole computer.",
+                                 "Run it", "Don't run it"))
                 break                       # Approved: run it, this once
         if shown := _open_for_user(mediator, args, cmd):
             return shown
@@ -278,7 +312,12 @@ def register(mediator: Mediator, dispatch: dict,
                         "seatbelt" in str(sandbox_note) and _MAC_BOX_FAIL.search(_said))):
                     _cause = box_failure_cause(proc.stdout or "", proc.stderr or "",
                                                sandbox_note or "")
-                    if proc.returncode != 0:
+                    if proc.returncode != 0 and _another_way_first(mediator, cmd):
+                        sandbox_note = (str(sandbox_note) + BLOCKED_ONCE +
+                                        " that stays inside the project first (another folder, "
+                                        "another option). If there is none, run exactly this command "
+                                        "again: Aura then asks the user to run it outside the box")
+                    elif proc.returncode != 0:
                         _again = _outside_ok(mediator, args, cmd, proc)
                         if _again:
                             proc, sandbox_note = run_outside(cmd, _cwd, timeout, _extra_env)

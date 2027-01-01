@@ -1,5 +1,6 @@
 <!-- Profiles.svelte — make, open and delete profiles. -->
 <script lang="ts">
+import AskBox from "../lib/parts/AskBox.svelte";
 import { onMount } from "svelte";
 import { places, loadProfiles, openProfile, createProfile, deleteProfile } from "../lib/places.svelte";
 
@@ -42,14 +43,8 @@ async function remove() {
         </span>
       </div>
     {/each}
-    {#if removing}
-      <div class="ask" role="alertdialog" aria-label={`delete profile ${removing}`}>
-        <div class="name">Delete the profile “{removing}”?</div>
-        <div class="sm">Its chats, projects' notes, models and settings move to Aura's trash folder. Your own project files are not touched.</div>
-        <span class="acts"><button class="main" onclick={remove}>Yes — delete</button>
-          <button onclick={() => (removing = "")}>Cancel</button></span>
-      </div>
-    {/if}
+    {#if removing}<AskBox label={`delete profile ${removing}`} title={`Delete the profile “${removing}”?`} yes="Delete" danger onyes={remove} onno={() => (removing = "")}
+      about="Its chats, projects' notes, models and settings move to Aura's trash folder. Your own project files are not touched." />{/if}
   </section>
   <section>
     <h2>New profile</h2>

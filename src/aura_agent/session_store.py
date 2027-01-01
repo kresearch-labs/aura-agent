@@ -91,6 +91,8 @@ def _scan_record(st: dict, r: dict) -> None:
     if r.get("record") == "flags":
         st["flags"].update(r.get("flags") or {})
         return
+    if r.get("record") == "command":
+        return                               # Not a message
     if r.get("record") == "settings":
         mdl = (r.get("settings") or {}).get("model")
         if mdl and mdl not in use["models"]:

@@ -79,15 +79,31 @@ def form_url(text: str, version: str, os_name: str, model: str = "") -> tuple[st
         body, cut = body[:int(len(body) * .8)], True
 
 
-def feedback_flow(text: str, eng, version: str, profile: str,
-                  model: str = "", consent: bool = True, open_page=None) -> dict:
+def idea_url(text: str, version: str, os_name: str) -> tuple[str, bool]:
+    """(the Ideas page with a new post filled in, whether the text had to be cut)."""
+    from urllib.parse import urlencode
+    from .updater import DEFAULT_REPO
+    words = _scrub(text).strip()
+    title, body, cut = words.splitlines()[0][:70] if words else "", words, False
+    while True:
+        url = f"https://github.com/{DEFAULT_REPO}/discussions/new?" + urlencode(
+            {"category": "ideas", "title": title,
+             "body": body + (" …" if cut else "") + f"\n\nAura v{version} on {os_name}"})
+        if len(url) <= MAX_URL or not body:
+            return url, cut
+        body, cut = body[:int(len(body) * .8)], True
+
+
+def feedback_flow(text: str, eng, version: str, profile: str, model: str = "",
+                  consent: bool = True, open_page=None, idea: bool = False) -> dict:
     """The /feedback flow → {ok, opened, url, cut, saved}."""
     if not consent:
         return {"ok": False}
     os_name = system_name()
     saved = write_bundle(eng, collect_bundle(text=text, eng=eng, version=version,
                                              profile=profile, os_name=os_name))
-    url, cut = form_url(text, version, os_name, model)
+    url, cut = (idea_url(text, version, os_name) if idea
+                else form_url(text, version, os_name, model))
     try:
         import webbrowser
         opened = bool((open_page or webbrowser.open)(url))

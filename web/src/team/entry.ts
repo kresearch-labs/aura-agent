@@ -5,6 +5,7 @@ import { mount } from "svelte";
 import Root from "./Root.svelte";
 import "./tokens.css";
 import "../theme/parts.css";
+import "../theme/question.css";
 import "../lib/prefs";
 
 const target = document.getElementById("app") as HTMLElement;

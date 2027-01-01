@@ -149,6 +149,8 @@ def is_reply(message: str, last_assistant: str = "") -> bool:
         return False
     if _NEW_TARGET.search(text):          # Names a file or address: new work
         return False
+    if not re.search(r"\w", text):        # Only "?", "??", "…": about what is going on
+        return True
     if _REPLY.match(text):
         return True
     # after a question, a short answer — unless it starts new work

@@ -262,6 +262,7 @@ def request(cmd: str, root: Path, cwd: str | None, timeout: float, env: dict,
                "ingress": {"default": "allow", "hostLoopback": "allow"}}
     else:
         net = {"egress": {"default": "deny"}, "ingress": {"default": "deny"}}
+    from .sandbox import allowed_folders
     req = {
         "version": SCHEMA,
         "containment": "processcontainer",
@@ -272,7 +273,7 @@ def request(cmd: str, root: Path, cwd: str | None, timeout: float, env: dict,
             "timeout": max(1, int(timeout * 1000)),
         },
         "filesystem": {
-            "readwritePaths": [str(root), tempfile.gettempdir()],
+            "readwritePaths": [str(root), tempfile.gettempdir(), *allowed_folders()],
             "readonlyPaths": _readable(root),
         },
         "network": net,

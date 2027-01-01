@@ -12,6 +12,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import secrets
 import time
 from pathlib import Path
 
@@ -76,13 +77,20 @@ def tracked(tool, root: Path, shadow: Path, mediator=None):
     return run
 
 
+def _new_id() -> int:
+    """The time in nanoseconds, and different for every edit: a clock that moves
+    only every 1/64 second (Windows) gives quick edits the same time, and undoing
+    one would then close the other."""
+    return time.time_ns() + secrets.randbelow(10_000_000)
+
+
 def _record(shadow: Path, root: Path, path: Path, before: bytes | None, mediator) -> None:
     after = path.read_bytes() if path.is_file() else None
     if after is None or after == before:
         return
     top = root.resolve()
     file = path.relative_to(top).as_posix() if top in path.parents else str(path)
-    _add(shadow, {"id": time.time_ns(), "file": file, "copy": _copy(root),
+    _add(shadow, {"id": _new_id(), "file": file, "copy": _copy(root),
                   "chat": chat_of(mediator),
                   "step": int(getattr(getattr(mediator, "loop", None), "_step", 0) or 0),
                   "before": None if before is None else store(shadow, before),

@@ -461,9 +461,9 @@ def _options() -> list[Option]:
     g, s = _plain("chat.allow_ttl_days")
     out.append(Option("chat.allow_ttl_days", "Chats", "days a chat's allowances stay good",
                       "the always-this-chat grants (allowed files, folders, sites, the box) "
-                      "expire this many days after they were last set — they ask again "
-                      "fresh (0 = never)",
-                      "int", 7, lo=0, hi=3650, getter=g, setter=s,
+                      "last as long as the chat (0, the default); a number = they expire "
+                      "that many days after they were last set",
+                      "int", 0, lo=0, hi=3650, getter=g, setter=s,
                       words=("allowance", "allowances", "grant", "expire", "ttl", "chat", "days")))
     g, s = _plain("look.sidebar")
     out.append(Option("look.sidebar", "Look", "sidebar in fullscreen",

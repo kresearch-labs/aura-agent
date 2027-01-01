@@ -1,6 +1,7 @@
 <!-- LibrarySkills.svelte — your skills, Aura's own, and public ones to add.
 Every skill can be read here before it is trusted, and turned on or off. -->
 <script lang="ts">
+import AskBox from "../lib/parts/AskBox.svelte";
 import "./library.css";
 import Switch from "../shell/Switch.svelte";
 import { ui } from "../lib/state.svelte";
@@ -200,17 +201,9 @@ function about(s: any): string {
   {/if}
   <button class="act strong" disabled={pluginBusy} onclick={() => lookAtPlugin("")}>Choose a folder…</button>
 </div>
-{#if plugin}
-  <div class="reader" role="alertdialog" aria-label="confirm Claude plugin import">
-    <div class="name">{plugin.name} {plugin.version}</div>
-    <div class="sm">{plugin.description}</div>
+{#if plugin}<AskBox label="confirm Claude plugin import" title={`Add ${plugin.name} ${plugin.version}?`} about={plugin.description} yes="Add it" no="Not now" busy={pluginBusy} onyes={importPlugin} onno={() => plugin = null}>
     <div class="sm">Brings: {(plugin.parts ?? []).join(", ") || "nothing Aura can use"}</div>
     {#if plugin.kept_not_run?.length}<div class="sm warn">Copied, but Aura never runs these: {plugin.kept_not_run.join(", ")}</div>{/if}
     {#if plugin.mcp_servers?.length}<div class="sm">Connects these apps once you trust it: {plugin.mcp_servers.join(", ")}</div>{/if}
-    <div class="line">
-      <button class="go accb" onclick={importPlugin} disabled={pluginBusy}>Add it</button>
-      <button class="act" onclick={() => plugin = null} disabled={pluginBusy}>Not now</button>
-    </div>
-  </div>
-{/if}
+  </AskBox>{/if}
 {#if pluginNote}<div class="sm" class:warn={!pluginNote.ok} role="status">{pluginNote.ok ? pluginNote.note : pluginNote.error}</div>{/if}

@@ -4,7 +4,23 @@ Offer project prompts without repeating installation or model setup. -->
 import { fetchApi } from "../lib/api";
 import { onMount } from "svelte";
 
+let { send = async () => {} }: { send?: (text: string) => Promise<unknown> } = $props();
 let examples = $state<string[]>([]);
+let plans = $state<{ name: string; title: string; progress: string }[]>([]);   // started here, not finished
+let busy = $state(false);
+
+// Only the plan's own file is read, and only when the person clicks.
+async function loadPlans() {
+  try {
+    const r = await fetchApi("/api/v1/plans", { headers: { "X-Aura-App": "1" } });
+    if (r.ok) plans = (await r.json())?.plans ?? [];
+  } catch { /* the line is optional */ }
+}
+async function goOn(name: string) {
+  if (busy) return;
+  busy = true;
+  try { await send(`/plan continue ${name}`); } finally { busy = false; }
+}
 
 async function loadExamples() {
   try {
@@ -17,7 +33,7 @@ async function loadExamples() {
   } catch { /* starter prompts are optional; the composer still works */ }
 }
 
-onMount(() => { void loadExamples(); });
+onMount(() => { void loadExamples(); void loadPlans(); });
 
 function useExample(text: string) {
   window.dispatchEvent(new CustomEvent("aura.suggest", { detail: text }));
@@ -29,6 +45,12 @@ function useExample(text: string) {
     <h2>New chat.</h2>
     <p>Say what you need — Aura asks before anything risky, and proves what it claims.</p>
   </div>
+  {#each plans as p (p.name)}
+    <div class="goon" role="group" aria-label={`unfinished plan ${p.title}`}>
+      <span><b>{p.title}</b> <span class="muted">{p.progress}</span></span>
+      <button disabled={busy} onclick={() => goOn(p.name)}>Continue it here</button>
+    </div>
+  {/each}
   {#if examples.length}
     <div class="examples" role="group" aria-label="project starter prompts">
       <div class="sm muted">Start with your project, or type your own below.</div>
@@ -50,6 +72,11 @@ h2 { font: 600 20px/1.25 var(--display); letter-spacing: -.015em; margin: 0 0 6p
 p { margin: 0; font-size: 13.5px; color: var(--text-2); }
 .sm { font-size: 12.5px; }
 .muted { color: var(--muted); }
+.goon { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px;
+  padding: 10px 12px; font-size: 13.5px; border: 1px solid var(--line-2); border-radius: var(--r-card); }
+.goon button { flex: none; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; color: var(--text);
+  background: none; border: 1px solid var(--line-strong); border-radius: 8px; }
+.goon button:hover:not(:disabled) { background: var(--raised-2); }
 .examples { display: grid; gap: 4px; }
 .ex { background: var(--raised-2); border: 1px solid transparent; border-radius: var(--r-card); padding: 9px 12px;
   text-align: left; cursor: pointer; color: var(--text-2); font: inherit; font-size: 13px;

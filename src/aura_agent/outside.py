@@ -25,6 +25,50 @@ _AURA_KEY_FILES = ("keystore.json", "vault.json", "secrets.json")
 _KEY_WORDS = ("secret", "token", "credential", "vault", "keystore", ".key", "password")
 
 
+# Any other file that holds a sign-in, by its name: every program keeps its own
+_LOGIN_FILE = re.compile(
+    r"^\.?(.*(credential|passwd|password|secret|token|oauth|vault).*|auth|hosts|login|session|pgpass"
+    r"|my\.cnf|boto|s3cfg|rclone|.*\.(pem|key|p12|pfx|kdbx))"
+    r"(\.(json|toml|ini|conf|cfg|ya?ml|txt|db|sqlite|xml|lua))?$", re.I)
+_login_seen: tuple[float, str, list[Path]] = (0.0, "", [])
+
+
+def login_files() -> list[Path]:
+    """Files in the home folder's hidden and settings folders whose names say
+    they hold a sign-in (looked up again after a minute)."""
+    global _login_seen
+    import time
+    home = Path.home()
+    if time.monotonic() - _login_seen[0] < 60 and _login_seen[1] == str(home):
+        return _login_seen[2]
+    out, seen = [], 0
+    try:
+        dots = [p for p in home.iterdir() if p.name.startswith(".")]
+    except OSError:
+        dots = []
+    skip = {".cache", ".aura", ".cargo", ".rustup", ".nvm", ".npm", ".pyenv", ".vscode"}
+    deep = [home / ".config", home / ".local" / "share"]
+    places = [p for p in dots if p.is_dir() and p.name not in skip] + deep[1:]
+    for base in deep:
+        try:
+            places += [p for p in base.iterdir() if p.is_dir()]
+        except OSError:
+            pass
+    files = [p for p in dots if p.is_file()]
+    for d in places:
+        try:
+            for p in d.iterdir():
+                seen += 1
+                if seen > 5000:
+                    break
+                files.append(p)
+        except OSError:
+            continue
+    out = [p for p in files if _LOGIN_FILE.match(p.name) and p.is_file() and not p.is_symlink()]
+    _login_seen = (time.monotonic(), str(home), out)
+    return out
+
+
 def never_reason(path: Path) -> str | None:
     """Why `path` may never be used from a chat, or None."""
     p = Path(path).resolve()
@@ -69,16 +113,26 @@ def aura_program(path: Path) -> bool:
         return False
 
 
-def aura_program(path: Path) -> bool:
-    """Inside Aura's own program (its code, guides, templates) — never its
-    data. Readable from a chat: Aura's own instructions point the model at
-    its guides (the pblock training docs); writing there stays refused."""
-    try:
-        here = Path(__file__).resolve().parent         # The aura_agent package
-        Path(path).resolve().relative_to(here)
+def private(path: Path, names_only: bool = False) -> bool:
+    """A place whose content is the user's own business, so even reading it
+    asks first: keys, Aura's data, hidden folders and program data in the home
+    folder (browsers keep sign-ins there), what other programs were started
+    with, another computer, or a folder that holds all of these."""
+    p = Path(path)
+    if str(p).startswith("\\\\") or never_reason(p):
         return True
-    except (ValueError, OSError):
-        return False
+    from .paths import aura_home
+    home, own = Path.home().resolve(), aura_home().resolve()
+    if p == own or own in p.parents:
+        return True
+    if p == home or p in home.parents:
+        return not names_only
+    if home in p.parents:
+        parts = p.relative_to(home).parts
+        return parts[0].startswith(".") or parts[0].lower() in ("appdata", "library")
+    if p.parts[1:2] in (("root",), ("home",), ("Users",)):      # Another person's home
+        return True
+    return p.parts[1:2] == ("proc",) and p.name in ("environ", "cmdline", "mem", "maps")
 
 
 def folder_of(path: Path) -> Path:
@@ -88,6 +142,34 @@ def folder_of(path: Path) -> Path:
     return p if p.is_dir() else p.parent
 
 
+def _desktop_window(title: str, start, folder: bool, types=()) -> tuple[bool, str]:
+    """Linux: the desktop's own chooser (GNOME's zenity, KDE's kdialog). Python's
+    window there is its own drawing, not the one people know; Windows and macOS
+    already open theirs through it. (False, "") = neither is installed."""
+    import shutil
+    import subprocess
+    import sys
+    if not sys.platform.startswith("linux"):
+        return False, ""
+    at = str(Path(start).expanduser().resolve()) if start else str(Path.home())
+    kde = "kde" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+    zenity = ["zenity", "--file-selection", f"--title={title}", f"--filename={at}/",
+              *(["--directory"] if folder else [f"--file-filter={n} | {p}" for n, p in types])]
+    kdialog = ["kdialog", "--title", title,
+               *(["--getexistingdirectory", at] if folder else
+                 ["--getopenfilename", at, "\n".join(f"{p}|{n}" for n, p in types)])]
+    for argv in ([kdialog, zenity] if kde else [zenity, kdialog]):
+        if not shutil.which(argv[0]):
+            continue
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True)
+        except OSError:
+            continue
+        if r.returncode in (0, 1):           # 1 = cancelled; anything else: it couldn't open
+            return True, r.stdout.strip() if r.returncode == 0 else ""
+    return False, ""
+
+
 def pick_folder(start: Path | None = None,
                 title: str = "Choose a folder to allow outside the project") -> Path | None:
     """The engine's native folder dialog; None means the user cancelled.
@@ -95,6 +177,9 @@ def pick_folder(start: Path | None = None,
     Desktop calls this on the engine host. There is deliberately no terminal
     input fallback here: a server request must never park waiting on stdin.
     """
+    done, chosen = _desktop_window(title, start, folder=True)
+    if done:
+        return Path(chosen).expanduser().resolve() if chosen else None
     import tkinter as tk
     from tkinter import filedialog
 
@@ -112,6 +197,9 @@ def pick_folder(start: Path | None = None,
 
 def pick_file(title: str, types: list[tuple[str, str]]) -> Path | None:
     """The same for one file; None means the user cancelled."""
+    done, chosen = _desktop_window(title, None, folder=False, types=types)
+    if done:
+        return Path(chosen).expanduser().resolve() if chosen else None
     import tkinter as tk
     from tkinter import filedialog
 
@@ -207,13 +295,50 @@ def _expand_vars(s: str) -> str:
 _HOME_VARS = ("HOME", "USERPROFILE")
 
 
-def paths_in_command(cmd: str, work: Path) -> list[Path]:
+def paths_in_command(cmd: str, work: Path, start: Path | None = None) -> list[Path]:
     """Paths a shell command names that are outside `work` and not in a
-    system place — the first word (the program) doesn't count."""
+    system place — the first word (the program) doesn't count. `cd` is
+    followed: a relative path means what it means there, and a command that
+    changes something after `cd ..` is outside too. `start`: the folder it
+    begins in, when that isn't `work`."""
+    from .action_risk import _parts, only_reads, program, words
+    out: list[Path] = []
+    here = Path(start or work).resolve()
+    top = Path(work).resolve()
+    for i, part in enumerate(_parts(str(cmd or ""))):
+        if not part.strip():
+            continue
+        w = words(part)
+        moves = program(w) in ("cd", "pushd", "set-location", "chdir")
+        found = _paths_named(part, here, top, skip_first=i == 0)
+        if moves:
+            to = [x for x in w[1:] if x.lower() not in ("/d", "--", "-path")]
+            try:
+                here = (here / os.path.expanduser(_expand_vars(to[0] if to else "~"))).resolve()
+            except (OSError, ValueError):
+                pass
+        elif not only_reads(part) and _counts(here, top):
+            found.append(here)
+        out += [p for p in found if p not in out]
+    return out
+
+
+def _counts(p: Path, work_r: Path) -> bool:
+    """Outside the project, and not a place every command touches anyway."""
+    if p == work_r or work_r in p.parents:
+        return False
+    return not any(p == d or d in p.parents
+                   for d in (x.resolve() for x in _system_dirs() if str(x)))
+
+
+_HTTP_WORDS = {"get", "post", "put", "patch", "delete", "head", "options", "->", "=>"}
+
+
+def _paths_named(cmd: str, work: Path, work_r: Path, skip_first: bool) -> list[Path]:
     # %USERPROFILE%\Downloads, $HOME/x, ${HOME}: a variable is the path it
     # names
     c = _expand_vars(str(cmd or ""))
-    first = c.strip().split(None, 1)[0].strip("\"'") if c.strip() else ""
+    first = c.strip().split(None, 1)[0].strip("\"'") if skip_first and c.strip() else ""
     quoted = _WIN_Q.findall(c)
     bare = _WIN_Q.sub(" ", c)                 # A quoted path isn't read again in pieces
     found: list[str] = quoted + _WIN.findall(bare) + _REL.findall(bare)
@@ -225,25 +350,20 @@ def paths_in_command(cmd: str, work: Path) -> list[Path]:
     # drive — not a "/" between two numbers (arithmetic)
     words = bare.split()
     for i, w in enumerate(words[1:], 1):
-        if w.strip("\"'") == "/" and not (words[i - 1][-1:].isdigit()
+        if w.strip("\"'") == "/" and words[i - 1].strip("\"'(").lower() not in _HTTP_WORDS \
+                and not (words[i - 1][-1:].isdigit()
                                           or (i + 1 < len(words) and words[i + 1][:1].isdigit())):
             found.append("/")
-    work_r = Path(work).resolve()
-    sysd = [d.resolve() for d in _system_dirs() if str(d)]
     out: list[Path] = []
     for raw in found:
         raw = raw.rstrip(".,;:)")
         if not raw or raw == first:
             continue
         try:
-            p = (work_r / os.path.expanduser(raw)).resolve()
+            p = (work / os.path.expanduser(raw)).resolve()
         except (OSError, ValueError):
             continue
-        if p == work_r or work_r in p.parents:
-            continue
-        if any(p == d or d in p.parents for d in sysd):
-            continue
-        if p not in out:
+        if _counts(p, work_r) and p not in out:
             out.append(p)
     return out
 

@@ -1,6 +1,7 @@
 <!-- Admin.svelte — four plain pages. All names, no teasing: Users, Roles, Projects, Hub.
 -->
 <script lang="ts">
+  import { askUser } from "../../lib/askUser";
   import { onDestroy, onMount } from "svelte";
   import { call } from "../../lib/api/client";
   import { route, me } from "../frame/shell_state";
@@ -494,7 +495,7 @@
     const sub = hooks.subscriptions.find((s) => s.id === id);
     if (!sub) return;
     // Every removal is its own deliberate confirmation for the exact row.
-    if (!confirm(`Remove webhook ${sub.url_fp}? Its pending retries stop.`)) return;
+    if (!(await askUser({ title: "Remove this webhook?", exact: sub.url_fp, about: "Its pending retries stop.", yes: "Remove", danger: true }))) return;
     const owner = ++hookEpoch;
     hookDeleteBusy = id; hookRemoveError = "";
     try {
@@ -523,7 +524,7 @@
     if (metricBusy) return;
     // Replacement is always real: the server keeps only the sha256, so no
     // page can ever show the old key again — the confirm says so.
-    if (!confirm("Show a new metrics key? Any key made before stops working."))
+    if (!(await askUser({ title: "Make a new metrics key?", about: "Any key made before stops working.", yes: "Make a new key" })))
       return;
     const owner = ++metricEpoch;
     metricBusy = true; metricError = ""; metricNote = "";
@@ -573,8 +574,8 @@
     if (moveBusyId !== null) return;
     // One deliberate confirm for the exact device; the bundle carries the
     // whole sealed team — anyone without that device's key reads nothing.
-    if (!confirm(`Seal the move bundle for ${device.name} (${device.person_name})? ` +
-        "Carry the downloaded file to the new machine yourself.")) return;
+    if (!(await askUser({ title: `Make the move file for ${device.name}?`,
+        about: `It holds the whole team, locked so only ${device.person_name}'s device can open it. You carry the file to the new computer yourself.`, yes: "Make the file" }))) return;
     const owner = ++moveEpoch;
     moveBusyId = device.id; moveError = ""; moveNote = "";
     try {
@@ -665,7 +666,8 @@
   async function setPassword(id: number) {
     const row = people.find((p) => p.id === id);
     if (!row || !canManageAccount(row, $me.value)) return;
-    const pw = window.prompt(`new password for ${row.name} (hidden once set — pry once more)`);
+    const pw = (await askUser({ title: `Set a new password for ${row.name}?`, about: "They must choose their own at the next sign-in. Tell it to them yourself.",
+      yes: "Set it", input: { label: "new password", secret: true } }));
     if (!pw) return;
     await call(`/people/${id}`, { password: pw, must_change: true }, "PATCH");
     void refresh();
@@ -695,7 +697,7 @@
     if (roleBusy !== null || !isTeamAdministrator($me.value) || isFixedOwner(p)) {
       chooser.value = before; return;
     }
-    if (!confirm(`Change ${p.name}'s team role to ${value}?`)) {
+    if (!(await askUser({ title: `Change ${p.name}'s team role to ${value}?`, about: "It changes what they can see and do.", yes: "Change it" }))) {
       chooser.value = before;
       return;
     }
@@ -716,7 +718,8 @@
     if (roleBusy !== null || !isTeamAdministrator($me.value) || isFixedOwner(p)) {
       chooser.value = before; return;
     }
-    if (!confirm(`${value ? `Assign ${value}` : "Clear the global role"} for ${p.name}?`)) {
+    if (!(await askUser({ title: value ? `Give ${p.name} the role ${value}?` : `Take the global role from ${p.name}?`,
+        about: "It changes what they can see and do.", yes: value ? "Give it" : "Take it away" }))) {
       chooser.value = before;
       return;
     }
@@ -764,7 +767,7 @@
   async function revokeUserSession(p: Person, session: SessionRow) {
     if (sessionDeleting || sessionLoading !== null) return;
     if (!canAdministerSessions(p, $me.value) ||
-        !confirm(`Sign out ${p.name}'s session?`)) return;
+        !(await askUser({ title: `Sign out ${p.name}'s session?`, about: "They can sign in again.", yes: "Sign out" }))) return;
     sessionDeleting = session.token; sessionError = ""; sessionNote = "";
     try {
       await call(`/sessions/${encodeURIComponent(session.token)}`, {}, "DELETE");

@@ -28,12 +28,15 @@ def _os_words() -> str:
 def register(mediator: Mediator, dispatch: dict) -> None:
     from .. import find_way as FW
 
-    def ask(title: str, why: str) -> bool:
+    def ask(title: str, why: str, yes: str = "Look it up") -> bool:
         if mediator.approver is None:
             return False
+        from .. import ask_card as C
         from ..approvals import ask_operator
         ok, _ = ask_operator(mediator.root, mediator.approver, "get", {"what": title}, "G2",
-                             title, why, allow_always=False, heading="find a way")
+                             title, why, allow_always=False, heading="find a way",
+                             card=C.plain(title[:1].upper() + title[1:] + "?", why[:1].upper() + why[1:],
+                                          yes, "Not now"))
         if not ok:
             mediator._get_declined = True     # The user's no ends the search this run
         return ok
@@ -79,7 +82,7 @@ def register(mediator: Mediator, dispatch: dict) -> None:
                            f"{SW.PACKAGE_SIZE / 1e6:.1f} MB from nuget.org (Microsoft's package "
                            "site), SHA-512 checked, nothing installed into Windows — then "
                            "commands may write only in the project and temp, network off "
-                           "unless allowed"):
+                           "unless allowed", "Set it up"):
                     return ("the user said no to setting up a sandbox — don't run it without "
                             "one if they asked for a sandbox; say what's done and stop")
                 try:

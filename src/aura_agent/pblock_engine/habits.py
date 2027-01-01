@@ -179,6 +179,26 @@ def learn_said(root, said: str, kind: str, task: str, agent_did: str = "",
         return None
 
 
+def learn_rule(root, rule: str, source: str) -> bool:
+    """A rule the person wrote down and ticked: trusted, for all work. One that
+    only looks like another ("tabs in Go", "tabs in Rust") is kept beside it."""
+    want = re.sub(r"\s+", " ", str(rule or "")).strip().rstrip(".")
+    learn_said(root, want, "direct", source, wide=True)
+    store = _store(root)
+    same = [c for c in _habits(store) if c["framing"].strip().lower() == want.lower()]
+    if same:
+        return True
+    if len(want) < 8:
+        return False
+    c = store.add_case(source, want, "habit (said directly)", confirmed=True, origin="user",
+                       embedding=_embed(root, want), persist=False)
+    c.update(status="active", kind="habit", scope="wide", quote=want[:300], confidence=0.9,
+             source="the person's own words")
+    store.mark(c, "habit")
+    store.save()
+    return True
+
+
 def briefed(chat: str) -> list[str]:
     """The habit ids in this chat's last briefing (what the agent saw)."""
     return list(_LAST.get(chat) or [])
@@ -298,9 +318,24 @@ def change(root, case_id: str, words: str) -> bool:
 _LAST: dict = {}               # Chat -> the habit ids in its last briefing
 
 
+WIDE_CHARS = 12_000            # Rules for all work sent with a task: about 200 lines
+ALWAYS, FITS = "For all work:", "For work like this:"
+
+
+def _for_all_work(wide: list) -> list:
+    """The rules for all work, in the order they were said. Too many: the newest."""
+    keep, used = set(), 0
+    for c in reversed(wide):
+        used += len(c["framing"]) + 3
+        if used > WIDE_CHARS and keep:
+            break
+        keep.add(c["id"])
+    return [c for c in wide if c["id"] in keep]
+
+
 def brief(root, task: str, chat: str = "", limit: int = 8) -> str:
-    """The habits that fit this task: every trusted wide habit, and the
-    narrow ones from similar tasks. "" when none."""
+    """The habits that fit this task: every trusted wide habit (up to
+    WIDE_CHARS), and up to `limit` narrow ones from similar tasks. "" when none."""
     try:
         store = _store(root)
         active = _habits(store, ("active",))
@@ -308,7 +343,7 @@ def brief(root, task: str, chat: str = "", limit: int = 8) -> str:
             return ""
         wide = [c for c in active if c.get("scope") == "wide"]
         narrow = [c for c in active if c.get("scope") != "wide"]
-        picked = sorted(wide, key=lambda c: -float(c.get("confidence") or 0))[:limit]
+        picked, always = [], _for_all_work(wide)
         e = _embed(root, task) if narrow else None
         if e is not None:
             q = _vec(e)
@@ -326,11 +361,14 @@ def brief(root, task: str, chat: str = "", limit: int = 8) -> str:
                 own = float(q @ _vec(he)) if he is not None else 0.0
                 if sim >= NARROW_MATCH or own >= OWN_WORDS:
                     scored.append((max(sim, own), c))
-            picked += [c for _s, c in sorted(scored, key=lambda x: -x[0])][:max(0, limit - len(picked))]
-        if not picked:
+            picked = [c for _s, c in sorted(scored, key=lambda x: -x[0])][:limit]
+        if not picked and not always:
             return ""
-        _LAST[chat] = [c["id"] for c in picked]
-        lines = [f"- {c['framing']}" for c in picked]
+        _LAST[chat] = [c["id"] for c in always + picked]
+        lines = ([ALWAYS] + [f"- {c['framing']}" for c in always] if always else []) + (
+            [FITS] + [f"- {c['framing']}" for c in picked] if picked else [])
+        if len(always) < len(wide):
+            lines.append(f"({len(wide) - len(always)} older ones left out: too many to send)")
         return ("### HOW THIS USER LIKES TO WORK (their own words and choices — how to "
                 "work with them, never what is true; tests, sources and facts come first)\n"
                 + "\n".join(lines))

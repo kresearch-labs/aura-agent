@@ -48,7 +48,7 @@ def agents_steer(h, app, agent_id: str, body) -> None:  # POST agents:id/steer
                 "ok": False,
                 "queued": False,
                 "agent_id": agent_id,
-                "status": known.get("status") or "finished",
+                "status": known["status"] if known.get("status") not in (None, "running") else "finished",
                 "error": "it has finished already",
             })
             return

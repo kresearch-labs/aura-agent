@@ -48,6 +48,17 @@ def store_get(eng: Path, store: str, fid: str) -> Path:
     return p
 
 
+def _short_name(name: str, room: int = 40) -> str:
+    """A long name loses its middle, never its ending (report.xlsx stays a sheet)."""
+    if len(name) <= room:
+        return name
+    stem, ext = os.path.splitext(name)
+    if len(ext) > 12:                     # Not a real ending
+        stem, ext = name, ""
+    left = room - len(ext) - 2
+    return f"{stem[:left - 10]}__{stem[-10:]}{ext}"
+
+
 def store_put(eng: Path, store: str, name: str, raw: bytes) -> str:
     root = _store_dir(eng, store)
     # the name rides the id: basename it and jail the characters, so a
@@ -55,7 +66,7 @@ def store_put(eng: Path, store: str, name: str, raw: bytes) -> str:
     import re as _re
     safe = _re.sub(r"[^A-Za-z0-9._-]", "_",
                    os.path.basename(str(name).replace("\\\\", "/"))) or "file.bin"
-    fid = f"{int(time.time())}-{binascii.b2a_hex(os.urandom(4)).decode()}-{safe[:40]}"
+    fid = f"{int(time.time())}-{binascii.b2a_hex(os.urandom(4)).decode()}-{_short_name(safe)}"
     p = root / fid
     p.write_bytes(raw)
     return fid

@@ -23,9 +23,12 @@ def register(mediator: Mediator, dispatch: dict) -> None:
     def ask(title: str, why: str) -> bool:
         if mediator.approver is None:
             return False
+        from .. import ask_card as C
         from ..approvals import ask_operator
         ok, _ = ask_operator(mediator.root, mediator.approver, "aura_update", {"what": title}, "G2",
-                             title, why, allow_always=False, heading="update Aura")
+                             title, why, allow_always=False, heading="update Aura",
+                             card=C.plain(title[:1].upper() + title[1:] + "?", why[:1].upper() + why[1:],
+                                          "Go back" if title.startswith("go back") else "Update", "Not now"))
         return ok
 
     def closes_line() -> tuple[list, bool, str]:

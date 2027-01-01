@@ -39,6 +39,13 @@ def language_of(path: str) -> str | None:
     return None
 
 
+def own_dir():
+    """Where Aura keeps the checkers it installs itself: no administrator
+    rights, nothing of the user's changed."""
+    from .paths import aura_home
+    return aura_home() / "checkers"
+
+
 def find_server(lang: str) -> list[str] | None:
     """The first installed command for this language (env AURA_LSP_<LANG>
     overrides, e.g. AURA_LSP_PYTHON="my-server --stdio"; "off" uses none)."""
@@ -49,7 +56,8 @@ def find_server(lang: str) -> list[str] | None:
         import shlex                    # Quoted paths with spaces work on Windows too
         return [t.strip('"\'') for t in shlex.split(env, posix=False)]
     for cmd in SERVERS.get(lang, ((), ()))[1]:
-        exe = shutil.which(cmd[0])
+        exe = shutil.which(cmd[0]) or shutil.which(
+            cmd[0], path=str(own_dir() / "node_modules" / ".bin"))
         if exe:
             return [exe] + cmd[1:]
     if lang == "python":                # Basedpyright added to Aura's own Python

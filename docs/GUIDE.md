@@ -253,10 +253,13 @@ Wikimedia asks of API clients.
   only before actions that can't be undone or reach outside (sending
   messages, `git push`, publishing, deploys, `ssh`, posting data to
   non-local servers); **L3** works on its own and still asks
-  before sending something out of this computer, like `git push`. When it asks, you see the real
-  command or file and answer **y** (once), **a** (always for this exact
-  file or command) or **n**; the run waits, and what runs is checked to be
-  exactly what you approved. `/approvals` lists saved permissions, offers
+  before sending something out of this computer, like `git push`. When it asks, you get one
+  card, the same in the app, the terminal, an editor and on your phone: the
+  question, what will happen, the real command or file, and choices that say
+  what they do ("Just this once", "Allow for this chat", "Push", "Keep it").
+  You can always type what Aura should do instead. For something that can't
+  come back, the safe choice is the main one. The run waits, and what runs is
+  checked to be exactly what you approved. `/approvals` lists saved permissions, offers
   ones you keep saying yes to, and removes them. Irreversible actions can
   never be pre-approved by a saved permission. The agent can propose
   adding or removing one of your standing rules (`constraints.md`), but
@@ -272,10 +275,36 @@ Wikimedia asks of API clients.
   writes outside the project it asks where — add that folder for this
   chat, for the project, or refuse. The chat never moves; the folder is
   remembered per chat (or per profile with `permanent`).
-- **Saved permissions expire** (`chat.allow_ttl_days`, default 7): when
-  you reopen an old chat, its earned allowances (folders, hosts, the
-  box) come back only after one confirm — or a quiet note when they are
-  stale. A "no" always stays remembered.
+- **A yes lasts as long as the button says**: "Just this once" covers that
+  one call. What you allow for the chat (a folder, a site, a key, the box)
+  stays allowed in that chat, also when you open it again, and
+  commands may write in an allowed folder too. `chat.allow_ttl_days` can
+  make them end after some days (default 0: never). A "no" stays too.
+- **Reading doesn't ask**: Aura looks at files and runs commands that only
+  read without a card. Changes, and places that hold keys or private
+  data, still ask or are refused.
+- **Asked by what a command does, not by its name**: a few plain rules
+  cover the clear cases (sending out, wiping a database, installing, closing
+  your programs). Aura also follows a command into what it starts, such as
+  package scripts, Makefile targets, shell files and encoded text, so
+  `npm run release` asks when the script pushes. What can't be read ahead
+  runs in the safe box, which stops it at your project's edge. On a computer
+  without a box it asks, once per script in a chat.
+- **Keys stay hidden from commands**: variables that hold a key, a token or
+  a password are taken out, whatever their name. When a command uses one by
+  name, Aura asks: for this chat, or always in this project. A "no" runs it
+  without the key. In the box, sign-in files in your home folder are hidden
+  too.
+- **Plan mode** (`/plan`): Aura looks around, changes nothing, and ends with
+  a plan, in phases when the work is big. The plan is a checklist file you can
+  open and change before you say `go` (or press Start), and any time later:
+  Aura follows the file as it is. It ticks a step only with what was really
+  done for it, such as "tests passed" or "changed cart.js", and writes "not
+  checked" when there is nothing to show; `/plan check` has it check those.
+  The file also keeps what you decided and what comes next. `/plan open`
+  edits it, `/plan save` moves it into your project, and `/plan continue`
+  goes on with an unfinished one in a new chat, only when you say so. Small
+  work gets no plan.
 - **The box (sandbox)** — `/sandbox`: two switches, **box on/off**
   (commands run inside an OS sandbox that can only touch your project and
   says what it can reach) and **auto-allow** (boxed commands run without
@@ -284,14 +313,16 @@ Wikimedia asks of API clients.
   Installs work inside the box: a
   shared build cache keeps tools' drawers writable and package registries
   stay reachable, so `pip install` and friends succeed on the first try.
-  When something is refused, the card tells the truth — what was blocked,
+  When something is blocked, Aura first looks for a way that stays inside
+  the project; if there is none, the card tells the truth — what was blocked,
   why, and the one-line fix (add the path, allow the host, or run it
   outside once). A model server that isn't listening gets a card offering
   to start it or switch models. Unattended runs (cron, pipes) flip to the
   strictest box automatically and turn questions into honest failures.
-- **Deletes can be undone, or Aura asks** — before a command that can
-  delete or overwrite files, Aura saves a copy of the project. When the
-  folder is too big to copy, it asks you first (not at the never-ask level).
+- **Deletes can be undone, or Aura asks** — before a command that could
+  change files, scripts too, Aura saves a copy of the project (only the files
+  that changed since the last copy). When the folder is too big to copy, a
+  command that deletes asks you first (not at the never-ask level).
 - **Agent self-defense** — tool outputs are secret-scrubbed before they
   enter context, and the scrub fails closed (if it crashes, the output is
   withheld rather than shown raw); output from web pages, files, commands
@@ -663,7 +694,8 @@ Skills you write yourself load from the profile (`~/.aura/profiles/
 
 Eight everyday skills ship with Aura and are used by themselves: a formal
 letter, a budget, a CV, a presentation, a trip plan, meeting notes, comparing
-offers and tidying files. One line says when. `/skills everyday off` stops
+offers and tidying files. One line says when. For bigger work, a skill of
+yours that clearly fits is used the same way. `/skills everyday off` stops
 that; a skill of yours with the same name is used instead. `/skills off <name>`
 stops any one skill without removing it, and `/mcp off <name>` does the same
 for a connected app.

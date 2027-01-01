@@ -1,6 +1,4 @@
-"""onboard.py — onboarding polish (import-agent, rich input).
-
-`aura import-agent [path]`.
+"""onboard.py — rich input and secret entry.
 
 Rich input: @file mentions in REPL lines expand to inline file refs (path +
 first N chars, marked) before the turn reaches the loop; multiline editor mode
@@ -13,79 +11,9 @@ declares it — request built, provider-tolerant fallback kept.
 """
 from __future__ import annotations
 
-import json
 import re
 import time
 from pathlib import Path
-
-AGENT_FILES = ("AGENTS.md", "CLAUDE.md", ".cursorrules",
-               ".github/copilot-instructions.md")
-
-
-# ------------------------------------------------------------- import-agent --
-def find_agent_files(root: Path) -> list[Path]:
-    """Instruction files we understand, existing, in priority order."""
-    out = []
-    for name in AGENT_FILES:
-        p = Path(root) / name
-        if p.is_file():
-            out.append(p)
-    return out
-
-
-def import_agent(dest_eng: Path, source_root: Path) -> dict:
-    """One command: source instruction files → engagement AGENTS.md. Returns
-    {imported: [...], agents_md, profile_hint, merged_chars}. A settings-only
-    source still yields a profile hint — the honest no-files case is empty.
-    """
-    dest_eng = Path(dest_eng)
-    source_root = Path(source_root)
-    found = find_agent_files(source_root)
-    hint = _profile_hint(source_root)
-    if not found:
-        return {"imported": [], "agents_md": None,
-                "profile_hint": hint, "merged_chars": 0}
-    sections: list[str] = []
-    imported: list[str] = []
-    for p in found:
-        body = p.read_text(encoding="utf-8", errors="replace").strip()
-        if not body:
-            continue
-        sections.append(f"<!-- imported from {p.name} -->\n{body}")
-        imported.append(p.name)
-    hint = _profile_hint(source_root)
-    header = (f"<!-- imported by aura import-agent from "
-              f"{source_root} at {time.strftime('%Y-%m-%d %H:%M')} -->")
-    agents_md = dest_eng / "AGENTS.md"
-    if agents_md.exists():
-        existing = agents_md.read_text(encoding="utf-8").strip()
-        if existing:
-            sections.insert(0, existing)   # Never clobber local instructions
-            imported.insert(0, "AGENTS.md (existing, preserved)")
-    merged = header + "\n\n" + "\n\n".join(sections) + "\n"
-    agents_md.write_text(merged, encoding="utf-8")
-    return {"imported": imported, "agents_md": str(agents_md),
-            "profile_hint": hint, "merged_chars": len(merged)}
-
-
-def _profile_hint(root: Path) -> dict | None:
-    """NEVER applied — a hint for `aura model` / `aura setup`."""
-    for name in ("opencode.json", ".opencode.json"):
-        p = Path(root) / name
-        if not p.is_file():
-            continue
-        try:
-            cfg = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        provider = (cfg.get("provider") or {})
-        models = provider.get("models") or {}
-        if models:
-            first = next(iter(models))
-            return {"source": name, "model": first,
-                    "note": "verify endpoint — opencode config shape varies"}
-    return None
-
 
 # -------------------------------------------------------------- rich input --
 def expand_mentions(text: str, eng: Path, budget: int = 600) -> str:

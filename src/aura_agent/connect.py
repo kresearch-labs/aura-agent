@@ -34,7 +34,8 @@ def list_connectable() -> list[tuple[str, dict, str]]:
 
 def model_choices() -> list[dict]:
     """Every model the user can pick now, one group per model setup:
-    {setup, model, answers, why, tools, thinking, vision, cloud, context}.
+    {setup, model, answers, why, tools, thinking, vision, cloud, context, uses}.
+    context: the most the model takes; uses: the size the user saved for it.
     A setup that doesn't answer keeps its own model, marked so; an app nobody
     set up (no model chosen) that is off is left out."""
     from concurrent.futures import ThreadPoolExecutor
@@ -58,10 +59,11 @@ def model_choices() -> list[dict]:
         else:
             ids = [own] if own else []
         why = "" if ok else ("needs its key" if code in (401, 403) else "not answering")
+        sizes = {**(cfg.get("context_sizes") or {}), **({own: cfg["context_length"]} if cfg.get("context_length") else {})}
         for m in ids:
             out.append({"setup": name, "model": m, "answers": ok, "why": why,
                         **{k: None for k in ("tools", "thinking", "vision", "cloud", "context")},
-                        **facts.get(pair, {}).get(m, {})})
+                        **facts.get(pair, {}).get(m, {}), "uses": int(sizes.get(m) or 0) or None})
     return out
 
 

@@ -747,7 +747,7 @@ def _tool_cost(fn: dict) -> str:
     return "free — local tool"
 
 
-def _tool_row(name: str, tl) -> dict:  # per-tool depth
+def _tool_row(name: str, tl) -> dict:  # Per-tool depth
     from ..tool_schemas import SCHEMAS
     fn = SCHEMAS.get(name, {}).get("function", {})
     return {"name": name,
@@ -934,7 +934,7 @@ def commands_open(h, app, body) -> None:  # POST library/commands/open
     _json(h, 200, {"ok": True, "opened": True})
 
 
-def _hooks_state_path(app) -> Path:  # the shared execution switch store
+def _hooks_state_path(app) -> Path:  # The shared execution switch store
     from ..cronops import hooks_state_path
     return hooks_state_path(_eng(app), getattr(app, "workspace", None))
 

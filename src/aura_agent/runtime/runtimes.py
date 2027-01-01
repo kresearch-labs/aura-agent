@@ -226,7 +226,7 @@ class Runtimes:
         """The same chat again, right after close(): it only changed folders, so
         the permissions it had a moment ago stay without a new question."""
         return self._single_open(
-            session.id, lambda: ChatRuntime(self, _session=session, _same_sitting=True))
+            session.id, lambda: ChatRuntime(self, _session=session))
 
     def get(self, chat_id: str) -> ChatRuntime | None:
         with self._registry:

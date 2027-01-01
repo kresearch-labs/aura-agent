@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "./team/tokens.css";
 @import "./theme/desktop.css";
+@import "./theme/question.css";
 
 .panel { border: 1px solid var(--line); padding: 8px; border-radius: 4px; }
 .raised { background: var(--raised); }
@@ -56,10 +57,3 @@
 /* Slim scrollbars everywhere, without the old arrows. */
 * { scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
 
-/* A yes/no card (lib/ask.ts): in the middle of the window, over the page. */
-.askback { position: fixed; inset: 0; z-index: 58; background: rgba(0, 0, 0, .45); }
-.asking.ecard { position: fixed; inset: 0; z-index: 59; margin: auto; width: min(460px, calc(100vw - 32px));
-  height: fit-content; max-height: calc(100vh - 32px); overflow: auto; padding: 18px;
-  background: var(--raised); border: 1px solid var(--line-strong); border-radius: 12px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, .35); }
-.asking.ecard .dis { padding: 6px 14px; border-radius: var(--r-ctl); font-size: 13px; }

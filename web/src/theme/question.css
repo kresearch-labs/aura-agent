@@ -1,0 +1,23 @@
+/* A yes/no card (lib/ask.ts): in the middle of the window, over the page. */
+.askback { position: fixed; inset: 0; z-index: 58; background: rgba(0, 0, 0, .45); }
+.asking.ecard { position: fixed; inset: 0; z-index: 59; margin: auto; width: min(460px, calc(100vw - 32px));
+  height: fit-content; max-height: calc(100vh - 32px); overflow: auto; padding: 18px;
+  background: var(--raised); border: 1px solid var(--line-strong); border-radius: 12px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, .35); }
+
+/* A question (AskBox, the chat's permission card, the Teams app): one look. */
+.qt { font-size: 15px; font-weight: 600; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
+.qa { font-size: 13px; line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; }
+.qx { margin: 0; padding: 9px 11px; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 12.5px/1.5 var(--mono); color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.qb { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.qb button { flex: none; width: auto; margin: 0; min-height: 32px; padding: 6px 14px; font: inherit; font-size: 13px; cursor: pointer; color: var(--text);
+  background: none; border: 1px solid var(--line-strong); border-radius: 8px; }
+.qb button:hover:not(:disabled) { background: var(--bg); }
+.qb button.main { font-weight: 600; color: var(--on-accent); background: var(--accent); border-color: transparent; }
+.qb button.main:hover:not(:disabled) { filter: brightness(1.06); background: var(--accent); }
+.qb button.danger { font-weight: 600; color: var(--err); background: none; border-color: var(--err); }
+.qb button:disabled { opacity: .55; cursor: default; }
+.askbox { display: grid; gap: 10px; }
+.qi { padding: 8px 10px; font: inherit; font-size: 13px; color: var(--text); background: var(--bg);
+  border: 1px solid var(--line-strong); border-radius: 8px; }

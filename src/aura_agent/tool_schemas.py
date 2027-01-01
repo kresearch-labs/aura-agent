@@ -20,7 +20,12 @@ SCHEMAS: dict[str, dict] = {'delegate': {'type': 'function',
                                           'edits its OWN COPY of the project and lists its '
                                           'changes — apply them with helper_apply. '
                                           'background=true returns at once; the result '
-                                          'arrives as a note later (max 3 at a time).',
+                                          'arrives as a note later (max 3 at a time). Use '
+                                          'it when the work has parts that do not need '
+                                          'each other (separate questions to research, '
+                                          'modules to read or build): start one for each '
+                                          'part together, in the background, and do your '
+                                          'own part meanwhile. Not for small steps.',
                            'parameters': {'type': 'object',
                                           'properties': {'task': {'type': 'string'},
                                                          'name': {'type': 'string',
@@ -275,23 +280,22 @@ SCHEMAS: dict[str, dict] = {'delegate': {'type': 'function',
                                          'required': []}}},
  'todo_write': {'type': 'function',
                 'function': {'name': 'todo_write',
-                             'description': 'Only while the user has the plan switch on (/plan on): '
-                                            'maintain the visible plan for a '
-                                            'multi-step task. action=add (text) '
-                                            'creates a pending item; action=status '
-                                            '(id, status) moves it to in_progress or '
-                                            'done; action=clear_done archives finished '
-                                            'items. Mark items done only after the '
-                                            'work really happened.',
+                             'description': (
+                                 "The chat's plan: a checklist file the user sees and can edit. Only when "
+                                 "the user asks for a plan or a checklist, or one is shown to you; other "
+                                 "work needs none. action=make (title, text: the whole plan, '## Phase 1: "
+                                 "name' headings with '- [ ] step' lines) · status (id, status) · add (text, "
+                                 "phase) · edit (id, text) · remove (id) · decision (text: something the user "
+                                 "decided). Tick a step only after its work is done and checked: the file "
+                                 "says what was done for it."),
                              'parameters': {'type': 'object',
                                             'properties': {'action': {'type': 'string',
-                                                                      'enum': ['add',
-                                                                               'status',
+                                                                      'enum': ['make', 'add', 'status',
+                                                                               'edit', 'remove', 'decision',
                                                                                'clear_done']},
-                                                           'text': {'type': 'string',
-                                                                    'description': 'item '
-                                                                                   'text '
-                                                                                   '(add)'},
+                                                           'text': {'type': 'string'},
+                                                           'title': {'type': 'string'},
+                                                           'phase': {'type': 'string'},
                                                            'id': {'type': 'string',
                                                                   'description': 'item '
                                                                                  'id '
@@ -1130,3 +1134,10 @@ def schemas_for(names) -> list[dict]:
 
 def main_agent_schemas() -> list[dict]:
     return schemas_for(MAIN_AGENT_TOOLS)
+
+# What the user could choose instead, shown as buttons when a call needs their OK
+for _n in ("run_command", "process_start", "write_file"):
+    SCHEMAS[_n]["function"]["parameters"]["properties"]["if_no"] = {
+        "type": "array", "items": {"type": "string"}, "maxItems": 2,
+        "description": ("only when this installs, sends, deletes or goes outside the project: up to 2 "
+                        "other ways to reach the goal, a few words each — offered to the user as choices")}

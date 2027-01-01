@@ -19,11 +19,28 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
+import re
 from pathlib import Path
 from typing import Any, Callable
 from .eventlog import log_swallowed
 
 # The mediator whose tool is running now (each chat has its own)
+_KEYS_FILE = "keys_allowed.json"      # Names only, never a value
+
+
+def _saved_keys(root: Path) -> list[str]:
+    try:
+        got = json.loads((Path(root) / _KEYS_FILE).read_text(encoding="utf-8"))
+        return [k for k in got if isinstance(k, str)]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def _save_key(root: Path, name: str) -> None:
+    (Path(root) / _KEYS_FILE).write_text(
+        json.dumps(sorted({*_saved_keys(root), name})), encoding="utf-8")
+
+
 RUNNING: ContextVar[Any] = ContextVar("aura_running_mediator", default=None)
 
 
@@ -208,6 +225,11 @@ class Mediator:
         from .outside import saved as _saved_dirs
         self.outside_ok: set = set(_saved_dirs(engagement_root))
         self.outside_exact: set = set()      # Exact paths (a file on a drive)
+        self.chat_grants: set[str] = set()   # What a yes covers for the whole chat
+        self.keys_ok: set[str] = set()       # Keys this chat's commands may use
+        self._undo_once: list = []           # Takes back what covers the running call only
+        self._picked = ""                    # The choice the user took last
+        self.tried_in_box: set[str] = set()  # Blocked once: the next try asks to run outside
         self._cs: dict = {}                  # Mirror of the chat's recorded state
         self.chat_state_rec = None           # session.record_chat_state, when a chat runs
         # (folder ladder): notebook = the no-project home, where the FIRST
@@ -259,6 +281,83 @@ class Mediator:
         from .sandbox import will_box
         return will_box()
 
+    @staticmethod
+    def _box_offer() -> str | None:
+        """Where a safe box can be had for a click: say so on the card."""
+        import sys
+        if sys.platform != "win32":
+            return None
+        try:
+            from . import sandbox_win as SW
+            if SW.offered() and SW.installed() is None:
+                return ("with the safe box, Aura wouldn't need to ask this: Safety > Get the safe "
+                        "box, or `aura setup safety`")
+        except Exception:                              # noqa: BLE001
+            pass
+        return None
+
+    def _after_yes(self) -> None:
+        """What two of the choices do before the call runs."""
+        if self._picked == "copy":
+            from .checkpoints import create
+            create(getattr(self, "work_dir", None) or self.root, label="before-delete", store=self.root)
+        elif self._picked == "box":
+            from . import sandbox_win as SW
+            try:
+                SW.get(say=lambda *_: None)
+            except Exception as e:                     # noqa: BLE001
+                raise Violation(f"the safe box couldn't be set up ({e}), so the command was not run — "
+                                "tell the user") from None
+
+    def keys_allowed(self) -> set[str]:
+        """The names of the keys commands may use: this chat's, and the project's."""
+        return self.keys_ok | set(_saved_keys(self.root))
+
+    def _ask_keys(self, name: str, args: dict) -> None:
+        """A command that uses a key by its name: hidden unless the user says
+        yes. A no isn't a refusal — it runs without the key."""
+        from .look_inside import names_used
+        from .sandbox import key_names
+        work = getattr(self, "work_dir", None) or self.root
+        cmd = str((args or {}).get("cmd") or "")
+        try:
+            ok = self.keys_allowed()
+            wanted = [k for k in names_used(cmd, work, key_names())
+                      if k not in ok and not k.upper().startswith("AURA_")]
+        except Exception:                              # noqa: BLE001 - not known: stays hidden
+            return
+        for key in wanted:
+            no = ("key", key)
+            if no in self._declined:
+                continue
+            if self.assist == "L3":
+                self.keys_ok.add(key)
+                continue
+            if self.approver is None:
+                continue
+            from . import ask_card as C
+            from .approvals import ask_operator
+
+            def _keep(key=key) -> str:
+                _save_key(self.root, key)
+                return f"commands in this project may use {key}"
+            ok_, note = ask_operator(
+                self.root, self.approver, name, dict(args or {}, key=key), "G2", key,
+                f"the command uses {key}, a key saved on this computer — yes lets this chat's "
+                "commands use it, always lets this project's. A no runs it without the key",
+                heading=f"Let it use {key}?", on_always=_keep, card=C.key(key))
+            if ok_:
+                if getattr(note, "picked", "") == "once":
+                    self._allow_once(self.keys_ok, key)
+                else:
+                    self.keys_ok.add(key)
+                    self._cs_add("granted_keys", key)
+                self._audit(name, args, f"OK_KEY:{key}", None)
+            elif "declined" in note:
+                self._declined.add(no)
+                self.remember_chat_state({"declined": self.declined_serialized()})
+                self._audit(name, args, f"NO_KEY:{key}", None)
+
     def _run_as(self, run: Callable[[dict], Any], args: dict) -> Any:
         """Run a tool with THIS chat's permissions (tools/fs.py _granted)."""
         token = RUNNING.set(self)
@@ -268,11 +367,33 @@ class Mediator:
             RUNNING.reset(token)
 
     def execute(self, name: str, args: dict, run: Callable[[dict], Any]) -> Any:
+        """One call through every check. What the user allowed "just this once"
+        ends with it, whatever happens."""
+        before, self._undo_once = self._undo_once, []
+        try:
+            return self._execute(name, args, run)
+        finally:
+            for undo in self._undo_once:
+                undo()
+            self._undo_once = before
+
+    def _allow_once(self, where: set, what) -> None:
+        if what not in where:
+            where.add(what)
+            self._undo_once.append(lambda: where.discard(what))
+
+    def _execute(self, name: str, args: dict, run: Callable[[dict], Any]) -> Any:
         if self.killed:
             raise Violation("kill switch active (.kill present) — loop halted")
         spec = self.tools.get(name)
         if spec is None:
             raise Violation(f"unknown tool '{name}' — not registered, refused")
+        # What else could be done, in the model's words: choices on the card, never
+        # part of the call itself
+        from .approvals import OTHER, OTHER_WAYS
+        OTHER.set((args or {}).get(OTHER_WAYS))
+        if isinstance(args, dict) and OTHER_WAYS in args:
+            args = {k: v for k, v in args.items() if k != OTHER_WAYS}
         # Changing one of Aura's own settings always asks the user with a card,
         # so it stays possible in plan and discuss mode
         _own_setting = name == "settings_set"
@@ -280,15 +401,15 @@ class Mediator:
         _looks = False
         if self.mode == "plan" and name == "run_command":
             try:
-                from .tui.cells import looking_command
-                _looks = looking_command(str((args or {}).get("cmd") or "")) is not None
+                from .action_risk import only_reads
+                _looks = only_reads(str((args or {}).get("cmd") or ""))
             except Exception:                        # noqa: BLE001
                 _looks = False
         if self.mode == "plan" and name not in self.plan_safe and not _own_setting                 and not _looks:
             self._audit(name, args, "REFUSED_MODE", None)
             raise Violation(f"plan mode: '{name}' isn't available — the user asked for a plan "
-                            "first. Read and look as much as you need, then write the plan in "
-                            "your answer; the user switches to /mode act to have it done")
+                            "first. Read and look as much as you need, then write the plan as "
+                            "numbered steps in your answer; the user starts the work from there")
         # Discuss: the user wants to talk, not to have the work done — reading
         # and searching to understand are fine, nothing that changes anything
         # (files, commands, plans) runs
@@ -297,11 +418,6 @@ class Mediator:
             raise Violation(f"discuss mode: '{name}' would change something — the user only "
                             "wants to talk. Answer in words; if they want it done, say "
                             "/discuss off lets you do it")
-        # A question turn: reading, commands and every other tool run as
-        # usual; only WRITING files is held — asked with a card (below), never
-        # refused outright
-        _question_turn = (getattr(self, "turn_readonly", False)
-                          and spec.blast_radius == BlastRadius.WRITE)
         # Assist levels, as the assist menu describes them: L1 asks before
         # every write/execute (a saved grant can pre-approve) L2 asks only
         # before G3 — can't be undone or reaches outside L3 never asks (what L2
@@ -345,7 +461,9 @@ class Mediator:
         _out = self._outside(name, args)
         if _out is not None:
             folder, path = _out
-            if self.assist == "L3":
+            if self._only_reading(name, args) and not getattr(self, "tainted", False):
+                approved = True                  # Looking changes nothing: no card
+            elif self.assist == "L3":
                 self.outside_ok.add(folder)
             elif self._ask_outside(name, spec, args, folder, path):
                 approved = True
@@ -362,49 +480,65 @@ class Mediator:
                 ask_why = spec.ask_when(args)
             except Exception:
                 ask_why = "this call could not be checked — asking to be safe"
-        if not ask_why and _question_turn:
-            ask_why = ("you asked a question — this would write to your files "
-                       "(yes: do it now)")
         # Commands: asked by WHAT they do, not which site they name. Reading
         # and downloading for the work never ask; running outside code asks
-        # once per task; sending things out asks every time; what the rules
-        # can't read goes to the checker model.
+        # once per task; sending things out asks every time. The command is
+        # followed into the scripts it starts (look_inside.py); what can't be
+        # read there is the safe box's to stop, and asks where there is no box.
         self._grant_for_call = None
-        _always = False
+        _always, _hint, _card = False, None, None
+        from . import ask_card as C
         if not ask_why and name in ("run_command", "process_start") and \
                 not getattr(self, "_by_user", False):
             _grants = getattr(self, "task_grants", None)
             if _grants is None:
                 _grants = self.task_grants = set()
+            _grants = _grants | self.chat_grants
             if str((args or {}).get("network", "")).lower() in ("1", "true", "yes") \
                     and "full-network" not in _grants:
                 ask_why = ("the command asks for the full network, with no filter "
-                           "(yes covers this task)")
+                           "(yes covers this chat)")
                 self._grant_for_call = "full-network"
+                _card = C.network()
             if not ask_why:
-                from .action_risk import classify
-                _kind, _what = classify(str((args or {}).get("cmd") or ""),
-                                        getattr(self, "work_dir", None) or self.root)
+                from .look_inside import judge
+                from .sandbox import fenced
+                _cmd = str((args or {}).get("cmd") or "")
+                try:
+                    _kind, _what, _where = judge(
+                        _cmd, getattr(self, "work_dir", None) or self.root, fenced(self))
+                except Exception:                      # noqa: BLE001 - never a silent yes
+                    _kind, _what, _where = "dark", "Aura couldn't look at what it does", ""
+                _in = f", in {_where}" if _where else ""
+                _once = f"run:{_where or _cmd}:{_what}"
                 if _kind == "send":
-                    ask_why = (f"it sends things out of this computer ({_what}) — "
+                    ask_why = (f"it sends things out of this computer ({_what}{_in}) — "
                                "asked every time")
-                    _always = True
-                elif _kind == "run_outside" and _what not in _grants and self.assist != "L3":
-                    ask_why = (f"it {_what} — outside code that runs on your computer "
+                    _always, _card = True, C.send(_what, _where)
+                elif self.assist == "L3":
+                    pass                               # Works on its own: only sending asks
+                elif _kind == "gone":
+                    ask_why = (f"it wipes something no saved copy brings back ({_what}{_in}) — "
+                               "asked every time")
+                    _always, _card = True, C.wipe(_what, _where)
+                elif _kind == "reaches":
+                    ask_why = f"it changes something outside this project ({_what}{_in})"
+                    _card = C.reaches(_what, _where)
+                elif _kind == "run_outside" and _what not in _grants:
+                    ask_why = (f"it {_what}{_in} — outside code that runs on your computer "
                                "(yes covers this task)")
                     self._grant_for_call = _what
-                elif _kind == "unclear" and self.assist != "L3" \
-                        and ("check:" + str((args or {}).get("cmd"))) not in _grants:
-                    _chk = getattr(self, "checker", None)
-                    _verdict = "ASK: it reaches the network in a way Aura can't read"
-                    if _chk is not None:
-                        try:
-                            _verdict = str(_chk(str((args or {}).get("cmd") or "")) or _verdict)
-                        except Exception:              # noqa: BLE001
-                            pass
-                    if not _verdict.strip().upper().startswith("ALLOW"):
-                        ask_why = _verdict.split(":", 1)[-1].strip() or "the checker wasn't sure"
-                        self._grant_for_call = "check:" + str((args or {}).get("cmd"))
+                    _card = C.outside_code(_what, _where)
+                elif _kind == "computer" and f"close:{_what}" not in _grants:
+                    ask_why = f"it closes {_what} on your computer{_in} (yes covers this chat)"
+                    self._grant_for_call = f"close:{_what}"
+                    _card = C.closes(_what)
+                elif _kind == "dark" and _once not in _grants:
+                    ask_why = (f"{_where or 'this command'}: {_what}, so Aura can't tell beforehand "
+                               "what it changes (yes covers it for this chat)")
+                    self._grant_for_call = _once
+                    _hint = self._box_offer()
+                    _card = C.unseen(_what, _where, bool(_hint))
         # promptware gate: outside text in this task tried to give
         # instructions — commands ask first at every level, full autonomy too
         if not ask_why and getattr(self, "tainted", False):
@@ -415,9 +549,10 @@ class Mediator:
         # a delete or overwrite that no saved copy can bring back (loop.py)
         if not ask_why and self.assist != "L3" and self.no_way_back:
             ask_why = self.no_way_back
+            _card = C.delete(ask_why)
         if ask_why:
             if not self._ask(name, spec, args, None, ask_why,
-                             allow_always=False,
+                             allow_always=False, hint=_hint, card=_card,
                              heading=("needs your OK every time"
                                       if spec.always_ask or _always
                                       else "needs your OK")):
@@ -427,9 +562,20 @@ class Mediator:
                     "and nobody is here to answer — suggest it to the "
                     "operator in your answer instead")
             approved = True
-            if getattr(self, "_grant_for_call", None):   # The yes covers this task
+            self._after_yes()
+            # "Just this once" on a card that also offers the whole chat covers
+            # this call only
+            _short = self._picked == "once" and any(
+                x["id"] == "chat" for x in (_card or {}).get("choices", ()))
+            if getattr(self, "_grant_for_call", None) and not _short:   # The yes covers this task
                 self.task_grants.add(self._grant_for_call)
+                if self._grant_for_call == "full-network" or \
+                        self._grant_for_call.startswith(("run:", "close:")):
+                    self.chat_grants = self.chat_grants | {self._grant_for_call}
+                    self._cs_add("granted_runs", self._grant_for_call)
         self._grant_for_call = None
+        if name in ("run_command", "process_start") and not getattr(self, "_by_user", False):
+            self._ask_keys(name, args)
         if self.assist == "L2" and not approved:
             try:
                 from .autonomy import grade_of as _g
@@ -442,7 +588,9 @@ class Mediator:
                 self._audit(name, args, "OK_BOX:auto-allow", None)
                 approved = True
             elif _is_g3 and self._ask(name, spec, args, "G3",
-                                    "can't be undone or reaches outside"):
+                                    "can't be undone or reaches outside",
+                                    card=(C.reaches(str((args or {}).get("cmd") or "")[:80])
+                                          if name in ("run_command", "process_start") else None)):
                 _is_g3 = False                     # The operator said yes
             if _is_g3:
                 self._audit(name, args, "REFUSED_ASSIST", None)
@@ -586,6 +734,27 @@ class Mediator:
     _PATH_TOOLS = ("list_files", "read_file", "write_file", "edit_file", "search_files",
                    "make_office_file")
 
+    def _only_reading(self, name: str, args: dict) -> bool:
+        """This call can only look, and not at a private place: a reading file
+        tool, or a command made of reading commands."""
+        import os
+        from .outside import paths_in_command, private
+        work = Path(getattr(self, "work_dir", None) or self.root).resolve()
+        if name in ("read_file", "list_files", "search_files"):
+            try:
+                p = (work / os.path.expanduser(str(args.get("path") or "."))).resolve()
+            except (OSError, ValueError):
+                return False
+            return not private(p, names_only=name == "list_files")
+        if name != "run_command":
+            return False
+        from .action_risk import only_reads
+        cmd = str((args or {}).get("cmd") or "")
+        # a pattern or a `cd` can lead somewhere the paths don't show
+        if not only_reads(cmd) or re.search(r"[*?\[]|(^|[;&|]\s*)cd\b", cmd) or args.get("cwd"):
+            return False
+        return not any(private(p) for p in paths_in_command(cmd, work))
+
     def _outside(self, name: str, args: dict):
         """(folder, path) when this file-tool call reaches outside the project
         into a folder not allowed yet; None otherwise (inside, allowed, or a
@@ -600,7 +769,13 @@ class Mediator:
             if any(t.lower() in low for t in getattr(self, "banned_tokens", ())):
                 return None              # The tool refuses it as banned, with that reason
             work = Path(getattr(self, "work_dir", None) or self.root).resolve()
-            for p in paths_in_command(str(args.get("cmd") or ""), work):
+            from .look_inside import shell_texts
+            from .sandbox import fenced
+            texts = shell_texts(str(args.get("cmd") or ""), work)
+            # behind the box a script can't write outside anyway: only what the
+            # command itself names is asked for
+            for p in (p for text, cwd in (texts[:1] if fenced(self) else texts)
+                      for p in paths_in_command(text, work, cwd)):
                 why = never_reason(p)
                 if why:
                     raise Violation(f"the command names '{p}' — it can't be used: {why}")
@@ -649,6 +824,8 @@ class Mediator:
         if key in self._declined:
             return False
 
+        from . import ask_card as C
+
         def _keep() -> str:
             from .engagement import scope_add
             return scope_add(self.root, target)
@@ -656,7 +833,8 @@ class Mediator:
             self.root, self.approver, name, args, "G2", target,
             f"{target} isn't in this project's allowed sites — yes allows it for this "
             "chat, always saves it for the project",
-            allow_always=True, heading="a site outside the list", on_always=_keep)
+            allow_always=True, heading="a site outside the list", on_always=_keep,
+            card=C.site(target))
         if ok:
             if not hasattr(self, "scope_ok"):
                 self.scope_ok = set()
@@ -696,6 +874,7 @@ class Mediator:
         def _keep() -> str:
             save(self.root, folder)
             return f"{folder} saved for this project (/add-dir to see or remove)"
+        from . import ask_card as C
         command = name in ("run_command", "process_start")
         _ladder = self.notebook and not wide and not command
         ok, note = ask_operator(
@@ -708,7 +887,11 @@ class Mediator:
              "for this chat, always saves it for this project"),
             allow_always=not wide, heading=("where should this be written?"
                                             if _ladder else "outside the project"),
-            on_always=_keep)
+            on_always=_keep,
+            card=(C.first_folder(folder) if _ladder else
+                  C.folder(path, folder, wide, name in ("write_file", "edit_file", "make_office_file"),
+                           always=not wide)))
+        once = getattr(note, "picked", "") == "once"
         if ok:
             # A surface may answer redirect:<folder> — the operator named a
             # different place; allow THAT folder and have the model redo the
@@ -730,7 +913,12 @@ class Mediator:
                     f"the user moved this write to {dest} — that folder is "
                     f"allowed for this chat; redo the call with the file "
                     f"placed under {dest} now")
-            if wide and not command:
+            if once:
+                if not wide:
+                    self._allow_once(self.outside_ok, folder)
+                elif not command:
+                    self._allow_once(self.outside_exact, Path(path).resolve())
+            elif wide and not command:
                 self.outside_exact.add(Path(path).resolve())   # This file, for the chat
                 self._cs_add("granted_files", str(Path(path).resolve()))
             elif wide:
@@ -757,8 +945,10 @@ class Mediator:
             self._declined.add(fkey)
             self.remember_chat_state({"declined": self.declined_serialized()})
             self._audit(name, args, "REFUSED_OPERATOR", None)
+            want = note.partition("what they want instead: ")[2]
             raise Violation(f"the user said no to using {folder} — '{path}' was not used. "
-                            "Don't ask again in this chat; tell the user, or continue "
+                            + (f"What they want instead: {want}. " if want else "")
+                            + "Don't ask again in this chat; tell the user, or continue "
                             "another way inside the project")
         self._audit(name, args, "REFUSED_OPERATOR", None)
         raise Violation(f"{note} — '{path}' was not used. Do not retry it; "
@@ -766,7 +956,8 @@ class Mediator:
 
     def _ask(self, name: str, spec: "ToolSpec", args: dict,
              grade: str | None, why: str, allow_always: bool = True,
-             heading: str | None = None) -> bool:
+             heading: str | None = None, hint: str | None = None,
+             card: dict | None = None) -> bool:
         """Put a gated call to the operator. True = run it. A refusal or an
         expired question raises the reason, so the model is told the operator
         said no (and does not just retry).
@@ -806,8 +997,8 @@ class Mediator:
         from .autonomy import AutonomyEngine, budget_exceeded_card, grant_target
         if getattr(self, "_approval_budget", None) is None:
             self._approval_budget = AutonomyEngine()
-        hint = (None if self._approval_budget.approval_budget_ok()
-                else budget_exceeded_card())
+        if not self._approval_budget.approval_budget_ok():
+            hint = hint or budget_exceeded_card()
         detail = None
         if spec.describe is not None:
             try:
@@ -817,10 +1008,14 @@ class Mediator:
         ok, note = ask_operator(self.root, self.approver, name, args, grade,
                                 grant_target(name, args, spec), why,
                                 allow_always=allow_always, detail=detail,
-                                heading=heading, hint=hint)
+                                heading=heading, hint=hint, card=card)
+        self._picked = getattr(note, "picked", "")
         if ok:
             self._audit(name, args, f"OK_APPROVED:{note[:80]}", None)
             return True
+        if self._picked == "show":           # Not a no: they want to see it first
+            self._audit(name, args, "SHOW_FIRST", None)
+            raise Violation(f"not run yet — {note}")
         if "declined" in note:
             self._declined.add(key)
         self._audit(name, args, "REFUSED_OPERATOR", None)

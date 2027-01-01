@@ -72,7 +72,13 @@ def tool_title(name: str, args: dict) -> tuple[str, str]:
     if name == "delegate":
         return "Helper", str(a.get("task", ""))
     if name == "todo_write":
-        return "Plan", str(a.get("text") or a.get("action") or "update")
+        step = re.sub(r"\D", "", str(a.get("id") or ""))
+        if a.get("status") and step:
+            return f"Step {step}", {"in_progress": "started", "done": "done"}.get(
+                str(a["status"]), "waiting")
+        if a.get("action") == "make":
+            return "Plan", str(a.get("title") or "a checklist")
+        return "Plan", str(a.get("text") or "updated")
     if name == "finding_add":
         return "Record result", str(a.get("title", ""))
     if name == "finding_list":

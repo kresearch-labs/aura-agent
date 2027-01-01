@@ -6,6 +6,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from .action_risk import GIT_PUSH
 from .tool_names import BROWSER_RUN, SHELL_TOOLS
 
 
@@ -18,7 +19,7 @@ _G3_VERBS = ("send", "notify", "webhook", "rules_remove")
 # on a remote machine. Local work — editing, rm inside the workspace (auto-
 # checkpointed first), installing packages, git commit — is not.
 _G3_SHELL = [re.compile(p, re.I) for p in (
-    r"\bgit\s+push\b",
+    GIT_PUSH,
     r"\b(npm|yarn|pnpm|cargo|poetry|gem)\s+publish\b",
     r"\btwine\s+upload\b",
     r"\bdocker\s+push\b",

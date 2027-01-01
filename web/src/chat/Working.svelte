@@ -6,6 +6,7 @@ export type Live = {
   since?: number;                                              // the turn's start, ms; unknown when joined midway
   writing?: { words: string; tail: string[]; since: number };  // a step the model is still writing
   waiting?: boolean;                                           // a card waits for the person
+  checking?: boolean;                                          // the answer above is being checked
   stopping?: boolean;
 };
 </script>

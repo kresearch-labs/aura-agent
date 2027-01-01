@@ -206,8 +206,8 @@ COMMANDS: list[CommandSpec] = [
                 "usage: /discuss · /discuss on|off", group="model"),
     CommandSpec("/proof", "check the answer before it's given: re-read what it rests on, run the tests",
                 "usage: /proof · /proof on|off [permanent]", group="model"),
-    CommandSpec("/plan", "a step-by-step plan for this chat — off unless you turn it on",
-                "usage: /plan · /plan on|off [permanent]", group="model"),
+    CommandSpec("/plan", "plan first, then work through it: a checklist file you can edit",
+                "usage: /plan · /plan off · /plan show|open|save|check|continue|close", group="model"),
     CommandSpec("/features", "switch behaviour features on/off; presets",
                 "usage: /features [on|off <name> | preset recommended|minimal|off] [permanent]",
                 group="model"),
@@ -240,8 +240,10 @@ _MERGED = {
     "/mode": ("how Aura works: act, plan or discuss — and how often it asks "
               "(L1 every change · L2 risky steps · L3 works on its own)",
               "usage: /mode · /mode act|plan|discuss · /mode L1|L2|L3"),
-    "/plan": ("plan mode: Aura reads and plans, changes nothing — /plan off goes back to work",
-              "usage: /plan · /plan off"),
+    "/plan": ("plan mode: Aura reads and plans, changes nothing, and writes a checklist file with "
+              "phases — /plan off goes back to work",
+              "usage: /plan · /plan off · /plan show · open (edit it yourself) · save (in your project) · "
+              "check (the steps nobody checked) · continue (an unfinished one, in this chat) · close (stop following it)"),
     "/todos": ("this chat's step-by-step plan list: on or off, and what's on it",
                "usage: /todos · /todos on|off [permanent]"),
     "/rewind": ("go back: the chat to an earlier step, or the files to a saved point",

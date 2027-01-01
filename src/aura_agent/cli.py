@@ -766,9 +766,15 @@ def _terminal_approver(req: dict) -> str:
         print("  " + (ui.accent(ln) if ln.startswith("?") else ui.muted(ln)))
     while True:
         try:
-            ans = parse_answer(input(ui.muted("  approve> ")), req)
+            ans = parse_answer(input(ui.muted("  answer> ")), req)
         except (KeyboardInterrupt, EOFError):
             return "deny"
+        if ans == "other":
+            try:
+                to = input(ui.muted("  the folder to use instead> ")).strip()
+            except (KeyboardInterrupt, EOFError):
+                return "deny"
+            return f"redirect:{to}" if to else "deny"
         if ans is not None:
             return ans
 
@@ -1122,7 +1128,7 @@ def cmd_completion(args) -> str:
     cmds = ["run", "resume", "setup", "stop", "restart", "model", "update", "uninstall", "auth",
             "stats", "send", "insights", "proxy", "serve", "fleet", "skills",
             "gateway", "doctor", "profiles", "init", "status", "selftest",
-            "export", "report", "receipts-verify", "cron", "import-agent",
+            "export", "report", "receipts-verify", "cron",
             "chat", "eval", "scope", "settings", "approve", "reject", "prompt", "completion",
             "acp"]
     if args.shell == "bash":
@@ -2253,31 +2259,6 @@ def cmd_cron(args) -> int:
     return 1
 
 
-def cmd_import_agent(args) -> int:
-    """Import another agent's instruction files → engagement AGENTS.md."""
-    from . import ui
-    ui.enable()
-    from .onboard import import_agent
-    eng = engagement_dir(args.dir)
-    source = Path(args.source).expanduser().resolve()
-    if not source.is_dir():
-        ui.error(f"not a directory: {source}")
-        return 1
-    out = import_agent(eng, source)
-    if not out["imported"]:
-        ui.warn(f"no instruction files found in {source} "
-                "(looked for AGENTS.md, CLAUDE.md, .cursorrules)")
-        return 1
-    ui.success(f"imported: {', '.join(out['imported'])}")
-    ui.info(f"notebook AGENTS.md → {out['agents_md']} "
-            f"({out['merged_chars']} chars)")
-    if out["profile_hint"]:
-        ui.info(f"profile hint: {out['profile_hint'].get('model')} "
-                f"(from {out['profile_hint'].get('source')}) — "
-                "verify then `aura profiles use`")
-    return 0
-
-
 def cmd_settings(args) -> int:
     """The same settings text commands, from the terminal."""
     from .options_cmd import settings_command
@@ -3049,11 +3030,6 @@ def build_parser() -> argparse.ArgumentParser:
                                             "with no chat open (for your user, no admin)")
     cr_rn.add_argument("state", nargs="?", choices=["on", "off", "status"], default="status")
     cr.set_defaults(fn=cmd_cron)
-    ia = sub.add_parser("import-agent",
-                        help="import CLAUDE.md/AGENTS.md/cursorrules "
-                             "→ notebook AGENTS.md")
-    ia.add_argument("source", help="project dir with the other agent's files")
-    ia.set_defaults(fn=cmd_import_agent)
     ch = sub.add_parser("chat")
     ch.add_argument("--session", help="existing session jsonl to continue")
     ch.add_argument("--resume", "-r", metavar="CHAT",
@@ -3218,7 +3194,7 @@ def build_parser() -> argparse.ArgumentParser:
             from . import running as _running
             _running.register("app")
 
-            def close_when_asked() -> None:      # aura stop, restart or update
+            def close_when_asked() -> None:      # Aura stop, restart or update
                 while not launch.stop_event.wait(0.5):
                     if _running.stop_requested():
                         launch.servers[0].app.on_quit()

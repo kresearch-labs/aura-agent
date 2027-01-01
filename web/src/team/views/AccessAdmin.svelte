@@ -4,6 +4,7 @@
      for everyone else (Roles changes a role for everyone). The hub enforces
      every switch: an area turned off is refused there, not only hidden here. -->
 <script lang="ts">
+  import { askUser } from "../../lib/askUser";
   import { call } from "../../lib/api/client";
   import { me } from "../frame/shell_state";
   import { isTeamAdministrator } from "../../lib/admin_users";
@@ -89,8 +90,8 @@
     void act(`${pr.id}:role`, () => call(`/projects/${pr.id}/members/${m.person}`, { role }, "PUT"),
       `${m.name} is ${role} in ${pr.name}.`);
   }
-  function remove(pr: Project, m: Member) {
-    if (!confirm(`Take ${m.name} out of ${pr.name}? Their work and history stay.`)) return;
+  async function remove(pr: Project, m: Member) {
+    if (!(await askUser({ title: `Take ${m.name} out of ${pr.name}?`, about: "Their work and history stay.", yes: "Take out" }))) return;
     void act(`${pr.id}:remove`, () => call(`/projects/${pr.id}/members/${m.person}`, {}, "DELETE"),
       `${m.name} is no longer in ${pr.name}.`).then(() => { pick = ""; });
   }

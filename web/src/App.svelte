@@ -27,6 +27,7 @@ import KeysLocked from "./shell/KeysLocked.svelte";
 import ModelPicker from "./shell/ModelPicker.svelte";
 import KeysSheet from "./shell/KeysSheet.svelte";
 import NotifyAsk from "./shell/NotifyAsk.svelte";
+import UndoLine from "./shell/UndoLine.svelte";
 import Split from "./shell/Split.svelte";
 import CentrePane from "./shell/CentrePane.svelte";
 import type { PaletteRow } from "./shell/Palette.svelte";
@@ -463,6 +464,7 @@ onMount(() => {
     <ModelPicker />
     <KeysLocked />
     <NotifyAsk />
+    <UndoLine />
 
     <Dialog.Root bind:open={ui.quitAskOpen}>
       <Dialog.Portal>

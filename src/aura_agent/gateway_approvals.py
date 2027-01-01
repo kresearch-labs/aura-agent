@@ -2,7 +2,7 @@
 
 When a run nobody is watching stops for an approval (approvals.
 waiting_approver), the question also goes to the channels set in `aura setup
-away`. On Telegram it comes with two buttons — Approve once / Reject — and a
+away`. On Telegram it comes with the card's own choices as buttons, and a
 reply `approve <id>` / `reject <id> <reason>` works too (a bare "yes" / "no"
 only while exactly one question is open). The answer goes the same way `aura
 approve|reject <id>` does (an answer file the waiting run reads), so the run's
@@ -46,20 +46,17 @@ def channels() -> dict:
 def approval_push_text(request: dict, can_tap: bool) -> str:
     """What the phone shows: what, where, how serious, until when, how to
     answer. Secret-shaped values are scrubbed before it leaves."""
+    from .approvals import card_of, shown_exact
     left = max(0, int(float(request.get("expires_ts") or 0) - time.time()))
-    rid = request.get("id", "?")
-    lines = [f"Aura is waiting for your OK — {request.get('grade', '?')}",
-             f"{request.get('tool', '?')} → {request.get('target', '?')}"]
-    if request.get("why"):
-        lines.append(f"why: {str(request['why'])[:200]}")
-    args = request.get("args")
-    if args:
-        lines.append("call: " + json.dumps(args, ensure_ascii=False)[:600])
+    rid, c = request.get("id", "?"), card_of(request)
+    lines = [c["title"], c["about"], *shown_exact(str(c.get("exact") or "")[:3000])]
+    if request.get("detail"):
+        lines.append(str(request["detail"])[:600])
     if left and left < 30 * 86400:
         lines.append(f"open for {left // 60} min")
-    lines.append("Tap a button, or reply" if can_tap else "Answer on the computer:")
-    lines.append(f"approve {rid}   ·   reject {rid} <reason>" if can_tap else
-                 f"aura approve {rid}   ·   aura reject {rid} <reason>")
+    lines += ["", f"or reply: reject {rid} <what to do instead>"] if can_tap else [
+        "", "Answer on the computer:",
+        f"aura approve {rid}   ·   aura reject {rid} <what to do instead>"]
     return sanitize_output("\n".join(lines))
 
 
@@ -75,6 +72,7 @@ def _tg(token: str, method: str, payload: dict, timeout: float = 15.0) -> dict:
 def push(eng, request: dict) -> list[str]:
     """Send the question to every channel set up. Lines saying where it
     went (or why not). Never raises."""
+    from .approvals import card_of
     out = []
     for ch, cfg in channels().items():
         try:
@@ -86,9 +84,10 @@ def push(eng, request: dict) -> list[str]:
                 r = _tg(cfg["token"], "sendMessage", {
                     "chat_id": cfg["chat_id"],
                     "text": approval_push_text(request, True)[:4000],
-                    "reply_markup": {"inline_keyboard": [[
-                        {"text": "Approve once", "callback_data": f"a:{rid}"[:64]},
-                        {"text": "Reject", "callback_data": f"r:{rid}"[:64]}]]}})
+                    "reply_markup": {"inline_keyboard": [
+                        [{"text": x["label"][:60], "callback_data": f"{x['id']}:{rid}"[:64]}]
+                        for x in card_of(request)["choices"] if x["id"] != "other"]}})
+                _labels[rid] = {x["id"]: x["label"] for x in card_of(request)["choices"]}
                 _sent[rid] = (str(cfg["chat_id"]), (r.get("result") or {}).get("message_id"))
                 out.append("sent to telegram (tap to answer)")
             else:
@@ -101,6 +100,7 @@ def push(eng, request: dict) -> list[str]:
     return out
 
 
+_labels: dict = {}        # Approval id -> its choices' words
 _sent: dict = {}          # Approval id -> (chat id, message id) on Telegram
 
 
@@ -200,11 +200,11 @@ class Listener:
             kind, rid = data.split(":", 1)
             ok = rid in open_ids(self.open)
             if ok:
-                answer(rid, kind == "a", "rejected from Telegram" if kind != "a" else "")
+                answer(rid, True, choice=kind)
             try:
                 _tg(self.token, "answerCallbackQuery", {
                     "callback_query_id": cb.get("id"),
-                    "text": ("approved" if kind == "a" else "rejected") if ok
+                    "text": _labels.get(rid, {}).get(kind, "answered")[:190] if ok
                     else "this question is closed"})
                 msg = cb.get("message") or {}
                 _tg(self.token, "editMessageReplyMarkup", {

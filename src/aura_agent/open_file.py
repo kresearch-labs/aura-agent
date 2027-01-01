@@ -49,7 +49,7 @@ def asked_to_open(cmd: str, cwd: str) -> str:
         return ""
     rest = words[1:]
     if words[0].lower() == "start" and len(rest) == 2 and re.match(r'start\s+"', c, re.I):
-        rest = rest[1:]                              # start "title" file
+        rest = rest[1:]                              # Start "title" file
     if len(rest) != 1 or not rest[0] or rest[0].startswith("-"):
         return ""
     what = rest[0]

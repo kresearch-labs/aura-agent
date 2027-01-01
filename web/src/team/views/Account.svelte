@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { askUser } from "../../lib/askUser";
 import { onDestroy, onMount } from "svelte";
 import { call } from "../../lib/api/client";
 import { me, meStore, completeSignOut } from "../frame/shell_state";
@@ -132,8 +133,8 @@ async function saveProfile() {
 async function revokeSession(token: string) {
   if (sessionBusy) return;
   const current = sessions.some(s => s.token === token && s.current);
-  if (!confirm(current ? "Sign out this browser?" :
-                 "Sign out this session? Your current session will stay signed in.")) return;
+  if (!(await askUser({ title: current ? "Sign out this browser?" : "Sign out this session?",
+      about: current ? "" : "Your current session stays signed in.", yes: "Sign out" }))) return;
   const person = accountId, epoch = life, seq = ++sessionEpoch;
   sessionBusy = token; sessionError = ""; readNotice = ""; profileNotice = "";
   try {
@@ -153,7 +154,7 @@ async function revokeSession(token: string) {
 }
 async function revokeOtherSessions() {
   if (sessionBusy) return;
-  if (!confirm("Sign out all other sessions? This browser will stay signed in.")) return;
+  if (!(await askUser({ title: "Sign out all other sessions?", about: "This browser stays signed in.", yes: "Sign them out" }))) return;
   const person = accountId, epoch = life, seq = ++sessionEpoch;
   sessionBusy = "others"; sessionError = ""; readNotice = ""; profileNotice = "";
   let completed = 0, failed = "";
@@ -195,7 +196,7 @@ async function revokeOtherSessions() {
 }
 async function revokeDevice(device: Device) {
   if (deviceBusy) return;
-  if (!confirm(`Revoke ${device.name}? This device will no longer be able to sign in.`)) return;
+  if (!(await askUser({ title: `Remove ${device.name}?`, about: "This device can no longer sign in.", yes: "Remove", danger: true }))) return;
   const person = accountId, epoch = life, seq = ++deviceEpoch;
   deviceBusy = device.id; deviceError = ""; readNotice = ""; profileNotice = "";
   try {

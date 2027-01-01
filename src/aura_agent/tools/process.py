@@ -803,7 +803,7 @@ def _spawn(cmd: str, workspace: Path, notebook: Path, network: bool,
     pipe many hold them back — pexpect's lesson). Windows: pipes (a ConPTY
     needs a dependency). Returns (popen, note, fd to read and write).
     """
-    from ..sandbox import _SANDBOX_DISABLED, scrubbed_env, wrap_argv
+    from ..sandbox import _SANDBOX_DISABLED, bwrap_works, scrubbed_env, wrap_argv
     from .. import sandbox_os as SO
     env = scrubbed_env()
     # over a pipe Python holds its output back (block buffering) — the
@@ -858,8 +858,10 @@ def _spawn(cmd: str, workspace: Path, notebook: Path, network: bool,
         note = f"sandbox: seatbelt (fs={workspace}, network={net_word})"
     else:
         # A background program has its own end — not tied to this Aura process
-        # like a command
-        argv, note = wrap_argv(cmd, workspace, network=network or port, die_with_aura=False)
+        # like a command. A box this system won't start (Ubuntu's AppArmor rule)
+        # is passed over for the next one
+        argv, note = (wrap_argv(cmd, workspace, network=network or port, die_with_aura=False)
+                      if bwrap_works() else (None, ""))
         if argv is not None and sites and not (network or port):
             # bubblewrap cut the network off: the same relay as run_command
             import shlex

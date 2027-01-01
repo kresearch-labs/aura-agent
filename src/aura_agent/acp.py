@@ -77,7 +77,10 @@ class Session:
     def on_stream(self, kind: str, text) -> None:
         if not text:
             return
-        if kind == "content":
+        if kind == "restart":           # Sent text can't be taken back here: say it
+            if text["content"]:
+                self.on_stream("content", f"\n\n[{text['text']}]\n\n")
+        elif kind == "content":
             self.sent_text = True
             self.update({"sessionUpdate": "agent_message_chunk",
                          "content": {"type": "text", "text": str(text)}})
@@ -154,18 +157,21 @@ class Session:
         tool = str(req.get("tool") or "")
         cid = next((c for t, c in reversed(self.open_calls) if t == tool), None) \
             or f"call_{next(self.ids)}"
-        options = [{"optionId": "once", "name": "Allow once", "kind": "allow_once"}]
-        if req.get("can_always"):
-            options.append({"optionId": "always", "name": "Allow always", "kind": "allow_always"})
-        options.append({"optionId": "deny", "name": "Reject", "kind": "reject_once"})
-        title = str(req.get("heading") or "needs your OK") + " — " + str(req.get("why") or "")
+        from .approvals import card_of
+        from .ask_card import ALLOWS
+        c = card_of(req)
+        options = [{"optionId": x["id"], "name": x["label"], "kind": (
+            "reject_once" if x["id"] not in ALLOWS else
+            "allow_once" if x["id"] in ("once", "copy", "box") else "allow_always")}
+            for x in c["choices"] if x["id"] != "other"]          # An editor can't name a folder here
+        title = f"{c['title']} {c['about']}"
         res = self.server.request("session/request_permission", {
             "sessionId": self.id, "options": options,
             "toolCall": {"toolCallId": cid, "title": title[:300],
                          "rawInput": req.get("args") or {}}})
         out = (res or {}).get("outcome") or {}
-        if out.get("outcome") == "selected" and out.get("optionId") in ("once", "always"):
-            return out["optionId"]
+        if out.get("outcome") == "selected" and any(o["optionId"] == out.get("optionId") for o in options):
+            return str(out["optionId"])
         return "deny"
 
     # -- one prompt turn ------------------------------------------------------

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 from pathlib import Path
 
 PACKAGES = ("numpy", "onnxruntime", "tokenizers")
@@ -933,16 +934,54 @@ def learn_habits(session, task: str, chat: str, llm=None, on_event=None,
         return 0
 
 
-def learn_setup_habit(text: str) -> bool:
+def learn_rules(rules: list, source: str) -> int:
+    """Rules the person wrote for another agent and ticked. How many were saved."""
+    if not personal_ready():
+        return 0
+    _point_env()
+    ensure_personal()
+    from .pblock_engine import habits as H
+    return sum(H.learn_rule(str(stores_dir()), r, source) for r in rules)
+
+
+def rules_not_sent(rules: list) -> list:
+    """Which of these rules are missing from what the model gets with a task."""
+    def flat(s):
+        return " ".join(str(s).split()).rstrip(".").lower()
+    sent = {flat(ln[2:]) for ln in habits_brief("any task", "setup").splitlines()
+            if ln.startswith("- ")}
+    return [r for r in rules if flat(r) not in sent]
+
+
+def rules_once(block: str, earlier: list) -> str:
+    """The rules for all work are long: a chat that has them already gets a
+    pointer to them, not a second copy."""
+    from .pblock_engine.habits import ALWAYS
+    m = re.search(rf"(?m)^{re.escape(ALWAYS)}\n(?:- .*\n?)+", block or "")
+    if not m or len(m.group(0)) < 600:
+        return block
+    rules = m.group(0).rstrip("\n")
+    if not any(x.get("role") == "system" and rules in str(x.get("content") or "") for x in earlier):
+        return block
+    return block.replace(rules, "For all work: the rules listed earlier in this chat still hold.")
+
+
+def learn_setup_habit(text: str, instead_of: str = "") -> bool:
     """An answer the person gave in setup (e.g. short or detailed answers):
-    their own choice, trusted, for all work."""
+    their own choice, trusted, for all work. instead_of: how an earlier answer
+    to the same question starts; the new one replaces it."""
     if not personal_ready() or not str(text or "").strip():
         return False
     try:
         _point_env()
         ensure_personal()
         from .pblock_engine import habits as H
-        return bool(H.learn_said(str(stores_dir()), text, "direct", "setup", wide=True))
+        old = next((c for c in H._habits(H._store(str(stores_dir()))) if instead_of
+                    and c["framing"].startswith(instead_of) and c.get("task_summary") == "setup"), None)
+        if old and old["framing"] == text.strip().rstrip("."):
+            return True
+        return bool(H.learn_said(str(stores_dir()), text, "direct", "setup", wide=True,
+                                 replace_id=old["id"] if old else ""))
     except Exception:                                   # noqa: BLE001
         return False
 

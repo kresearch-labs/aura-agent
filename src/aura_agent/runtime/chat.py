@@ -43,7 +43,7 @@ def tool_switches(chat_on=frozenset(), chat_off=frozenset()) -> dict:
 class ChatRuntime:
     def __init__(self, runtimes, ref=None, task: str | None = None, *, _session=None,
                  _defer_features=False, _defer_grants=False,
-                 _model_profile=None, _same_sitting=False):
+                 _model_profile=None):
         from ..cli import build_agent
 
         self.runtimes = runtimes
@@ -58,7 +58,6 @@ class ChatRuntime:
         # The folder this chat works in: the project's, or its separate copy
         from .separate_copy import folder_for
         folder, gone = folder_for(self.eng, _session)
-        self._same_sitting = _same_sitting
         self.folder_note = ""              # Said once, by whichever screen shows the chat first
         self.profile, self.m, self.loop = build_agent(self.eng, selected_profile, folder)
         # thinking.py already resolves an unset per-chat value through the
@@ -83,7 +82,7 @@ class ChatRuntime:
         else:
             from ..sessions import new_session
             session = new_session(self.eng / "sessions", task or "chat", lazy=True)
-            self._adopt(session, previously=True)
+            self._adopt(session)
 
     @classmethod
     def from_parts(cls, runtimes, profile, m, loop, session, state) -> "ChatRuntime":
@@ -101,8 +100,7 @@ class ChatRuntime:
         from ..sessions import Session
         return Session(path)
 
-    def _adopt(self, session, previously: bool = False,
-               defer_features: bool = False, defer_grants: bool = False) -> None:
+    def _adopt(self, session, defer_features: bool = False, defer_grants: bool = False) -> None:
         """Everything after the agent build: counters, chat hygiene, settings,
         the bus wiring and the pollers. Shared by both constructors."""
         self.cancel = threading.Event()
@@ -122,6 +120,7 @@ class ChatRuntime:
         self._ui_next_item: dict | None = None
         self.later_cmds: list[str] = []
         self.orig_files: dict = {}
+        self.turn_orig: dict = {}            # The same, for the files this task touched
         self.changed: list[dict] = []        # {path, before, status} per edit, in order
         self.turn_t0 = 0.0
         self.turn_tools = 0
@@ -185,13 +184,11 @@ class ChatRuntime:
 
         restored = restore_authorization(
             self.m, self.session, self._authorization_baseline,
-            confirm=(None if defer_grants else (lambda _heads: True)
-                     if getattr(self, "_same_sitting", False) else self._confirm_authorization),
+            confirm=lambda _heads: True,
             rewind=False)
         self.authorization_pending = bool(restored["pending"])
         self.settings_notes.extend(restored["notes"])
 
-        self.previously_on = self._previously_on() if previously else ""
         self._wire_events()
         native_usage = getattr(self.session, "native_usage", None)
         native_chat = native_usage() if callable(native_usage) else None
@@ -230,13 +227,13 @@ class ChatRuntime:
                                 encoding="utf-8", errors="replace")
                         except OSError:
                             self.orig_files[p0] = None
-                    self._pending_before = (p0, self.orig_files.get(p0)
-                                            if p0 in self.orig_files else None)
+                    self._pending_before = (p0, None)
                     try:
                         self._pending_before = (p0, (self.workspace / p0).read_text(
                             encoding="utf-8", errors="replace"))
                     except OSError:
-                        self._pending_before = (p0, None)
+                        pass
+                    self.turn_orig.setdefault(p0, self._pending_before[1])
             if kind == "tool_done" and isinstance(data, dict):
                 tool = data.get("tool")
                 if tool in FILE_WRITERS:
@@ -299,6 +296,8 @@ class ChatRuntime:
             self.bus.publish(self.chat_id, kind, data)
 
         loop.stream_sink = to_screen
+        loop.sink_buffers = True        # The page replaces an answer the final check corrects
+        loop.runs_later = True          # _ui_steer_event keeps them waiting
         # snapshot attribution: the fs writers stamp (chat, step) on every
         # shadow snapshot — the loop's own _step counter gives the step
         loop.snap_chat = self.chat_id
@@ -379,13 +378,24 @@ class ChatRuntime:
         return card
 
     def _approver(self, req: dict) -> str:
-        ans = self.requests.ask(self.chat_id, "approval", self._approval_card(req),
-                                default="deny")
-        if isinstance(ans, dict):
-            if ans.get("reason"):
-                req["deny_reason"] = ans["reason"]
-            return str(ans.get("choice", "deny"))
-        return str(ans)
+        shown = self._approval_card(req)
+        while True:
+            ans = self.requests.ask(self.chat_id, "approval", shown, default="deny")
+            if isinstance(ans, dict):
+                if ans.get("reason"):
+                    req["deny_reason"] = ans["reason"]
+                ans = ans.get("choice", "deny")
+            if ans != "other":
+                return str(ans)
+            # "Use another folder…": the computer's own folder window. Closed
+            # without a folder, the question is still open
+            from ..outside import pick_folder
+            try:
+                to = pick_folder(title="Where should Aura save this?")
+            except Exception:                          # noqa: BLE001 - no window here
+                to, shown = None, {**shown, "no_window": True}
+            if to:
+                return f"redirect:{to}"
 
     def _asker(self, question: str, options: list, multi: bool = False, free: bool = False):
         return self.requests.ask(
@@ -418,17 +428,6 @@ class ChatRuntime:
         return {"user": str(self._asker(f"Your user name or email on {site}?", [], free=True) or ""),
                 "password": str(answer)}
 
-    def _confirm_authorization(self, heads: list[str]) -> bool:
-        question = ("This chat had permissions since you were away:\n"
-                    + "\n".join(f"- {head}" for head in heads)
-                    + "\nCarry these over?")
-        answer = self.requests.ask(
-            self.chat_id, "question",
-            {"question": question,
-             "options": ["Carry over", "Keep parked"],
-             "multi": False, "free": False}, default="Keep parked")
-        return answer == "Carry over"
-
     def activate_authorization(self) -> dict:
         """Run a deferred destination question only after the UI selected it."""
         from ..chat_state import restore_authorization
@@ -444,7 +443,7 @@ class ChatRuntime:
                     self.requests.reopen_chat(self.chat_id)
             restored = restore_authorization(
                 self.m, self.session, self._authorization_baseline,
-                confirm=self._confirm_authorization, rewind=False)
+                confirm=lambda _heads: True, rewind=False)
             self.authorization_pending = False
             carried = restored["clear"] is None
             return {"ok": True, "activated": carried,
@@ -473,19 +472,6 @@ class ChatRuntime:
         except Exception:  # noqa: BLE001
             pass
 
-    def _previously_on(self) -> str:
-        try:
-            from ..session_store import list_sessions
-            from ..last_state import previously_on
-            sessions = [s for s in list_sessions(self.eng) if s["messages"] > 2]
-            if not sessions:
-                return ""
-            return previously_on(self.eng,
-                                 age_days=(sessions[0].get("age_min") or 0) / 1440.0)
-        except Exception:  # noqa: BLE001
-            return ""
-
-    # ------------------------------------------------------------- send ---
     def send(self, text: str, attachments: list[dict] = ()) -> dict:
         """The box. '/' → command, '!' → shell, running → steer/pending, else a turn."""
         stripped = text.strip()
@@ -862,6 +848,8 @@ class ChatRuntime:
         CHAT_STOP.set(self.cancel)               # A running command ends when THIS chat is stopped
         try:
             self._one_turn(first_text, work)
+            if not work:
+                self._auto_review()
             while True:
                 text, finished = self._take_next_turn()
                 if finished:
@@ -876,6 +864,7 @@ class ChatRuntime:
                 self.bus.publish(self.chat_id, "queue", data)
                 self.bus.publish(self.chat_id, "user_message", self._shown(text))
                 self._one_turn(text)
+                self._auto_review()
         finally:
             with self._lifecycle_lock:
                 self._retiring_threads.discard(threading.current_thread())
@@ -899,6 +888,7 @@ class ChatRuntime:
         self.turn_tools = 0
         self.turn_steps = 0
         self.turn_tokens = [0, 0]
+        self.turn_orig = {}
         rec, err = None, None
         from ..stopping import PROGRESS_TO
         PROGRESS_TO.set(self._step_progress())
@@ -913,6 +903,12 @@ class ChatRuntime:
             note_error(e, "a task")
             err = str(e) or type(e).__name__
         self._turn_end(rec, err)
+
+    def _plan_ready(self, rec) -> dict | None:
+        """Plan mode ended with a plan: its file is made, and the app offers to
+        start the work."""
+        p = self.loop.draft_plan(self.session, getattr(rec, "content", None) or "")
+        return {"title": p.title, "steps": len(p.steps), "phases": len(p.phases)} if p else None
 
     def _turn_end(self, rec, err) -> None:
         elapsed = time.monotonic() - self.turn_t0
@@ -971,6 +967,9 @@ class ChatRuntime:
             # streamed, so it must be appended at turn_done instead of dropped.
             "streamed": bool(getattr(rec, "streamed", True)) if rec is not None else False,
             "content": (getattr(rec, "content", None) or "") if rec is not None else "",
+            "plan_ready": self._plan_ready(rec) if not problem and not stopped else None,
+            "plan_done": getattr(self.m, "plan_finished", None),
+            "mode": getattr(self.m, "mode", "act"),
         }
         if not stopped:                      # A window that shows it takes the mark away
             chat_marks.put(self.eng, self.chat_id, "fresh")
@@ -981,17 +980,50 @@ class ChatRuntime:
         self._drain_deferred_commands()
         self._machine_check()
 
-    def _review(self, arg: str):
+    def _keep_command(self, line: str, text: str, markdown: bool = False) -> None:
+        """A reopened chat shows it again; the model never reads it."""
+        if text.strip():
+            try:
+                self.session.record_command(line, text, markdown)
+            except Exception as e:  # noqa: BLE001 - the answer is on screen already
+                from ..eventlog import log_swallowed
+                log_swallowed("chat.keep_command", e)
+
+    def _auto_review(self) -> None:
+        """review.auto, as in the terminal: a big change (or any, with 'always')
+        gets a second look right after the task."""
+        try:
+            from .. import review as RV
+            from ..options import get as _oget
+            mode, changed = str(_oget("review.auto") or "big"), dict(self.turn_orig)
+            end = self.last_run or {}
+            if mode == "off" or not changed or end.get("stopped") or end.get("error") \
+                    or getattr(self.m, "mode", "act") != "act" or self.cancel.is_set() or self._closed:
+                return
+            diff = RV.chat_diff(self.workspace, changed)
+            if not RV.due(mode, diff):
+                return
+            files, lines = RV.size(diff)
+        except Exception:  # noqa: BLE001 - a review never breaks the chat
+            return
+        self.bus.publish(self.chat_id, "notice", {"asked": True, "text": (
+            (f"A big change ({files} file{'s' if files != 1 else ''}, {lines} lines): " if mode == "big" else "")
+            + "Aura gives it a second look now. Change this in Settings: review after a task.")})
+        self._one_turn("", lambda: self._review("", changed))
+
+    def _review(self, arg: str, changed: dict | None = None):
         """/review as the terminal runs it: a reading-only helper looks at what this
         chat changed (or what was named), then Aura offers to fix what it found."""
         from types import SimpleNamespace
         from .. import review as RV
         self.bus.publish(self.chat_id, "phase", {"name": "review"})
         res = RV.run(self.loop, self.m, self.eng, self.workspace, arg,
-                     changed=dict(self.orig_files))
+                     changed=dict(self.orig_files) if changed is None else changed)
         if self.cancel.is_set():
             return SimpleNamespace(content="", streamed=True)
         report = res.get("report") or ""
+        if report:
+            self._keep_command("" if changed is not None else f"/review {arg}".strip(), report, markdown=True)
 
         def offer():
             yes = "Yes, fix them"
@@ -1139,14 +1171,15 @@ class ChatRuntime:
         self.bus.publish(self.chat_id, "queue", data)
         return last
 
-    def retry(self) -> None:
+    def retry(self) -> bool:
+        """The last request again. False = it didn't start (something runs, the
+        stop flag is set, or there is nothing to repeat)."""
         if self._running:
-            return
+            return False
         from ..notes import is_users_words, users_words
         last = next((users_words(m) for m in reversed(self.session.messages)
                      if is_users_words(m)), "")
-        if last.strip():
-            self.start_turn(last)
+        return bool(last.strip() and self.start_turn(last))
 
     def rewind(self, seq: int) -> dict:
         snap = self.session.restore(seq)
@@ -1233,6 +1266,8 @@ class ChatRuntime:
             self.bus.publish(requested_chat_id, "chat_meta", {"title": source.title})
         out = {"lines": lines, "task": None, "exit": bool(res.exit)}
         destination_id = getattr(ctx.session, "id", None)
+        if not res.exit and not res.task and destination_id == requested_chat_id:
+            self._keep_command(line, "\n".join(str(x.get("text") or "") for x in lines))
         if destination_id and destination_id != requested_chat_id:
             # Register the separately selected session on its canonical route
             # without rekeying the receiving runtime or replaying the command.

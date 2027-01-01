@@ -20,8 +20,14 @@ export function ask(node: HTMLElement) {
     all[next]?.focus();
     e.preventDefault();
   };
+  // The keyboard stays in the question, also when something on the page takes it
+  const stay = (e: FocusEvent) => {
+    const top = [...document.querySelectorAll(".asking")].at(-1);
+    if (top === node && !node.contains(e.target as Node)) (no() ?? node).focus();
+  };
   back.addEventListener("click", cancel);
   node.addEventListener("keydown", keys);
+  document.addEventListener("focusin", stay);
   (node.querySelector<HTMLElement>("input") ?? no() ?? node).focus();
-  return { destroy() { back.remove(); if (before?.isConnected) before.focus(); } };
+  return { destroy() { document.removeEventListener("focusin", stay); back.remove(); if (before?.isConnected) before.focus(); } };
 }

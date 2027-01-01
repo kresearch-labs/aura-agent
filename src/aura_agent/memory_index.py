@@ -143,6 +143,11 @@ _LINE = re.compile(r"^\s*#(\d+)\s*\|\s*([^|]*)\|\s*([^|]*)\|\s*(.*)$")
 _LINK = re.compile(r"^\s*link\s*#(\d+)\s*\|\s*changes\s*([\w\-.]*?)#(\d+)\s*(?:\|(.*))?$", re.I)
 
 
+_LOST = re.compile(r"\b(unconfirmed|unverified|unknown|unclear|uncertain|not (yet )?(confirmed|verified|"
+                   r"known|certain)|no longer (confirmed|verified|certain)|can(no|')t (be )?(confirm|"
+                   r"verif)\w*|retracted)\b", re.I)
+
+
 def parse_links(reply: str) -> list[dict]:
     """[{n, chat, m, what}] from 'link #N | changes [chat]#M | what' lines."""
     text = re.sub(r"<think>.*?</think>", "", reply or "", flags=re.S)
@@ -314,6 +319,8 @@ def apply_links(chat_path: Path, piece_rows: list[dict], earlier: list[tuple],
         if hit is None:
             continue
         cp, old = hit
+        if _LOST.search(lk["what"]):      # Aura doubting itself changes no fact
+            continue
         if ML.add(p, lk["n"], float(new.get("ts") or 0), cp, int(old.get("from") or 0),
                   float(old.get("ts") or 0), lk["what"]):
             n += 1

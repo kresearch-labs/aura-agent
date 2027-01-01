@@ -72,8 +72,9 @@ def _set_persona(on: bool) -> None:
                                 "your personal one stays on"))
 
 
-def _confirm(ctx, title: str) -> bool:
-    return ctx.choose(title, [("No", False, "", True), ("Yes", True, "", False)]) is True
+def _confirm(ctx, title: str, yes: str, no: str = "Keep them") -> bool:
+    from .chat_commands import sure
+    return sure(ctx, title, yes, no)
 
 
 def _one(ctx, name: str) -> None:
@@ -107,7 +108,7 @@ def _one(ctx, name: str) -> None:
     elif pick == "discard":
         P.discard(chat, name)
         ui.info(f"{name} is out of this chat (its files stay)")
-    elif pick == "delete" and _confirm(ctx, f"delete {name}'s files? this can't be undone"):
+    elif pick == "delete" and _confirm(ctx, f"Delete {name}'s files? This can't be undone.", "Delete"):
         gone = P.delete(name)
         P.discard(chat, name)
         ui.success(f"deleted {name}: {', '.join(gone) or 'nothing found'}")
@@ -179,7 +180,7 @@ def _add(ctx, path: str) -> None:
         try:
             names = P.add(path)
         except P.AlreadyHere as e:
-            if not _confirm(ctx, f"{e}. Replace? What it learned here stays"):
+            if not _confirm(ctx, f"{e}. Replace it? What it learned here stays.", "Replace", "Keep the old"):
                 ui.info("nothing changed")
                 return
             names = P.add(path, replace=True)
@@ -229,7 +230,7 @@ def _persona(ctx, parts, line):
     elif sub == "delete" and rest:
         if rest == P.PERSONAL:
             ui.warn("the personal pblock is always on and can't be deleted")
-        elif _confirm(ctx, f"delete {rest}'s files? this can't be undone"):
+        elif _confirm(ctx, f"Delete {rest}'s files? This can't be undone.", "Delete"):
             gone = P.delete(rest)
             P.discard(chat, rest)
             ui.success(f"deleted {rest}: {', '.join(gone) or 'nothing found'}")

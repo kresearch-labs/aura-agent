@@ -163,25 +163,16 @@ def chat(eng: Path, profile_name: str | None, session_file: str | None = None,
             session = new_session(eng / "sessions", task_intro or "chat", lazy=True)
 
     session.ensure_meta()                  # Every chat has its id from now on
-    # A resumed chat comes back as it was — preferences silently, the
-    # permissions it earned after one confirm, nos remembered. The recorder is
-    # attached to every chat so state changes land in the file.
+    # A resumed chat comes back as it was: preferences, permissions, nos. The
+    # recorder is attached to every chat so state changes land in the file.
     try:
         m.chat_state_rec = session.record_chat_state
         if session.chat_state:
             import sys as _sys
 
-            def _confirm(heads: list) -> bool:
-                from . import ui as _cu
-                _cu.info("this chat had, since you were away:")
-                for _h in heads:
-                    print("  - " + _h)
-                return input(_cu.muted("  carry these over? [Y/n] ")
-                             ).strip().lower() not in ("n", "no")
-
             from .chat_state import apply_chat_state
             _applied = apply_chat_state(m, session.chat_state, confirm=(
-                _confirm if _use_tui_now or _sys.stdin.isatty() else None))
+                (lambda _heads: True) if _use_tui_now or _sys.stdin.isatty() else None))
             for _n in _applied["notes"]:
                 ui.info(_n)
             if _applied["clear"]:

@@ -250,14 +250,15 @@ def _assist_words(level: str) -> str:
             "L3": "almost never (works on its own)"}.get(level, level)
 
 
+def sure(ctx, title: str, yes: str, no: str = "Cancel") -> bool:
+    """The one way a chat command asks "are you sure?": a question and two
+    choices that say what they do, the safe one picked. Only for what can't be
+    undone, brings in outside code or writes over files."""
+    return ctx.choose(title, [(yes, "yes", "", False), (no, "no", "", True)]) == "yes"
+
+
 @command("/new")
 def _new(ctx, parts, line):
-    if len(ctx.session.messages) > 2 and not any(
-            a in ("now", "--yes", "-y") for a in parts[1:]):
-        ans = ctx.ask("start a fresh chat? this one stays saved [y/N] ")
-        if ans.strip().lower() not in ("y", "yes"):
-            ui.info("kept the current chat")
-            return Result()
     name = next((p for p in parts[1:] if not p.startswith(("-", "now"))), "chat")
     ctx.session = new_session(ctx.eng / "sessions", name, lazy=True)
     ctx.open_session_settings(ctx.session)
@@ -428,11 +429,6 @@ def _sessions(ctx, parts, line):
             return Result()
         s = _info(eng, path) or {"id": "?", "file": path.name}
         name = _chat_name(s) if "messages" in s else path.name
-        if ctx.ask(f"delete '{name[:40]}' #{s['id']}? it goes to the trash "
-                   f"({_trash_days()} days, /resume restore #{s['id']}) [y/N] ").strip().lower() \
-                not in ("y", "yes"):
-            ui.info("kept it")
-            return Result()
         trash_chat(eng, path)
         ui.success(f"deleted '{name[:40]}' #{s['id']} — /resume restore #{s['id']} brings it back")
         return Result()
@@ -453,8 +449,8 @@ def _sessions(ctx, parts, line):
             items = trashed(eng)
             if not items:
                 ui.info("the trash is empty")
-            elif ctx.ask(f"remove {len(items)} deleted chat{'s' if len(items) != 1 else ''} "
-                         "for good? this can't be undone [y/N] ").strip().lower() in ("y", "yes"):
+            elif sure(ctx, f"Remove {len(items)} deleted chat{'s' if len(items) != 1 else ''} for good? "
+                      "This can't be undone.", "Remove for good", "Keep them"):
                 ui.success(f"removed {empty_trash(eng)} for good")
             else:
                 ui.info("kept them")
@@ -869,11 +865,11 @@ def _model(ctx, parts, line):
                 ui.warn(f"{p.base_url} doesn't list a model called '{model}' — it has: "
                         f"{', '.join(near)}{' …' if len(listed) > len(near) else ''}")
                 try:
-                    sure = str(ctx.ask(
-                        f"This server doesn't list '{model}'. Use that name anyway? [y/N] ") or "").strip().lower()
+                    use = sure(ctx, f"This server doesn't list '{model}'. Use that name anyway?",
+                               "Use it anyway", f"Stay on {p.model}")
                 except (EOFError, KeyboardInterrupt):
-                    sure = "n"
-                if sure not in ("y", "yes"):
+                    use = False
+                if not use:
                     ui.info(f"still on {p.model}")
                     return Result()
     else:
@@ -1095,8 +1091,60 @@ def _proof(ctx, parts, line):
 @command("/plan")
 def _plan_mode(ctx, parts, line):
     """."""
+    from . import plan_file as PF
     arg = parts[1].lower() if len(parts) > 1 else ""
-    return _mode(ctx, ["/mode", "act" if arg == "off" else "plan"], line)
+    chat = getattr(ctx.m, "plan_chat", "") or ctx.session.path.stem
+    if arg not in ("show", "open", "save", "continue", "close", "check"):
+        return _mode(ctx, ["/mode", "act" if arg == "off" else "plan"], line)
+    if arg == "continue":
+        plans = PF.unfinished(ctx.eng)
+        name = " ".join(parts[2:]).strip()
+        if not name and len(plans) > 1:
+            name = ctx.choose("Continue which plan?", [(f"{p['title']} — {p['progress']}", p["name"], "", False)
+                                                       for p in plans])
+            if not name:
+                return Result()
+        name = name or (plans[0]["name"] if plans else "")
+        p = PF.take(ctx.eng, chat, name) if name else None
+        if p is None:
+            ui.info("no unfinished plan in this project" if not name else f"no plan called {name}")
+            return Result()
+        ctx.m.plan_forced = True
+        if ctx.m.mode == "plan":
+            _mode(ctx, ["/mode", "act"], line)
+        return Result(shown=line.strip(), task=(
+            f"Continue the plan \"{p.title}\" ({p.progress()}). It was started in another chat: go by the plan's "
+            "file and the project itself. Look at what is already there, then go on with the next open step."))
+    p = PF.of(ctx.eng, chat, ("open", "draft", "done"))
+    if p is None:
+        ui.info("no plan in this chat — /plan makes one")
+        return Result()
+    if arg == "check":
+        left = [s for s in p.steps if s.status == "done" and s.note == "not checked"]
+        if not left:
+            ui.info("every finished step says what was done for it")
+            return Result()
+        return Result(shown=line.strip(), task=(
+            f"These finished steps of the plan \"{p.title}\" were never checked:\n"
+            + "\n".join(f"{s.id} {s.text}" for s in left)
+            + "\nCheck each one for real: look at what was made, run it or its tests. Fix what is wrong. After each "
+              "one, call todo_write (status, its id, done) so the plan says what was checked. Then tell me in short "
+              "what you found."))
+    if arg == "show":
+        print("\n".join(p.lines).rstrip())
+        print(ui.muted(f"  the file: {p.path}"))
+    elif arg == "open":
+        from .open_file import open_file
+        problem = open_file(str(p.path))
+        ui.warn(f"couldn't open it ({problem}): {p.path}") if problem else ui.success(f"opened {p.path.name}")
+    elif arg == "save":
+        to = PF.save_in(ctx.eng, chat, getattr(ctx.loop, "workspace", None) or ctx.eng)
+        ui.success(f"the plan is in your project now: {to}")
+    else:
+        PF.close(ctx.eng, chat)
+        ctx.m.plan_forced = False
+        ui.success(f"Aura no longer follows this plan. The file stays: {p.path}")
+    return Result()
 
 
 @command("/todo-switch")
@@ -1106,6 +1154,9 @@ def _plan(ctx, parts, line):
     arg = parts[1].lower() if len(parts) > 1 else ""
     keep = "permanent" in [p.lower() for p in parts[2:]]
     if arg in ("on", "off"):
+        if arg == "off":                         # An accepted plan ends here too
+            from .todo import drop_plan
+            drop_plan(ctx.eng, getattr(ctx.m, "plan_chat", ""))
         ui.success("the plan list " + F.set_feature("plan", arg == "on", permanent=keep)
                    .split(":", 1)[1].strip())
         if keep:
@@ -1479,6 +1530,9 @@ def _decision(ctx, parts, line):
 @command("/todos")
 def _todos(ctx, parts, line):
     from .todo import load_items, plan_on, render_checklist
+    from . import plan_file as PF
+    if PF.of(ctx.eng, ctx.session.path.stem, ("open", "draft", "done")) is not None:
+        return _plan_mode(ctx, ["/plan", "show"], line)
     if not plan_on():
         print(ui.muted("  the plan list is off for this chat — /todos on keeps one"))
         return
@@ -1768,7 +1822,7 @@ def _restore(ctx, parts, line):
     if target != "latest" and not any(c.get("id") == target for c in cids):
         ui.warn(f"unknown checkpoint '{target}'")
         return Result()
-    if ctx.ask(f"restore {target} over {ws}? files change [y/N] ").strip().lower() not in ("y", "yes"):
+    if not sure(ctx, f"Restore {target}? Its files come back over the ones in {ws}.", "Restore"):
         ui.info("not restored")
         return Result()
     print(ui.dim(restore(ws, None if target == "latest" else target, store=ctx.eng)))
@@ -1809,18 +1863,21 @@ def _feedback(ctx, parts, line):
     if not text:
         ui.info("usage: /feedback <what happened or what to change>")
         return Result()
-    ok = ctx.ask("open a GitHub page with this filled in? It adds Aura's version, your system "
-                 "and the model's name. Nothing is posted until you press Create there "
-                 "[y/N] ").strip().lower()
-    if ok not in ("y", "yes"):
+    pick = ctx.choose("What is it? A GitHub page opens with your words, Aura's version and your system "
+                      "filled in. Nothing is posted until you press the button there.", [
+                          ("A problem", "problem", "adds the model's name too", False),
+                          ("An idea", "idea", "goes to the Ideas page", False),
+                          ("Not now", "no", "", True)])
+    if pick not in ("problem", "idea"):
         ui.info("not shared")
         return Result()
     from .feedback import feedback_flow
     r = feedback_flow(text, ctx.eng, ctx.version, getattr(ctx.profile, "name", "?"),
-                      model=str(getattr(ctx.loop.llm.p, "model", "") or ""))
+                      model=str(getattr(ctx.loop.llm.p, "model", "") or ""), idea=pick == "idea")
     if r["opened"]:
-        ui.success("GitHub is open in your browser — read it, change what you like, choose your "
-                   "system, then press Create (needs a GitHub account)")
+        ui.success("GitHub is open in your browser — read it, change what you like, "
+                   + ("then press Start discussion" if pick == "idea" else
+                      "choose your system, then press Create") + " (needs a GitHub account)")
     else:
         ui.info("no browser opened here — open this address yourself:")
         print(r["url"])
@@ -1951,8 +2008,8 @@ def _mcp(ctx, parts, line):
         print(f"  {h['name']} {h['version']}\n  {h['description'][:120]}\n  it runs: {runs}")
         if h["needs"]:
             print(ui.dim(f"  it needs: {', '.join(h['needs'])} — `aura keys set NAME` in a terminal"))
-        print(ui.dim("  this downloads and runs someone else's code each time Aura starts"))
-        if ctx.ask("add it? [y/N] ").strip().lower() not in ("y", "yes"):
+        if not sure(ctx, f"Add {h['name']}? It downloads and runs someone else's code each time Aura starts.",
+                    "Add it"):
             ui.info("not added")
             return Result()
         local = name.lower() if name.lower() in R.POPULAR else R.short_name(h["name"])
@@ -2183,9 +2240,10 @@ def _cron(ctx, parts, line):
                 ui.warn(f"it waits for your OK: {w.get('tool')} → {w.get('target')} ({w.get('why')})")
                 for k, v in (w.get("args") or {}).items():
                     print(f"      {k}: {v}")
-                said = ctx.ask("let it, this once? [y/n, Enter = later] ").strip().lower()
-                if said in ("y", "yes", "n", "no"):
-                    ui.info(answer(str(w.get("id")), said[0] == "y", first=ctx.eng))
+                said = ctx.choose("Allow it?", [("Allow once", "y", "", False), ("Don't allow", "n", "", False),
+                                                ("Decide later", "", "", True)])
+                if said in ("y", "n"):
+                    ui.info(answer(str(w.get("id")), said == "y", first=ctx.eng))
         if not C.watcher_alive():
             ui.warn("jobs run only while the scheduler runs — start it in a terminal: aura cron watch")
         ui.info("/cron add <when> <task> · /cron pause|resume|remove|run <id>")
@@ -2199,8 +2257,7 @@ def _cron(ctx, parts, line):
         if sum(1 for j in jobs if j.get("status", "active") == "active") >= MAX_JOBS:
             ui.warn(f"{MAX_JOBS} jobs are active already — remove or pause one first")
             return Result()
-        print(f"  when  {C.schedule_words(sched)}\n  runs  {task.strip()}")
-        if ctx.ask("add it? [y/N] ").strip().lower() not in ("y", "yes"):
+        if not sure(ctx, f"Create this job? {task.strip()} — {C.schedule_words(sched)}", "Create job", "Not now"):
             ui.info("not added")
             return Result()
         j = C.add_job(ctx.eng, task.strip(), sched)
@@ -2260,8 +2317,7 @@ def _blueprint(ctx, parts, line):
     if sum(1 for j in load_jobs(ctx.eng) if j.get("status", "active") == "active") >= MAX_JOBS:
         ui.warn(f"{MAX_JOBS} jobs are active already — remove or pause one first")
         return Result()
-    print(f"  {name}: {sched_text}\n  it will run: {task}")
-    if ctx.ask("add it? [y/N] ").strip().lower() not in ("y", "yes"):
+    if not sure(ctx, f"Create this job? {task} — {sched_text}", "Create job", "Not now"):
         ui.info("not added")
         return Result()
     j = add_job(ctx.eng, task, sched, before=BP.BLUEPRINTS[name].get("before", ""))

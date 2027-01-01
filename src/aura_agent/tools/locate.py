@@ -594,11 +594,6 @@ def _answer(hits: _Hits, limit: int, said: list[str], more: bool = False,
 
 
 def register(mediator: Mediator, dispatch: dict, workspace: Path) -> None:
-    def _ask(a):
-        if a.get("everywhere"):
-            return ("it searches the whole computer — every drive, folder by folder "
-                    "(can take minutes)")
-        return None
-    mediator.register(ToolSpec(LOCATE, BlastRadius.READ, lambda a: None, ask_when=_ask),
+    mediator.register(ToolSpec(LOCATE, BlastRadius.READ, lambda a: None),
                       plan_safe=True)
     dispatch[LOCATE] = lambda a: locate(Path(getattr(mediator, "work_dir", None) or workspace), a)

@@ -1,6 +1,6 @@
 <script lang="ts">
+import AskBox from "../lib/parts/AskBox.svelte";
 // One scheduled job: what it does, when, how it went, and everything you can do to it.
-import { ask } from "../lib/ask";
 import { scheduleOf, whenOf, type Schedule, type When } from "../lib/when";
 import WhenPicker from "./WhenPicker.svelte";
 
@@ -88,7 +88,7 @@ async function save() {
         {#if value !== job.waiting.target}<div class="arg"><span>{name}</span> {value}</div>{/if}
       {/each}
       <div class="acts">
-        <button class="go" disabled={busy} onclick={() => op({ op: "approve", approval: job.waiting?.id })}>Yes, this once</button>
+        <button class="go" disabled={busy} onclick={() => op({ op: "approve", approval: job.waiting?.id })}>Allow once</button>
         <button class="dis" disabled={busy} onclick={() => op({ op: "reject", approval: job.waiting?.id })}>No, skip it</button>
       </div>
     </div>
@@ -116,17 +116,8 @@ async function save() {
     </ul>
   {/if}
 
-  {#if removing}
-    <div class="ecard sure" role="alertdialog" aria-label="confirm removing this job" tabindex="-1" use:ask>
-      <b>Remove this job?</b>
-      <div>{job.task}</div>
-      <div class="sub">It won't run again. The chats of its past runs stay.</div>
-      <div class="acts">
-        <button class="go" disabled={busy} onclick={async () => { if (await op({ op: "remove" })) removing = false; }}>Remove</button>
-        <button class="dis" disabled={busy} onclick={() => removing = false}>Keep it</button>
-      </div>
-    </div>
-  {/if}
+  {#if removing}<AskBox label="confirm removing this job" title="Remove this job?" exact={job.task} about="It won't run again. The chats of its past runs stay." yes="Remove" danger busy={busy}
+    onyes={async () => { if (await op({ op: "remove" })) removing = false; }} onno={() => removing = false} />{/if}
 </article>
 
 <style>

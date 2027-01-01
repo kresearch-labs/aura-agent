@@ -1,6 +1,7 @@
 <!-- ProjectAdmin.svelte — one project's own settings, following the real
      server contracts. Secret values never come back after being stored. -->
 <script lang="ts">
+  import { askUser } from "../../lib/askUser";
   import { onDestroy } from "svelte";
   import { get as getStore } from "svelte/store";
   import { call } from "../../lib/api/client";
@@ -225,7 +226,7 @@
   }
   async function removeMember(person: number, display: string) {
     if (!project || !canManageMembers ||
-        !confirm(`Remove ${display} from this project?`)) return;
+        !(await askUser({ title: `Remove ${display} from this project?`, about: "Their work and history stay.", yes: "Remove" }))) return;
     await act(async (expected) => {
       await call(`/projects/${project!.id}/members/${person}`, {}, "DELETE");
       await reload(expected);
@@ -252,8 +253,8 @@
   async function archive() {
     if (!project || !canArchiveProject) return;
     const restore = !!project.archived_at;
-    if (!confirm(restore ? "Restore this project? Editing will be allowed again."
-                        : "Archive this project? It becomes read-only.")) return;
+    if (!(await askUser({ title: restore ? "Restore this project?" : "Archive this project?",
+      about: restore ? "Editing is allowed again." : "It becomes read-only. You can restore it.", yes: restore ? "Restore" : "Archive" }))) return;
     await act(async (expected) => {
       await call(`/projects/${project!.id}/archive`, {unarchive: restore}, "POST");
       await reload(expected);
@@ -274,7 +275,7 @@
     }, "Linked room created. Its ingest secret is shown once.");
   }
   async function deleteLink(l: Link) {
-    if (!project || !canEditProject || !confirm(`Remove linked room ${l.name}?`)) return;
+    if (!project || !canEditProject || !(await askUser({ title: `Remove the linked room ${l.name}?`, about: "The room itself stays.", yes: "Remove" }))) return;
     await act(async (expected) => {
       await call(`/projects/${project!.id}/links/${l.id}`, {}, "DELETE");
       await reload(expected);

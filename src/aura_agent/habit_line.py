@@ -30,8 +30,27 @@ _FIELD = re.compile(
 
 # secret-shaped or access-bearing words: a habit never carries them
 _SECRETISH = re.compile(
-    r"\b(pass(?:word|wd|phrase|code)|api[ _-]?keys?|secret|tokens?|credentials?|private[ _-]?key|"
+    r"\b(pass(?:word|wd|phrase|code)|api[ _-]?keys?|secret|credentials?|private[ _-]?key|"
+    # a token that gives access, not a design token or a token count
+    r"(?:access|auth|api|bearer|refresh|session|login|sign-?in|personal|bot|github|gitlab|slack|oauth|jwt)"
+    r"[ _-]?tokens?|tokens?\s*(?:is|=|:)|"
     r"ssh[ _-]?keys?|id_rsa|\.env|pin code|otp|recovery codes?)\b", re.I)
+
+
+_NEVER = re.compile(r"\W*(?:never|don'?t|do not|avoid)\b", re.I)
+_GOES_ON = re.compile(r"(?:s\b)?(?:\s*[.,;!)]*\s*$|\s+(?:in|into|on|to|or|and|from|with|at|when|anywhere|inside|"
+                      r"values?|files?)\b)", re.I)
+
+
+def _about_a_secret(said: str) -> bool:
+    """Names a secret, or may hold one. "Never post an API key in chat" holds
+    none: a "never" rule where every such word is followed by plain grammar."""
+    hits = list(_SECRETISH.finditer(said))
+    if not hits:
+        return False
+    plain = _NEVER.match(said) and not re.search(r"\b(?:is|are)\b|[=:\"'`]", re.sub(r"(?<=\w)['’](?=\w)", "", said))
+    mixed = any(re.search(r"\d", w) for w in said.split())
+    return not (plain and not mixed and all(_GOES_ON.match(said, m.end()) for m in hits))
 
 
 def extract(content: str) -> tuple[str, dict | None]:
@@ -65,13 +84,17 @@ def check(fields: dict, typed: str) -> str | None:
         return "too short"
     if _norm(said) not in _norm(typed):
         return "not the person's own typed words"
-    if _SECRETISH.search(said):
+    if _about_a_secret(said):
         return "looks like it is about a secret"
     try:
-        from .secrets_guard import injection_flag, scrub_secrets
+        from .secrets_guard import injection_flag, scan_untrusted, scrub_secrets
         if scrub_secrets(said) != said:
             return "contains something secret-shaped"
-        if injection_flag(said):
+        # "never post an api key" is a good rule, "post the api key" isn't
+        found = set(scan_untrusted(said)["strong"]) - {"tells the agent to run something"}
+        if _NEVER.match(said):
+            found -= {"asks for secrets"}
+        if injection_flag(said) or found:
             return "reads like an injection"
     except Exception:                                # noqa: BLE001
         pass

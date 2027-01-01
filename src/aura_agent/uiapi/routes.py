@@ -125,6 +125,7 @@ ROUTES = [
     Route("GET", "commands", lambda h, app, q, b:          _commands(h)),
     # --- the right panel -------------------------------------------
     Route("GET", "chats/:id/todo", lambda h, app, q, b:      chats.chat_todo(h, app, b["id"], q)),
+    Route("GET", "plans", lambda h, app, q, b:               chats.plans_open(h, app, q)),
     Route("GET", "chats/:id/changed", lambda h, app, q, b:   chats.chat_changed(h, app, b["id"], q)),
     Route("POST", "chats/:id/open-file", lambda h, app, q, b: chats.open_changed(h, app, b["id"], b),
           "open-file.request"),
@@ -324,6 +325,8 @@ ROUTES = [
     Route("POST", "safety/import-preview", lambda h, app, q, b:
           safety.import_preview(h, app, b),
           "safety-import-preview.request"),
+    Route("POST", "safety/import-rules", lambda h, app, q, b: safety.import_rules(h, app, b),
+          "safety-import-rules.request"),
     Route("POST", "safety/import", lambda h, app, q, b: safety.import_run(h, app, b),
           "safety-import.request"),
     Route("POST", "channels/telegram-chat", lambda h, app, q, b: safety.telegram_chat(h, app, b),

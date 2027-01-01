@@ -54,14 +54,17 @@ def run_delegate(parent_root: Path, profile, scope: Scope,
                  steer_queue: list[str] | None = None,
                  workspace: Path | None = None,
                  stop_with_user: bool = True,
-                 kill_check: Callable[[], bool] | None = None) -> dict:
+                 kill_check: Callable[[], bool] | None = None,
+                 more: Callable[[], list[str]] | None = None) -> dict:
     """Run one child agent to completion. Returns {summary, session, steps}.
     role (G'2): {'role': name, 'system': extra system prompt, 'tools': set
     of tool names to KEEP (default all read-only), 'max_steps': override,
     'write': True → child keeps the fs write tools (still engagement-
     jailed). A role can never ADD capabilities the parent lacks — writes
     stay inside the engagement root} — a specialist configuration of the
-    same delegate machinery."""
+    same delegate machinery.
+    more: gives the messages that came too late for the last step; with none
+    left it closes the queue, so no message is taken and then never read."""
     role = role or {}
     root = _child_root(parent_root, name)
     # the child sees the parent's workspace (the user's project); its own
@@ -172,14 +175,23 @@ def run_delegate(parent_root: Path, profile, scope: Scope,
     kc = kill_check or (stop.is_set if stop_with_user else None)
     rec = child.run(session, task, kill_check=kc,
                     steer_queue=steer_queue, work_dir=ws)
-    summary = rec.content or rec.error or "(no output)"
+    said, steps_done = [rec.content or rec.error or "(no output)"], rec.step
+    while more is not None and (late := more()):
+        if rec.error or (kc and kc()):
+            said.append("Came too late, not done: " + " · ".join(late))
+            continue
+        rec = child.run(session, "\n\n".join(late), kill_check=kc,
+                        steer_queue=steer_queue, work_dir=ws)
+        said.append(rec.content or rec.error or "(no output)")
+        steps_done += rec.step
+    summary = "\n\n".join(said)
     if getattr(m, "tainted", False):
         summary += ("\n" + HELPER_TAINT)
     chs = []
     if copied:
         from .helper_copy import changes
         chs = changes(ws)
-    return {"summary": summary, "steps": rec.step,
+    return {"summary": summary, "steps": steps_done,
             "session": str(session.path), "root": str(root), "changes": chs}
 
 

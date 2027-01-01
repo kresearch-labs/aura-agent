@@ -35,6 +35,13 @@ SENSITIVE_ENV_VARS = (
     "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AURA_API_KEY",
     "GPG_PASSPHRASE", "PYPI_TOKEN",
 )
+# Any other variable that holds a key, whatever program it is for: told by a word
+# in its name, or by what the value looks like
+_KEY_NAME = re.compile(
+    r"(^|_)(API_?KEYS?|KEYS?|TOKENS?|SECRETS?|PASSWORD|PASSWD|PASS|PWD|PASSPHRASE|CREDENTIALS?"
+    r"|AUTH|DSN|COOKIE|PAT|WEBHOOK(_URL)?)(_|\d|$)|(APIKEY|SECRETKEY|ACCESSKEY)", re.I)
+_NOT_KEYS = {"PWD", "OLDPWD", "SSH_AUTH_SOCK"}
+_LOGIN_URL = re.compile(r"://[^/\s:@]*:[^/\s@]+@")
 # BUILD 6 notary: SSH_AUTH_SOCK is NOT a credential — it is the sign-request
 # socket (the agent asks the key-holder to sign; key material never moves).
 # It rides into the sandbox deliberately, per the sign-don't-reveal pattern.
@@ -102,6 +109,20 @@ def box_failure_cause(stdout: str, stderr: str,
                 "hint": "the box's network door is shut — the site list "
                         "decides what gets through"}
     return None
+
+
+def allowed_folders() -> list[str]:
+    """Folders outside the project that the user allowed for the chat this
+    call runs in: a command may write there too, in every kind of box."""
+    try:
+        from .mediator import RUNNING
+        m = RUNNING.get()
+        root = Path(getattr(m, "work_dir", None) or m.root).resolve()
+        from .outside import never_reason
+        return [str(d) for d in sorted({Path(x).resolve() for x in m.outside_ok})
+                if d.is_dir() and d != root and root not in d.parents and not never_reason(d)]
+    except Exception:                                  # noqa: BLE001 - no chat: the project only
+        return []
 
 
 def bwrap_available() -> bool:
@@ -206,6 +227,7 @@ def docker_argv(cmd: str, engagement_root: Path, cwd: str | None,
         "--read-only", "--tmpfs", "/tmp",        # Container fs: RO + tmp tmpfs
         "--network", "none" if not network else "bridge",
         "-v", f"{root}:{root}",
+        *(x for d in allowed_folders() for x in ("-v", f"{d}:{d}")),
         "-w", workdir,
     ]
     for sock in _notary_sockets(extra_env):
@@ -214,11 +236,37 @@ def docker_argv(cmd: str, engagement_root: Path, cwd: str | None,
     return argv, img, workdir
 
 
+def key_names() -> list[str]:
+    """The variables on this computer that hold a key or a password."""
+    from .secrets_guard import scrub_secrets
+    out = []
+    for k, v in os.environ.items():
+        if k.upper() in _NOT_KEYS or not v:
+            continue
+        if k.upper() in SENSITIVE_ENV_VARS or _LOGIN_URL.search(v) or \
+                (_KEY_NAME.search(k) and len(v) >= 6 and v.lower() not in ("false", "enabled", "disabled")):
+            out.append(k)
+        elif len(v) >= 16 and scrub_secrets(v) != v:
+            out.append(k)
+    return sorted(out)
+
+
+def _keys_allowed() -> set[str]:
+    """The keys the user let the commands of the running chat use."""
+    try:
+        from .mediator import RUNNING
+        return RUNNING.get().keys_allowed()
+    except Exception:                                  # noqa: BLE001 - no chat: none
+        return set()
+
+
 def scrubbed_env() -> dict:
-    """Credential env vars never enter the sandbox."""
+    """What a command gets to see: no keys, except the ones the user allowed."""
     env = dict(os.environ)
-    for k in SENSITIVE_ENV_VARS:
-        env.pop(k, None)
+    ok = _keys_allowed()
+    for k in key_names():
+        if k not in ok:
+            env.pop(k, None)
     return agent_env(env)
 
 
@@ -242,10 +290,12 @@ def agent_env(env: dict) -> dict:
 def hidden_paths() -> list[Path]:
     """What a sandboxed command never sees: the folders and files that hold
     keys (outside.py's list) and Aura's own folder (settings, keys, chats)."""
-    from .outside import _SECRET_DIRS, _SECRET_FILES
+    from .outside import _SECRET_DIRS, _SECRET_FILES, login_files
     from .paths import aura_home
     home = Path.home()
-    out = [home / d for d in _SECRET_DIRS] + [home / f for f in _SECRET_FILES]
+    dirs = [home / d for d in _SECRET_DIRS]
+    out = dirs + [home / f for f in _SECRET_FILES]
+    out += [f for f in login_files() if f not in out and not any(d in f.parents for d in dirs)]
     try:
         out.append(aura_home())
     except Exception:                                  # noqa: BLE001
@@ -282,6 +332,29 @@ def will_box() -> bool:
             and docker_available())
 
 
+def fenced(m=None) -> bool:
+    """A command can only write in the project here, whatever it is: some safe
+    box (even one that doesn't hide everything) will hold it."""
+    if os.environ.get("AURA_SANDBOX") == _SANDBOX_DISABLED or getattr(m, "outside_box_ok", False):
+        return False
+    from . import sandbox_os as SO
+    if os.name == "nt":
+        from . import sandbox_win as SW
+        return bool(SW.ready()) or (docker_available() and _sandbox_image() is not None)
+    return bool(SO.seatbelt_available() or bwrap_works() or SO.landlock_abi()
+                or (docker_available() and _sandbox_image() is not None))
+
+
+def _ways_out() -> list[str]:
+    """Sockets in /run that start programs outside the box: whoever may talk to
+    Docker, Podman or the system's own starter owns the whole computer."""
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return [p for p in ("/run/docker.sock", "/run/containerd/containerd.sock", "/run/podman/podman.sock",
+                        f"/run/user/{uid}/docker.sock", f"/run/user/{uid}/podman/podman.sock",
+                        f"/run/user/{uid}/bus", f"/run/user/{uid}/systemd/private",
+                        "/run/systemd/private", "/run/dbus/system_bus_socket") if os.path.exists(p)]
+
+
 def wrap_argv(cmd: str, engagement_root: Path,
               network: bool = False, die_with_aura: bool = True) -> tuple[list[str] | None, str]:
     """Wrap a shell command line for bubblewrap. Returns (argv, note).
@@ -298,6 +371,7 @@ def wrap_argv(cmd: str, engagement_root: Path,
         "--dev-bind", "/dev", "/dev",
         "--proc", "/proc",
         "--bind", "/run", "/run",
+        *(x for p in _ways_out() for x in ("--ro-bind", "/dev/null", os.path.realpath(p))),
     ]
     # Home stays readable (read-only, like the rest of the system): programs
     # installed there — a project's.venv, uv's Pythons, ~/.local/bin, nvm,
@@ -319,6 +393,9 @@ def wrap_argv(cmd: str, engagement_root: Path,
             argv += ["--ro-bind", "/dev/null", str(p)]
     if any(h == root or h in root.parents for h in hidden if h.is_dir()):
         argv += ["--bind", str(root), str(root)]   # The project inside one stays usable
+    for d in allowed_folders():
+        if not any(h == Path(d) or Path(d) in h.parents or h in Path(d).parents for h in hidden):
+            argv += ["--bind", d, d]
     if not network:
         argv.append("--unshare-net")               # BUILD 5: egress off
     argv += ["--", "bash", "-c", cmd]

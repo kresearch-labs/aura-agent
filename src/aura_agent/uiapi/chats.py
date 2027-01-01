@@ -248,6 +248,20 @@ def _tool_result(record: dict) -> tuple[str, str]:
     return status, output[-4_000:]
 
 
+def _with_commands(rows: list[dict], records: list[dict], last: int) -> list[dict]:
+    """The typed commands and their answers, back at their places in the chat."""
+    said = []
+    for r in records:
+        if r.get("record") != "command" or not r.get("seq") or r["seq"] > last:
+            continue
+        at = {"ts": r.get("ts") or 0}
+        if r.get("line"):
+            said.append({"seq": r["seq"], "role": "user", "by": "user", "text": r["line"], **at})
+        said.append({"seq": r["seq"] + 1, "role": "assistant", "by": "aura",
+                     "text": r.get("text") or "", "plain": not r.get("markdown"), **at})
+    return sorted(rows + said, key=lambda m: m["seq"]) if said else rows
+
+
 def _visible_history(history: list[dict], notes) -> list[dict]:
     """Project the shared Session message tape for Desktop readback.
 
@@ -345,13 +359,14 @@ def chat_read(h, app, chat_id: str, query) -> None:
     from ..chat_parts import part_files
     history = sess.state_at_seq(sess.seq, preserve_history=True)["messages"] \
         if part_files(sess.path) or sess.compacts else sess.messages
-    msgs = _visible_history(history, notes)
+    records = sess._records()
+    msgs = _with_commands(_visible_history(history, notes), records, sess.seq)
     if before_i is not None:
         msgs = [m for m in msgs if _seq_of(m) < before_i]
     more = len(msgs) > limit_i
     msgs = msgs[-limit_i:]
     # The thinking is kept in the chat's file, not with the messages in memory
-    thought = {r.get("seq"): r["reasoning_content"] for r in sess._records()
+    thought = {r.get("seq"): r["reasoning_content"] for r in records
                if r.get("role") == "assistant" and r.get("reasoning_content")}
     for row in msgs:
         if row["role"] == "assistant" and row["seq"] in thought:
@@ -363,8 +378,6 @@ def chat_read(h, app, chat_id: str, query) -> None:
         "meta": {"id": chat_id, "note": note, "title": getattr(sess, "title", "") or "",
                  "settings": settings,
                  "branch_epoch": int(getattr(sess, "branch_epoch", 0) or 0),
-                 # only an empty chat asks "where was I?" — over an answer it is noise
-                 "previously": "" if msgs else getattr(rt, "previously_on", "") or "",
                  "copy": str((getattr(sess, "flags", None) or {}).get("copy") or ""),
                  "workdir": str(_workspace_of(app, chat_id) or "")},
         "messages": msgs,
@@ -472,7 +485,9 @@ def chat_retry(h, app, chat_id: str, body) -> None:
     if rt is None:
         refuse(h, f"no such chat: {chat_id}")
         return
-    rt.retry()
+    if not rt.retry():
+        refuse(h, "it couldn't start again: Aura is still working, or its stop flag is set")
+        return
     _json(h, 200, {"ok": True})
 
 
@@ -709,18 +724,47 @@ def chat_settings_post(h, app, chat_id: str, body) -> None:
     _json(h, 200, {"ok": True})
 
 
+def _plan_of(ws, app, chat_id: str) -> dict | None:
+    """The chat's plan file as the panel shows it (also when it is finished)."""
+    from .. import plan_file as PF
+    session = _session_of(app, chat_id)
+    for chat in (Path(session.path).stem if session is not None else "", chat_id):
+        e = PF.entry_of(ws, chat, ("open", "draft", "done"))
+        p = PF.load(e)
+        if p is not None:
+            return {"done": p.done, "total": len(p.steps), "dir": str(ws), "title": p.title, "file": str(p.path),
+                    "state": e["state"], "progress": p.progress(), "decisions": p.decisions,
+                    "saved": PF._dir(ws).resolve() not in p.path.resolve().parents,
+                    "phase": p.now.phase if p.now else -1, "phases": p.phases,
+                    "items": [{"id": s.id, "text": s.text, "status": s.status, "note": s.note, "phase": s.phase}
+                              for s in p.steps]}
+    return None
+
+
+def plans_open(h, app, query) -> None:  # GET plans — started, not finished, for a new chat
+    from .. import plan_file as PF
+    from .safety import _eng
+    _json(h, 200, {"plans": PF.unfinished(_eng(app))[:3]})
+
+
 def chat_todo(h, app, chat_id: str, query) -> None:
     from .. import todo
     rt = app.runtimes.get(chat_id) if app.runtimes is not None else None
     ws = (getattr(getattr(rt, "loop", None), "root", None) or _workspace_of(app, chat_id))
     items = []
+    plan = _plan_of(ws, app, chat_id) if ws is not None else None
+    if plan is not None:
+        _json(h, 200, plan)
+        return
     if ws is not None:
         # 0.2.5's todo store is an append-only history scoped by chat; the
         # panel forces it on (opening the panel IS asking) and adopts
         # legacy chat-less records as this chat's.
         latest: dict = {}
+        session = _session_of(app, chat_id)
+        names = {"", chat_id, Path(session.path).stem if session is not None else ""}
         for rec in todo._load_history(ws, None):
-            if rec.get("chat", "") in ("", chat_id):
+            if rec.get("chat", "") in names:
                 latest[rec["id"]] = rec
         items = [r for r in latest.values() if r.get("status") != "archived"]
     done = sum(1 for it in items if it.get("status") == "done")

@@ -4,12 +4,13 @@
 -->
 
 <script lang="ts">
+import { did } from "../lib/undo.svelte";
+import AskBox from "../lib/parts/AskBox.svelte";
 import { comboWords } from "../lib/keys";
 import { LIB_TAB_WORDS, NOTE_WORDS, fieldWords, jobWords } from "../lib/words";
 import { freshWhen, scheduleOf, type When } from "../lib/when";
 import JobRow, { type Job } from "./JobRow.svelte";
 import WhenPicker from "./WhenPicker.svelte";
-import { ask } from "../lib/ask";
 import { fetchApi } from "../lib/api";
 import { onMount, tick, untrack } from "svelte";
 import { ui } from "../lib/state.svelte";
@@ -55,7 +56,6 @@ let libTab = $state<"skills" | "mcp" | "tools" | "commands" | "hooks" | "keys">(
 let jobText = $state("");
 let jobWhen = $state<When>(freshWhen());
 let jobsElsewhere = $state(0);
-let runnerOff = $state(false);         // the confirm card for turning the jobs off
 let jobPreview = $state<any>(null);
 let jobPreviewPending = $state(false);
 let jobPending = $state(false);
@@ -75,7 +75,7 @@ let ruleText = $state("");
 let forgetMemory = $state<any | null>(null);
 let renameId = $state<string | null>(null);
 let renameText = $state("");
-let libraryCard = $state<{ title: string; detail: string; run: () => Promise<any> } | null>(null);
+let libraryCard = $state<{ title: string; detail: string; run: () => Promise<any>; yes?: string } | null>(null);
 let libraryCardPending = $state(false);
 // sign with your key: the Keys pane
 let keyList = $state<any[]>([]);
@@ -431,20 +431,23 @@ async function confirmJob() {
   }
 }
 async function stopRunner() {
-  if (!runnerOff || runnerPending) return;
+  if (runnerPending) return;
   runnerPending = true;
   runnerResult = null;
   mutationError = "";
   try {
     const result = await jpost("/api/v1/jobs/runner", { op: "stop" });
-    runnerResult = result?.ok ? { ok: true, notes: ["Scheduled jobs are off."] } : result;
-    if (result?.ok) { runnerOff = false; await load(); }
+    runnerResult = result?.ok ? null : result;
+    if (result?.ok) {
+      await load();
+      did("Scheduled jobs are off.", startRunner);
+    }
   } finally {
     runnerPending = false;
   }
 }
 async function startRunner() {
-  if (!runnerConfirm || runnerPending) return;
+  if (runnerPending) return;
   runnerPending = true;
   runnerResult = null;
   mutationError = "";
@@ -493,8 +496,8 @@ async function confirmDispatch() {
   }
 }
 
-function reviewLibraryAction(title: string, detail: string, run: () => Promise<any>) {
-  if (!libraryCardPending) libraryCard = { title, detail, run };
+function reviewLibraryAction(title: string, detail: string, run: () => Promise<any>, yes = "Do it") {
+  if (!libraryCardPending) libraryCard = { title, detail, run, yes };
 }
 async function confirmLibraryAction() {
   const card = libraryCard;
@@ -618,16 +621,8 @@ function openChildChat(id: string) {
   </div>
 {/if}
 {#if mutationError}<div class="sm warn readfault" role="alert">{mutationError}</div>{/if}
-{#if libraryCard}
-  <div class="card" role="alertdialog" aria-label={view === "library" ? "confirm library action" : "confirm project action"}>
-    <div class="ct">{libraryCard.title}</div>
-    <div class="sm pre">{libraryCard.detail}</div>
-    <div class="row">
-      <button class="accb" onclick={confirmLibraryAction} disabled={libraryCardPending}>Yes — continue</button>
-      <button class="dis" onclick={() => libraryCard = null} disabled={libraryCardPending}>Not now</button>
-    </div>
-  </div>
-{/if}
+{#if libraryCard}<AskBox label={view === "library" ? "confirm library action" : "confirm project action"} title={libraryCard.title} about={libraryCard.detail} yes={libraryCard.yes ?? "Do it"} busy={libraryCardPending}
+  onyes={confirmLibraryAction} onno={() => libraryCard = null} />{/if}
 
 {#if view === "chats"}
   <div class="views">
@@ -736,16 +731,7 @@ function openChildChat(id: string) {
     {#each notebook.standing ?? [] as line}<div class="row sm mono pre">{line}</div>{:else}{#if confirmed.notebook}<div class="sm">This project has no AGENTS.md</div>{/if}{/each}
     </details>
     <div class="foot mono">{notebook.footer}</div>
-    {#if forgetMemory}
-      <div class="card" role="alertdialog" aria-label="confirm memory forget">
-        <div>Permanently forget this remembered fact?</div>
-        <div class="sm pre">{forgetMemory.text}</div>
-        <div class="row">
-          <button class="accb" onclick={confirmMemoryForget}>Yes — forget</button>
-          <button class="mx" onclick={() => forgetMemory = null}>Cancel</button>
-        </div>
-      </div>
-    {/if}
+    {#if forgetMemory}<AskBox label="confirm memory forget" title="Forget this for good?" exact={forgetMemory.text} about="Aura no longer uses it, in any chat. This can't be undone." yes="Forget it" danger onyes={confirmMemoryForget} onno={() => forgetMemory = null} />{/if}
   </div>
 
 {:else if view === "team"}
@@ -894,20 +880,10 @@ function openChildChat(id: string) {
           Sign this skill
         </button>
       </div>
-      {#if keyCard}
-        <div class="card" role="alertdialog" aria-label="confirm key action">
-          {#if keyCard.kind === "make"}
-            <div>Make a signing key called “{keyCard.name}”? The secret half stays in {keyStoredIn}.
-              Skills signed with it count as yours.</div>
-            <button class="accb" onclick={makeKey} disabled={keyPending}>Make it</button>
-          {:else}
-            <div>Sign “{keyCard.pack}” with “{keyCard.name}”? Others can then check that it
-              came from you and wasn't changed. If you use this skill now, you keep using it.</div>
-            <button class="accb" onclick={signWithKey} disabled={keyPending}>Sign it</button>
-          {/if}
-          <button class="mx" onclick={() => keyCard = null} disabled={keyPending}>Not now</button>
-        </div>
-      {/if}
+      {#if keyCard}<AskBox label="confirm key action" busy={keyPending} onno={() => keyCard = null} onyes={keyCard.kind === "make" ? makeKey : signWithKey}
+        title={keyCard.kind === "make" ? `Make a signing key called “${keyCard.name}”?` : `Sign “${keyCard.pack}” with “${keyCard.name}”?`} yes={keyCard.kind === "make" ? "Make it" : "Sign it"}
+        about={keyCard.kind === "make" ? `The secret half stays in ${keyStoredIn}. Skills signed with it count as yours.`
+          : "Others can then check that it came from you and wasn't changed. If you use this skill now, you keep using it."} />{/if}
       {#if keyResult}
         <div class="card" role="status" aria-label="key result">
           {#if keyResult.ok}
@@ -934,7 +910,7 @@ function openChildChat(id: string) {
     {#if runner}
       <div class="row onoff" class:isoff={!runner.running}>
         <span>{runner.running ? "● Scheduled jobs are on." : "○ Scheduled jobs are off, so none of them runs on time."}</span>
-        {#if runner.running}<button class="mx" onclick={() => runnerOff = true}>Turn off</button>
+        {#if runner.running}<button class="mx" onclick={stopRunner} disabled={runnerPending}>Turn off</button>
         {:else if runner.can_start}<button class="accb" aria-label="Turn on scheduled jobs" onclick={() => runnerConfirm = true}>Turn on scheduled jobs</button>{/if}
       </div>
       {#if !runner.running && !runner.can_start}
@@ -943,19 +919,7 @@ function openChildChat(id: string) {
     {:else}
       <div class="sm warn" role="status">Aura can't tell if scheduled jobs are on right now.</div>
     {/if}
-    {#if runnerOff && runner}
-      <div class="ecard card" role="alertdialog" aria-label="confirm turning off scheduled jobs" tabindex="-1" use:ask>
-        <div class="ct">Turn off scheduled jobs?</div>
-        <div class="sm">No job in any project of this profile runs on time until you turn them on again. The jobs stay.</div>
-        <div class="row"><button class="accb" onclick={stopRunner} disabled={runnerPending}>Turn off</button><button class="dis" onclick={() => runnerOff = false} disabled={runnerPending}>Keep them on</button></div>
-      </div>
-    {/if}
-    {#if runnerConfirm && runner}
-      <div class="ecard card" role="alertdialog" aria-label="confirm turning on scheduled jobs" tabindex="-1" use:ask>
-        <div>Start running your scheduled jobs?</div>
-        <div class="row"><button class="accb" onclick={startRunner} disabled={runnerPending}>Yes — turn on</button><button class="dis" onclick={() => runnerConfirm = false} disabled={runnerPending}>Cancel</button></div>
-      </div>
-    {/if}
+    {#if runnerConfirm && runner}<AskBox label="confirm turning on scheduled jobs" title="Turn on scheduled jobs?" about="Aura then starts with this computer, so your jobs run on time." yes="Turn on" no="Not now" busy={runnerPending} onyes={startRunner} onno={() => runnerConfirm = false} />{/if}
     {#if runnerResult}
       <div class="sm {runnerResult.ok ? "" : "warn"}" role="status">{runnerResult.ok ? (runnerResult.notes ?? []).join(" · ") : (runnerResult.error || "scheduled jobs were not turned on")}</div>
     {/if}
@@ -965,17 +929,7 @@ function openChildChat(id: string) {
     </form>
     <WhenPicker bind:when={jobWhen} words="As I wrote it" />
     {#if scheduleError}<div class="sm warn" role="alert">{scheduleError}</div>{/if}
-    {#if jobPreview}
-      <div class="ecard card" role="alertdialog" aria-label="confirm new schedule" tabindex="-1" use:ask>
-        <div class="ct">{jobPreview.task}</div>
-        <div class="sm">{jobPreview.when} · first run {jobPreview.first}</div>
-        <div class="sm">Nothing has been scheduled yet.</div>
-        <div class="row">
-          <button class="accb" onclick={confirmJob} disabled={jobPending}>Create job</button>
-          <button class="dis" onclick={() => jobPreview = null} disabled={jobPending}>Not now</button>
-        </div>
-      </div>
-    {/if}
+    {#if jobPreview}<AskBox label="confirm new schedule" title="Create this job?" exact={jobPreview.task} about={`${jobPreview.when} · first run ${jobPreview.first}`} yes="Create job" no="Not now" busy={jobPending} onyes={confirmJob} onno={() => jobPreview = null} />{/if}
     {#if confirmed.jobs && !jobs.length}
       <div class="empty">No jobs yet. Write one above, or use a ready-made one below.</div>
     {/if}
@@ -1012,17 +966,8 @@ function openChildChat(id: string) {
                 aria-label="jobs for helpers"></textarea>
       <button class="accb" disabled={!dispatchText.trim() || dispatchPending}>Start</button>
     </form>
-    {#if dispatchPreview}
-      <div class="card" role="alertdialog" aria-label="confirm helper start">
-        <div class="ct">Start {dispatchPreview.tasks.length} helper{dispatchPreview.tasks.length === 1 ? "" : "s"}?</div>
-        {#each dispatchPreview.tasks as item}<div class="sm pre">{item.task}</div>{/each}
-        <div class="sm">Nothing has been started yet.</div>
-        <div class="row">
-          <button class="accb" onclick={confirmDispatch} disabled={dispatchPending}>Yes — start</button>
-          <button class="dis" onclick={() => dispatchPreview = null} disabled={dispatchPending}>Not now</button>
-        </div>
-      </div>
-    {/if}
+    {#if dispatchPreview}<AskBox label="confirm helper start" title={`Start ${dispatchPreview.tasks.length} helper${dispatchPreview.tasks.length === 1 ? "" : "s"}?`} exact={dispatchPreview.tasks.map((t: any) => t.task).join("\n")} about="Each one uses your model on its own." yes="Start" no="Not now" busy={dispatchPending}
+      onyes={confirmDispatch} onno={() => dispatchPreview = null} />{/if}
     {#if agents.some((a) => a.status !== "running")}
       <button class="mx" onclick={clearAgents}>Clear finished</button>
     {/if}

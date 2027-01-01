@@ -31,6 +31,8 @@ export type TurnDoneWire = {
   tools?: number; steps?: number; secs?: number;
   tokens?: number[]; cost?: number; proof?: unknown; missing?: string[];
   receipt?: string; content?: string; streamed?: boolean;
+  plan_ready?: { title: string; steps: number; phases: number } | null; mode?: string;
+  plan_done?: { title: string; steps: number; unchecked: string[] } | null;
 };
 
 let {
@@ -73,7 +75,8 @@ $effect(() => {                            // Not known when this view joined mi
   if (running) turnSince = joinedMidTurn ? undefined : Date.now();
   else writing = undefined;
 });
-const live: Live = $derived({ since: turnSince, writing, waiting: requests.length > 0,
+let checking = $state(false);              // the answer is written; the final check reads it again
+const live: Live = $derived({ since: turnSince, writing, checking, waiting: requests.length > 0,
   stopping: ui.currentChatId === chatId && Boolean(ui.activity.stopping) });
 let runRevision = 0;          // moves on every start/end seen here; an older read never overrides it
 let joinedMidTurn = false;    // opened while Aura was writing: the start of its answer was missed
@@ -88,6 +91,17 @@ let requestRevision = 0;
 let requestMutations: RequestMutation[] = [];
 let notices = $state<{ id: string; text: string; habit?: string }[]>([]);
 let lastRunEnd = $state<TurnDoneWire | null>(null);
+let planHidden = $state<TurnDoneWire | null>(null);      // the plan card the person put away
+let planFault = $state("");
+async function planCommand(line: string) {
+  planFault = "";
+  try {
+    const r = await fetchApi(`/api/v1/chats/${chatId}/command`, {
+      method: "POST", headers: { "X-Aura-App": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ line }) });
+    if (!r.ok) throw new Error();
+  } catch { planFault = "That didn't work. Try again."; }
+}
 let outputTab = $state<{ title: string; text: string } | null>(null);
 const outputIdPrefix = `step-output-${++nextOutputId}`;
 let outputCloseButton = $state<HTMLButtonElement>();
@@ -97,8 +111,23 @@ const emptyText = "What do you need? Sending starts a new chat.";
 // Text written after a tool step starts a new paragraph; without this the
 // pieces of one reply run together ("…run the tests.Both files are written").
 let breakBeforeNextText = false;
+// How much of the reply now being written is on screen: when the connection to
+// the model drops, the reply starts over and exactly that much goes.
+let written = { content: 0, reasoning: 0 };
+
+function dropCutOffReply(sent: { content?: number; reasoning?: number }) {
+  const last = msgs[msgs.length - 1];
+  const text = Math.min(sent.content ?? 0, written.content);
+  const thought = Math.min(sent.reasoning ?? 0, written.reasoning);
+  written = { content: 0, reasoning: 0 };
+  if (!last || last.role !== "assistant" || last.plain || !(text || thought)) return;
+  if (text) last.text = last.text.slice(0, -text);
+  if (thought && last.reasoning) last.reasoning = last.reasoning.slice(0, -thought);
+  msgs = [...msgs];
+}
 
 function appendContent(chunk: string) {
+  written.content += chunk.length;
   const last = msgs[msgs.length - 1];
   if (last && last.role === "assistant" && !last.plain) {   // a command's reply stays its own
     if (breakBeforeNextText && last.text && !/\s$/.test(last.text) && !/^\s/.test(chunk)) {
@@ -114,6 +143,7 @@ function appendContent(chunk: string) {
 
 function appendReasoning(chunk: string) {
   if (!chunk) return;
+  written.reasoning += chunk.length;
   const last = msgs[msgs.length - 1];
   if (last && last.role === "assistant" && !last.plain) {   // a command's reply stays its own
     last.reasoningStartedAt ??= Date.now();
@@ -541,10 +571,14 @@ async function retryTurn() {
   const r = await fetchApi(`/api/v1/chats/${id}/retry`, {
     method: "POST", headers: { "X-Aura-App": "1" }, body: "{}",
   });
-  if (r.ok && id === chatId && generation === threadGeneration) {
+  if (id !== chatId || generation !== threadGeneration) return;
+  if (r.ok) {
     running = true;
     lastErrorCard = null;
+    return;
   }
+  const why = await r.json().catch(() => ({})) as { error?: string };
+  if (lastErrorCard && id === chatId) lastErrorCard = { ...lastErrorCard, why: why.error || "It couldn't start again." };
 }
 
 function doFix() {
@@ -595,7 +629,7 @@ type HistoryReply = {
   earliest?: number | null;
   last_run?: TurnDoneWire | null;
   live?: { running?: boolean; stopping?: boolean; queue?: { queue_id?: string; kind?: string; text?: string; full_text?: string }[] } | null;
-  meta?: { title?: string; copy?: string; note?: string; previously?: string; branch_epoch?: number; settings?: { assist?: string; mode?: string } };
+  meta?: { title?: string; copy?: string; note?: string; branch_epoch?: number; settings?: { assist?: string; mode?: string } };
 };
 
 function historyCursor(data: HistoryReply, messages: Msg[], fallback: number | null = null): number | null {
@@ -612,6 +646,7 @@ function historicalMessages(messages: Msg[], preserveSteps: boolean): Msg[] {
     return {
       seq: message.seq, role: message.role, by: message.by,
       text: message.text, ts: message.ts,
+      ...(message.plain ? { plain: true } : {}),
       ...(Array.isArray(message.attachments) ? { attachments: message.attachments } : {}),
       ...(typeof message.reasoning === "string" ? { reasoning: message.reasoning } : {}),
       ...(typeof message.reasoningStartedAt === "number" ? { reasoningStartedAt: message.reasoningStartedAt }
@@ -737,12 +772,6 @@ async function loadHistory() {
       notices = [...notices, { id, text: data.meta.note }];
       setTimeout(() => (notices = notices.filter((n) => n.id !== id)), 10_000);
     }
-    const pv = data.meta?.previously ?? "";
-    if (pv && !sessionStorage.getItem(`okc.pv.${chatId}`)) {
-      sessionStorage.setItem(`okc.pv.${chatId}`, "1");
-      notices = [...notices, { id: `pv${Date.now()}`, text: `Previously on this chat — ${pv}` }];
-      setTimeout(() => (notices = notices.slice(1)), 10_000);
-    }
     // 5.9.3 away line — a real gap since the last message
     const last = msgs[msgs.length - 1];
     if (last && last.ts !== undefined && Date.now() / 1000 - last.ts > 4 * 3600) {
@@ -843,9 +872,15 @@ function streamJoin(): () => void {
     const m = d as { chat?: string; data?: unknown };
     // A tagged event belongs to its chat even when this view has no chat selected.
     if (m.chat && m.chat !== chatId) return;
-    if (["content", "reasoning", "tool_start", "turn_done"].includes(kind)) writing = undefined;
+    if (["content", "reasoning", "tool_start", "turn_start", "turn_done"].includes(kind)) { writing = undefined; checking = false; }
     switch (kind) {
       case "content": applyChunk(d); break;
+      case "restart":
+        chunkBuffer.flush();
+        finishReasoning();
+        writing = undefined;
+        dropCutOffReply((d.data ?? d) as { content?: number; reasoning?: number });
+        break;
       case "tool_writing": {
         const w = (d.data ?? d) as { words?: string; tail?: string[] };
         if (!w.words) break;
@@ -879,9 +914,20 @@ function streamJoin(): () => void {
           ...(attachments?.length ? { attachments } : {}) }];
         break;
       }
+      case "answer_checked": {        // The answer is on screen already: a corrected one takes its place
+        checking = false;
+        const c = (d.data ?? d) as { changed?: boolean; text?: string; shown?: number };
+        if (!c.changed || !c.text) break;
+        chunkBuffer.flush();
+        dropCutOffReply({ content: c.shown });
+        appendContent(c.text);
+        msgs[msgs.length - 1].corrected = true;
+        msgs = [...msgs];
+        break;
+      }
       case "turn_start":
         ++runRevision;
-        running = true; breakBeforeNextText = false; setStopping(false);
+        running = true; breakBeforeNextText = false; written = { content: 0, reasoning: 0 }; setStopping(false);
         lastRunEnd = null; lastErrorCard = null;
         break;
       case "turn_done": {
@@ -891,6 +937,7 @@ function streamJoin(): () => void {
         running = false; setStopping(false);
         const done = d as unknown as TurnDoneWire;
         lastRunEnd = done;
+        if (done.mode) mode = done.mode;
         lastErrorCard = null;
         if (done.content && done.streamed === false) appendContent(done.content);
         const err = (d as { error?: string }).error;
@@ -904,7 +951,9 @@ function streamJoin(): () => void {
       case "stopping": setStopping(true); break;
       case "steer": applySteerEvent(d); break;
       case "queue": applyQueueEvent(d); break;
-      case "notice": {                // A habit it just learned, or how a thing you said yes to went; the rest is in the right panel
+      case "notice": {
+        if ((d as { checking?: boolean }).checking) { checking = true; break; }
+        // A habit it just learned, or how a thing you said yes to went; the rest is in the right panel
         const { text: t, undo_habit: habit, asked } = d as { text?: string; undo_habit?: string; asked?: boolean };
         if (typeof t !== "string" || !(habit || asked)) break;
         const id = `n${Date.now()}${Math.random()}`;
@@ -926,6 +975,7 @@ function streamJoin(): () => void {
         chunkBuffer.flush();          // the text before this step lands first
         finishReasoning();
         breakBeforeNextText = true;
+        written = { content: 0, reasoning: 0 };
         const t = d as { tool?: string; args?: Record<string, unknown>; ts?: number; words?: StepT["words"] };
         let last = msgs[msgs.length - 1];
         if (!last || last.role !== "assistant" || last.plain) {
@@ -988,8 +1038,8 @@ function streamJoin(): () => void {
       default: break;
     }
   };
-  for (const k of ["content", "reasoning", "user_message", "turn_start", "turn_done", "stopping", "side_answer", "steer", "queue",
-                   "request_open", "request_closed", "reload", "chat_meta", "notice", "tool_start", "tool_done", "tool_writing", "step_progress", "shell_done"]) {
+  for (const k of ["content", "reasoning", "restart", "user_message", "turn_start", "turn_done", "stopping", "side_answer", "steer", "queue",
+                   "request_open", "request_closed", "reload", "chat_meta", "notice", "answer_checked", "tool_start", "tool_done", "tool_writing", "step_progress", "shell_done"]) {
     src.addEventListener(k, onEv(k) as EventListener);
   }
   src.onopen = () => { void loadOpenRequests(); };
@@ -1005,7 +1055,7 @@ onMount(() => {
 </script>
 
 {#if !msgs.length && !running && !chatId}
-  <Onboard />
+  <Onboard send={(text) => onSend(text)} />
 {/if}
 {#if awayLine}
   <div class="away mono">{awayLine}</div>
@@ -1021,7 +1071,6 @@ onMount(() => {
 <div class="chat-surface" hidden={outputTab !== null || inTrash}>
 <Stream items={rows} queued={queued} queuedKinds={queueEntries.map((entry) => entry.kind ?? "steer")} isRunning={running}
   chatId={chatId} {assist} {mode} {legend} onShowOutput={showOutput}
-  checking={running && ui.activity.phase === "answer_check"}
   reviewing={running && ui.activity.phase === "review"}
   {live}
   hasMore={historyMore}
@@ -1066,6 +1115,33 @@ onMount(() => {
 
     {#if lastRunEnd}
       <RunEnd ev={lastRunEnd} />
+    {/if}
+
+    {#if lastRunEnd?.plan_ready && mode === "plan" && !running && planHidden !== lastRunEnd}
+      {@const p = lastRunEnd.plan_ready}
+      <div class="planbar" role="group" aria-label="the plan is ready">
+        <div class="qt">Start this plan?</div>
+        <div class="qa">{p.title}: {p.steps} step{p.steps === 1 ? "" : "s"}{p.phases > 1 ? ` in ${p.phases} phases` : ""}. It's a checklist file you can change yourself first.</div>
+        <div class="qb">
+          <button class="main" onclick={() => { mode = "act"; void onSend("Start building"); }}>Start</button>
+          <button onclick={() => void planCommand("/plan open")}>Open the file</button>
+          <button onclick={() => { planHidden = lastRunEnd; document.querySelector<HTMLTextAreaElement>(".field")?.focus(); }}>Change something</button>
+          <button onclick={() => { planHidden = lastRunEnd; }}>Keep planning</button>
+        </div>
+        {#if planFault}<div class="qa" role="alert">{planFault}</div>{/if}
+      </div>
+    {:else if lastRunEnd?.plan_done && !running && planHidden !== lastRunEnd}
+      {@const p = lastRunEnd.plan_done}
+      <div class="planbar" role="status" aria-label="the plan is complete">
+        <div class="qt">Plan complete ✓</div>
+        <div class="qa">{p.title}: all {p.steps} steps are done.{p.unchecked.length ? ` ${p.unchecked.length} of them ${p.unchecked.length === 1 ? "was" : "were"} not checked:` : ""}</div>
+        {#if p.unchecked.length}<ul class="qa unchecked">{#each p.unchecked.slice(0, 6) as t}<li>{t}</li>{/each}</ul>{/if}
+        <div class="qb">
+          {#if p.unchecked.length}<button class="main" onclick={() => void onSend("/plan check")}>Check them</button>{/if}
+          <button onclick={() => void planCommand("/plan open")}>Open the file</button>
+          <button onclick={() => { planHidden = lastRunEnd; }}>Close</button>
+        </div>
+      </div>
     {/if}
 
     {#if lastErrorCard}
@@ -1147,6 +1223,9 @@ onMount(() => {
 .undo:hover { text-decoration: underline; }
 .notice { border: 1px solid var(--line-2); border-radius: var(--r-card); background: var(--raised);
   color: var(--text-2); padding: 8px 12px; font-size: 13px; }
+.planbar { margin: 4px 28px 10px 58px; display: grid; gap: 10px; padding: 14px 16px; background: var(--raised);
+  border: 1px solid var(--line-strong); border-radius: 12px; }
+.unchecked { margin: 0; padding-left: 18px; }
 .errcard { margin: 6px 24px; border: 1px solid var(--err); border-radius: 6px;
   padding: 10px 12px; background: var(--err-bg, rgba(220,80,80,.08)); }
 .ewht { color: var(--err); font-weight: 600; }

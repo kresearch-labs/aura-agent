@@ -90,7 +90,9 @@ def steps(lang: str) -> list | None:
     if lang == "python":
         from .setup_journeys import python_part_cmd
         return out + [("basedpyright", (python_part_cmd("basedpyright"), False))]
-    cmd = {"typescript": "npm install -g typescript-language-server typescript",
+    from .lsp import own_dir
+    cmd = {"typescript": f'npm install --no-fund --no-audit --prefix "{own_dir()}" '
+                         "typescript-language-server@4 typescript@5",      # Node 18 and newer
            "go": "go install golang.org/x/tools/gopls@latest",
            "rust": "rustup component add rust-analyzer"}[lang]
     return out + [(CHECKERS[lang][1], (cmd, True))]
