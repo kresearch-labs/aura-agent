@@ -222,7 +222,6 @@ def skills_trust(h, app, body) -> None:  # POST library/skills/trust
 
 
 def skills_import(h, app, body) -> None:  # POST library/skills/import
-    """."""
     raw = str(body.get("source", "")).strip()
     if not raw and body.get("confirm"):
         _json(h, 400, {"ok": False, "error": "no plugin folder chosen"})
@@ -763,7 +762,6 @@ def _requested_tool_chat(h) -> str:
 
 
 def _runtime_for_chat(app, chat_id: str):
-    """."""
     get = getattr(app.runtimes, "get", None)
     if get is not None:
         return get(chat_id)

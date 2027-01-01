@@ -5,7 +5,7 @@ program is never opened this way, because on Windows "open" means "run" for them
 
 A command that only opens something (`start "" page.html`, `open x.pdf`,
 `xdg-open .`) comes here too: started as a command, the browser would be stopped
-with it, or never reach the screen from the safe box.
+with it, or never reach the screen from the sandbox.
 """
 from __future__ import annotations
 

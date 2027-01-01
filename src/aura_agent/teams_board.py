@@ -344,7 +344,6 @@ def match_request(request: str, tasks: list[dict] | None = None,
 
 # -------------------------------------------------------------- comments ---
 def start_comment(summary: str, branch: str, planned_files: list[str]) -> str:
-    """."""
     files = ", ".join(planned_files) if planned_files else "none listed yet"
     return scrub_secrets(
         f"[AURA] started — {summary}\n"

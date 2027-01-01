@@ -92,7 +92,8 @@ def _home_aura_literal(cmd: str) -> bool:
 
 def shell_writes_protected(cmd: str) -> bool:
     """Best-effort: a shell command that writes to a protected path."""
-    if not cmd or not _WRITE_RE.search(cmd):
+    from .action_risk import NO_FILE
+    if not cmd or not _WRITE_RE.search(NO_FILE.sub(" ", cmd)):
         return False
     return bool(_PATH_RE.search(cmd) or _HOME_AURA_RE.search(cmd)
                 or _home_aura_literal(cmd))

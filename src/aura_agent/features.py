@@ -14,6 +14,8 @@ session file remembers them) over the profile's saved switches
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 # name: (roadmap id, what it does)
 FEATURES: dict[str, tuple[str, str]] = {
@@ -77,16 +79,50 @@ def _saved() -> dict:
 _SESSION: set[str] | None = None
 
 
+class Switches:
+    """One chat's own switches; None = follow the profile's saved ones."""
+
+    def __init__(self, on: set[str] | None = None):
+        self.on = on
+
+
+# The desktop runs several chats in one program: the work of each chat reads and
+# changes that chat's switches, never another's. The terminal has one chat and
+# uses _SESSION.
+CHAT: ContextVar[Switches | None] = ContextVar("aura_chat_switches", default=None)
+
+
+@contextmanager
+def for_chat(switches: Switches | None):
+    token = CHAT.set(switches)
+    try:
+        yield
+    finally:
+        CHAT.reset(token)
+
+
+def session_set() -> set[str] | None:
+    """The switches this chat holds itself, or None."""
+    chat = CHAT.get()
+    return _SESSION if chat is None else chat.on
+
+
 def set_session(on: set[str] | None) -> None:
     global _SESSION
-    _SESSION = None if on is None else {n for n in on if n in FEATURES}
+    on = None if on is None else {n for n in on if n in FEATURES}
+    chat = CHAT.get()
+    if chat is None:
+        _SESSION = on
+    else:
+        chat.on = on
 
 
 def active() -> set[str]:
     """The switched-on features right now. Never raises."""
     try:
-        if _SESSION is not None:
-            return parse(os.environ.get("AURA_FEATURES", ""), set(_SESSION))
+        own = session_set()
+        if own is not None:
+            return parse(os.environ.get("AURA_FEATURES", ""), set(own))
         saved = _saved()
         preset = str(saved.get("features_preset") or DEFAULT_PRESET).lower()
         on = set(PRESETS.get(preset, PRESETS[DEFAULT_PRESET]))
@@ -113,8 +149,9 @@ def set_feature(name: str, on: bool, permanent: bool = True) -> str:
     from .config import save_saved_settings
     if name not in FEATURES:
         return f"unknown feature '{name}' — /features lists them"
-    if _SESSION is not None or not permanent:
-        cur = active() if _SESSION is None else set(_SESSION)
+    own = session_set()
+    if own is not None or not permanent:
+        cur = active() if own is None else set(own)
         (cur.add if on else cur.discard)(name)
         set_session(cur)
         if not permanent:
@@ -133,7 +170,7 @@ def apply_preset(name: str, permanent: bool = True) -> str:
     name = name.lower()
     if name not in PRESETS:
         return f"unknown preset '{name}' — {', '.join(PRESETS)}"
-    if _SESSION is not None or not permanent:
+    if session_set() is not None or not permanent:
         set_session(set(PRESETS[name]))
         if not permanent:
             return f"features preset: {name} (this session)"

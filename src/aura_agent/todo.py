@@ -145,7 +145,6 @@ def made_at(root: Path, chat: str = "") -> dict[str, float]:
 
 
 def render_checklist(items: list[dict]) -> str:
-    """."""
     if not items:
         return "(no todos)"
     marks = {"pending": "[ ]", "in_progress": "[~]", "done": "[x]"}
@@ -303,6 +302,5 @@ def shown_block(root: Path, chat: str, items: list[dict]) -> str:
 
 
 def render_block(items: list[dict]) -> str:
-    """."""
     return ("[TODO STATE — externalized plan; keep it updated]\n"
             + render_checklist(items))

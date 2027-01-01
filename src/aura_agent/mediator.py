@@ -285,14 +285,14 @@ class Mediator:
 
     @staticmethod
     def _box_offer() -> str | None:
-        """Where a safe box can be had for a click: say so on the card."""
+        """Where a sandbox can be had for a click: say so on the card."""
         import sys
         if sys.platform != "win32":
             return None
         try:
             from . import sandbox_win as SW
             if SW.offered() and SW.installed() is None:
-                return ("with the safe box, Aura wouldn't need to ask this: Safety > Get the safe "
+                return ("with the sandbox, Aura wouldn't need to ask this: Safety > Set up the sand"
                         "box, or `aura setup safety`")
         except Exception:                              # noqa: BLE001
             pass
@@ -354,7 +354,7 @@ class Mediator:
             try:
                 SW.get(say=lambda *_: None)
             except Exception as e:                     # noqa: BLE001
-                raise Violation(f"the safe box couldn't be set up ({e}), so the command was not run — "
+                raise Violation(f"the sandbox couldn't be set up ({e}), so the command was not run — "
                                 "tell the user") from None
 
     def keys_allowed(self) -> set[str]:
@@ -509,8 +509,9 @@ class Mediator:
         _out = self._outside(name, args)
         if _out is not None:
             folder, path = _out
-            if self._only_reading(name, args) and not getattr(self, "tainted", False):
+            if self._only_reading(name, args) and (not getattr(self, "tainted", False) or self._own_plan(path)):
                 approved = True                  # Looking changes nothing: no card
+                self._allow_once(self.outside_exact, Path(path).resolve())      # The file tool checks too
             elif self.assist == "L3":
                 self.outside_ok.add(folder)
             elif self._ask_outside(name, spec, args, folder, path):
@@ -532,7 +533,7 @@ class Mediator:
         # and downloading for the work never ask; running outside code asks
         # once per task; sending things out asks every time. The command is
         # followed into the scripts it starts (look_inside.py); what can't be
-        # read there is the safe box's to stop, and asks where there is no box.
+        # read there is the sandbox's to stop, and asks where there is no box.
         self._grant_for_call = None
         _always, _hint, _card = False, None, None
         from . import ask_card as C
@@ -785,26 +786,33 @@ class Mediator:
     _PATH_TOOLS = ("list_files", "read_file", "write_file", "edit_file", "search_files",
                    "make_office_file")
 
+    def _own_plan(self, path) -> bool:
+        """This chat's plan: the model is told where its file is, so reading it
+        is no question for the user."""
+        from .plan_file import entry_of
+        e = entry_of(self.root, str(getattr(self, "plan_chat", "") or ""), ("open", "draft", "done"))
+        return e is not None and Path(e["path"]).resolve() == Path(path)
+
     def _only_reading(self, name: str, args: dict) -> bool:
         """This call can only look, and not at a private place: a reading file
         tool, or a command made of reading commands."""
         import os
-        from .outside import paths_in_command, private
+        from .outside import inside, looked_at, may_look, paths_in_command
         work = Path(getattr(self, "work_dir", None) or self.root).resolve()
         if name in ("read_file", "list_files", "search_files"):
             try:
                 p = (work / os.path.expanduser(str(args.get("path") or "."))).resolve()
             except (OSError, ValueError):
                 return False
-            return not private(p, names_only=name == "list_files")
+            return self._own_plan(p) or may_look(p, name == "list_files")
         if name != "run_command":
             return False
         from .action_risk import only_reads
         cmd = str((args or {}).get("cmd") or "")
-        # a pattern or a `cd` can lead somewhere the paths don't show
-        if not only_reads(cmd) or re.search(r"[*?\[]|(^|[;&|]\s*)cd\b", cmd) or args.get("cwd"):
+        if not only_reads(cmd) or args.get("cwd"):
             return False
-        return not any(private(p) for p in paths_in_command(cmd, work))
+        looked = looked_at(cmd, work)
+        return all(p in looked or inside(p, self.outside_ok) for p in paths_in_command(cmd, work))
 
     def _outside(self, name: str, args: dict):
         """(folder, path) when this file-tool call reaches outside the project
@@ -815,7 +823,7 @@ class Mediator:
         if name in ("run_command", "process_start") and not getattr(self, "_by_user", False):
             # A command names paths too; the user's own!cmd is theirs. A
             # key/credential place is refused outright.
-            from .outside import folder_of, inside, never_reason, paths_in_command
+            from .outside import folder_of, inside, looked_at, never_reason, no_drive, paths_in_command
             low = str(args.get("cmd") or "").lower()
             if any(t.lower() in low for t in getattr(self, "banned_tokens", ())):
                 return None              # The tool refuses it as banned, with that reason
@@ -823,6 +831,10 @@ class Mediator:
             from .look_inside import shell_texts
             from .sandbox import fenced
             texts = shell_texts(str(args.get("cmd") or ""), work)
+            # What the command only looks at needs no question, whatever else it does
+            looked = set() if args.get("cwd") or getattr(self, "tainted", False) else \
+                looked_at(str(args.get("cmd") or ""), work)
+            only_looked = None
             # behind the box a script can't write outside anyway: only what the
             # command itself names is asked for
             for p in (p for text, cwd in (texts[:1] if fenced(self) else texts)
@@ -831,15 +843,21 @@ class Mediator:
                 if why:
                     raise Violation(f"the command names '{p}' — it can't be used: {why}")
                 if not inside(p, self.outside_ok) and p not in self.outside_exact:
+                    if p in looked:
+                        only_looked = only_looked or (folder_of(p), p)
+                        continue
+                    if no_drive(p):
+                        raise Violation(f"there is no drive {p.anchor} on this computer, so '{p}' "
+                                        "can't be right — find the real path")
                     return folder_of(p), p
-            return None
+            return only_looked if self._only_reading(name, args) else None
         if name not in self._PATH_TOOLS:
             return None
         raw = args.get("path") or ("." if name in ("list_files", "search_files") else "")
         if not isinstance(raw, str) or not raw.strip():
             return None
         import os
-        from .outside import folder_of, inside, never_reason
+        from .outside import folder_of, inside, never_reason, no_drive
         _exact = getattr(self, "outside_exact", set())
         work = Path(getattr(self, "work_dir", None) or self.root).resolve()
         try:
@@ -862,6 +880,9 @@ class Mediator:
             return None
         if never_reason(p):
             return None
+        if no_drive(p):
+            raise Violation(f"there is no drive {p.anchor} on this computer, so '{raw}' can't be "
+                            "right — find the real path")
         return folder_of(p), p
 
     def _ask_scope(self, name: str, args: dict, target: str) -> bool:

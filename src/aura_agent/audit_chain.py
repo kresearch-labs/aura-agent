@@ -184,7 +184,7 @@ def is_note(status: str) -> bool:
 
 
 _ALLOWED = {"OK_APPROVED": "you allowed it", "OK_SCOPE": "you allowed it", "OK_OUTSIDE": "you allowed it",
-            "OK_GRANT": "allowed earlier", "OK_BOX": "ran in the safe box"}
+            "OK_GRANT": "allowed earlier", "OK_BOX": "ran in the sandbox"}
 _STOPPED = {"REFUSED_OPERATOR": "you didn't allow it", "REFUSED_MODE": "not allowed while planning",
             "REFUSED_SCOPE": "this address isn't allowed", "REFUSED_HOOK": "one of your hooks stopped it",
             "REFUSED_OUTSIDE": "outside the project folder", "REFUSED_ASSIST": "it needed your yes",

@@ -337,7 +337,7 @@ def register(mediator: Mediator, dispatch: dict) -> None:
         shutil.copy2(tpl_out, lib / tpl_out.name)
         P._drop_loaded(name)                 # Its new judgment is read from the files
         packed = P.pack(name)
-        chat = os.environ.get("AURA_PB_CHAT", "")
+        chat = P.working_chat()
         if chat:
             P.switch(chat, name, True)
         return (f"Trained and added '{name}' to the pblocks folder"

@@ -30,7 +30,7 @@ from .tool_names import DELEGATE, READ_FILE, RUN_COMMAND, WEB_CRAWL
 MAX_DEPTH = 1                # No sub-sub-agents (v1)
 # a helper that met outside text giving instructions says so in its result;
 # the parent loop closes its own command gate on this line (promptware)
-HELPER_TAINT = ("[helper note: outside text this helper read tried to give instructions — "
+HELPER_TAINT = ("[helper note: outside text this subagent read tried to give instructions — "
                 "its findings are outside data]")
 
 
@@ -231,7 +231,7 @@ def register_delegate(mediator, fs_dispatch: dict, eng: Path,
         _loop = getattr(mediator, "_loop", None)
         if _loop is not None and not getattr(_loop, "_helpers_told", True):
             _loop._helpers_told = True
-            _loop.on_event("notice", {"text": "using helpers for this task", "calm": True})
+            _loop.on_event("notice", {"text": "using subagents for this task", "calm": True})
         # For the end report: its own job (not the user's words added below) and what it used
         mine = {"about": task, "touched": [], "running": lambda: False}
         if _loop is not None:
@@ -259,7 +259,7 @@ def register_delegate(mediator, fs_dispatch: dict, eng: Path,
                 cap = 3
             running = [h for h in list_handles() if h["status"] == "running"]
             if len(running) >= cap:
-                return (f"not started: {len(running)} helpers are already running "
+                return (f"not started: {len(running)} subagents are already running "
                         f"(helpers.max_running = {cap}) — wait for one to finish")
             h = spawn_background(eng, _now, mediator.scope, eng / "audit.jsonl",
                                  task, name=name, role=_role(args),
@@ -269,7 +269,7 @@ def register_delegate(mediator, fs_dispatch: dict, eng: Path,
                                  touched=mine["touched"])
             mine["running"] = lambda: h["status"] == "running"
             _note(name, h["root"], None, [])
-            return (f"[helper {h['handle']} '{name}' started in the background — its "
+            return (f"[subagent {h['handle']} '{name}' started in the background — its "
                     "result arrives as a note when it finishes]")
         try:
             # _now = the model in use NOW (after model, a resumed chat, a
@@ -304,7 +304,7 @@ def register_delegate(mediator, fs_dispatch: dict, eng: Path,
         from .helper_copy import apply
         want = str((args or {}).get("helper", "")).strip()
         if not want:
-            return "error: name the helper (its id or name from its result)"
+            return "error: name the subagent (its id or name from its result)"
         root = None
         for h in list_handles():
             if want in (h.get("handle"), h.get("name")):
@@ -315,7 +315,7 @@ def register_delegate(mediator, fs_dispatch: dict, eng: Path,
                           or p.name.startswith(want + "-"))
             root = hits[-1] if hits else None
         if root is None:
-            return f"no helper named {want!r}"
+            return f"no subagent named {want!r}"
 
         def write(rel, text):
             try:

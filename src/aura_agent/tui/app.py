@@ -657,7 +657,7 @@ class ChatApp:
             pass
 
     def _check_box(self) -> None:
-        """The Windows safe box, checked once (cached): what it can't run is
+        """The Windows sandbox, checked once (cached): what it can't run is
         said at the start, not found out mid-task."""
         try:
             from .. import sandbox_win as SW
@@ -3559,10 +3559,10 @@ def _mode_words(assist: str, mode: str, long: bool = False) -> str:
         return "discuss · talk only" if not long else "discuss mode — Aura talks and looks things up, does no work"
     if mode == "plan":
         return "plan · read only" if not long else "plan mode — Aura reads and researches, changes nothing"
-    short = {"L1": "asks every change", "L2": "asks before risky", "L3": "works on its own"}
+    short = {"L1": "asks every time", "L2": "asks for risky actions", "L3": "autonomous"}
     longer = {"L1": "Aura asks before every change or command",
-              "L2": "Aura asks before risky steps (can't be undone / reaches outside)",
-              "L3": "Aura works on its own — it still asks before sending something out"}
+              "L2": "Aura asks for risky actions (can't be undone / reaches outside)",
+              "L3": "autonomous — Aura still asks before sending something out"}
     return (longer if long else short).get(assist, assist)
 
 

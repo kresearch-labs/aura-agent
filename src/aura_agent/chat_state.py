@@ -151,7 +151,7 @@ def apply_chat_state(m, cs: dict, confirm=None, ttl_days=None) -> dict:
     # ---- chat-earned grants: armed only after one confirm -------------
     held: dict[str, tuple] = {}
     if cs.get("outside_box_ok"):
-        held["commands may run on your computer (outside the box)"] = \
+        held["commands may run on your computer (outside the sandbox)"] = \
             ("outside_box_ok", True)
     for f in cs.get("granted_files") or []:
         held[f"edits allowed to {f}"] = ("granted_files", f)

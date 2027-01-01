@@ -245,8 +245,43 @@ def _is_test_run(name: str, args) -> bool:
         return False
     if name == RUN_CHECKS:
         return str(args.get("kind") or "test").lower() == "test"
-    cmd = str(args.get("cmd", ""))
-    return name == RUN_COMMAND and bool(_TEST_CMD.match(cmd) or _is_inline_check(cmd))
+    return name == RUN_COMMAND and bool(_test_command(str(args.get("cmd", ""))))
+
+
+def _test_command(cmd: str) -> str:
+    """The test run inside a command, or "": `cd x && pytest` is one, and of
+    `pytest | findstr x` it is `pytest`. Anything that isn't a test, a folder
+    change, a setting or plain reading makes it a command like any other."""
+    if _is_inline_check(cmd):
+        return cmd
+    from ..action_risk import joined, only_reads
+    parts, at = joined(cmd), 0
+    for n, (by, part) in enumerate(parts):
+        if by in ("|", "||"):
+            return ""
+        at = cmd.index(part, at) + len(part)
+        if _TEST_CMD.match(part):
+            ok = all(only_reads(p) or not p.strip() for _, p in parts[n + 1:])
+            return cmd[:at].rstrip() if ok else ""
+        if part.strip() and not (_SETS.match(part) or re.match(r"\s*(cd|pushd)\s", part, re.I)):
+            return ""
+    return ""
+
+
+def _tests_passed(args, raw) -> bool | None:
+    """Did this test run pass? The exit code says so, unless something stood
+    behind the tests (`pytest | tail`): then it is that one's code, and the
+    tests' own words count. None = they don't say."""
+    cmd = str((args or {}).get("cmd") or "").rstrip()
+    if not cmd or _test_command(cmd) == cmd:
+        return _exit_code_of(raw) == 0
+    out = str(raw)
+    if re.search(r"\b[1-9]\d* (failed|failing|errors?)\b|\bFAILED\b|Traceback|test result: FAILED", out):
+        return False
+    return True if re.search(r"\b[1-9]\d* (passed|passing)\b|\nOK\b|\\nOK\b|test result: ok", out) else None
+
+
+_SETS = re.compile(r"""^\s*(set|export)\s+"?\w+=[^&|;<>`(]*$""", re.I)
 
 
 # ------------------------------------------------- turn-end discipline (2.1)
@@ -733,9 +768,18 @@ class AgentLoop:
             if _is_test_run(name, args):
                 # running the tests CHECKS the work, it doesn't change it —
                 # remembered so a recorded result can be proven by them
+                passed = _tests_passed(args, raw)
+                if passed is None:
+                    return                 # No change, and nothing said about the tests either
+                if name == RUN_COMMAND:    # Re-run without the filter behind it
+                    args = {**args, "cmd": _test_command(str(args.get("cmd", "")))}
                 self._tests_seq, self._test_call = self._seq, (name, args)
-                self._tests_ok = _exit_code_of(raw) in (0,)     # The end-of-run report
+                self._tests_ok = passed     # The end-of-run report
                 return
+            if name == RUN_COMMAND and isinstance(args, dict):
+                from ..action_risk import only_reads
+                if only_reads(str(args.get("cmd") or "")):
+                    return                     # Looking is not a change to the work
             if no_replay(name, args):
                 return                     # Output differs every run
             if name in _BOOKKEEPING:
@@ -1232,7 +1276,11 @@ class AgentLoop:
                 ev["files"].append(re.sub(r"[()]", "", base))
             ev["tests"] = None                    # Checked before this change.
         elif _is_test_run(name, args):
-            ev["tests"], ev["failed"] = code in (0, None), "" if code in (0, None) else cmd
+            passed = _tests_passed(args, raw) if code is not None else True
+            if passed is None:
+                ev["looked"] += 1
+            else:
+                ev["tests"], ev["failed"] = passed, "" if passed else cmd
         elif name in (RUN_COMMAND, "process_start", "run_code"):
             from ..action_risk import only_reads
             if code not in (0, None):
@@ -1738,8 +1786,8 @@ class AgentLoop:
                         _body = json.dumps(wrapped.get("result"), default=str)
                     _sc = scan_untrusted(_body) if isinstance(_body, str) else {"strong": []}
                     if (name == DELEGATE and isinstance(_body, str)
-                            and "outside text this helper read tried to give instructions" in _body):
-                        self._taint("a helper")
+                            and "outside text this subagent read tried to give instructions" in _body):
+                        self._taint("a subagent")
                     if _sc["strong"] and not getattr(self.m, "tainted", False):
                         self.m.tainted = True        # Commands ask first for the rest of the task
                         self.on_event("notice", {"text": (
@@ -2311,6 +2359,7 @@ class AgentLoop:
             # design): this step's action + the world's answers = a lesson pair
             try:
                 from .. import pblocks as _pb
+                _pb.work_for(str(getattr(self, "_pb_chat", "") or ""))      # A helper may have run
                 _sp = _pb.learn_step(session, self.work_dir, step,
                                      getattr(self, "_task_text", "") or "")
                 if _sp:
@@ -2419,7 +2468,7 @@ class AgentLoop:
                 _has_phrase(" " + (task or "").lower() + " ", w)
                 for w in BY_NAME["helpers"].words if "agent" in w or "helper" in w):
             told.add("helpers")
-            self.on_event("notice", {"text": "helpers are switched off here, so Aura works alone — "
+            self.on_event("notice", {"text": "subagents are switched off here, so Aura works alone — "
                                              "/tools auto helpers, or 'helper' in the panel, allows them"})
         self._refresh_tools()
         sent, everything = tl.chars()
@@ -2704,7 +2753,6 @@ class AgentLoop:
             [{"type": "text", "text": note}] if note else []) if parts else task
 
     def _environment(self) -> str:
-        """."""
         try:
             from ..project_checks import environment_line
             chat = getattr(self, "_chat_label", "")
@@ -2758,7 +2806,7 @@ class AgentLoop:
             if not talk:
                 from .. import pblocks as _pb
                 self._pb_chat = str(getattr(getattr(session, "path", None), "stem", "") or "")
-                os.environ["AURA_PB_CHAT"] = self._pb_chat
+                _pb.work_for(self._pb_chat)
                 if _pb.available():
                     _w = _pb.welcome_once()
                     if _w:
@@ -2830,7 +2878,7 @@ class AgentLoop:
             if not talk:
                 from .. import pblocks as _pb
                 self._pb_chat = str(getattr(getattr(session, "path", None), "stem", "") or "")
-                os.environ["AURA_PB_CHAT"] = self._pb_chat
+                _pb.work_for(self._pb_chat)
                 if _pb.available():
                     _w = _pb.welcome_once()
                     if _w:
@@ -3080,8 +3128,8 @@ class AgentLoop:
                         note += f" — apply with helper_apply(helper='{h.get('handle')}')"
                 session.note(note, step=step)
                 messages = messages + [{"role": "user", "content": aura_note(note)}]
-                if "outside text this helper read tried to give instructions" in note:
-                    self._taint("a background helper")
+                if "outside text this subagent read tried to give instructions" in note:
+                    self._taint("a background subagent")
         except Exception as _swallowed:      # noqa: BLE001
             log_swallowed("loop.helpers_done", _swallowed)
         # What past chats say, when the task points at one — once
@@ -4902,7 +4950,7 @@ class AgentLoop:
             if _err and self._talk_only() and \
                     getattr(self.m.tools.get(tc["name"]), "blast_radius", None) != BlastRadius.READ:
                 _err = None
-            # Blocked by the safe box for the first time: its own note says what to
+            # Blocked by the sandbox for the first time: its own note says what to
             # do, running it again (which asks the user) included
             from ..tools.shell import BLOCKED_ONCE
             if _err and BLOCKED_ONCE in str(content):
@@ -5145,7 +5193,7 @@ class AgentLoop:
                 busy = set().union(*(CC.files_in(h["about"]) for h in getattr(self, "_helper_files", [])
                                      if h["running"]()))
                 for n in CC.untouched(getattr(self, "_task_text", ""), changed, self.files_used()):
-                    out.append(f"{n}: a helper is still working on it" if CC._base(n) in busy
+                    out.append(f"{n}: a subagent is still working on it" if CC._base(n) in busy
                                else f"you named {n} — nothing in this task changed or read it")
             if changed:
                 out.append("changed: " + ", ".join(changed[:5])
@@ -5203,6 +5251,7 @@ class AgentLoop:
         # own word never counts as a confirmed outcome
         try:
             from .. import pblocks as _pb
+            _pb.work_for(str(getattr(self, "_pb_chat", "") or ""))
             _n = _pb.learn(getattr(self, "_session_ref", None), self.work_dir,
                            rec, getattr(self, "_task_text", "") or "")
             if _n:

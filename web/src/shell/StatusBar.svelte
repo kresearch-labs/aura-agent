@@ -73,7 +73,7 @@ function sandboxWord(required: boolean) { return required ? "sandbox on" : "sand
 // all of them stay one click away in the right panel's More.
 const SWITCHES: [string, string, string][] = [
   ["research", "research", "normal"], ["thinking", "think", "auto"], ["proof", "proof", "off"],
-  ["web", "web", "auto"], ["findaway", "find a way", "on"], ["helper", "helper", "auto"],
+  ["web", "web", "auto"], ["findaway", "find a way", "on"], ["helper", "subagents", "auto"],
   ["budget", "budget", "none"],
 ];
 const allSwitches = $derived(SWITCHES.map(([key, label, dflt]) => {

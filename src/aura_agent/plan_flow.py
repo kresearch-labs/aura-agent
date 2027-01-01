@@ -157,7 +157,6 @@ def _phases(lines: list[str], size: int) -> list:
 
 
 def steps(answer: str) -> list[str]:
-    """."""
     o = outline(answer)
     return o.steps if o else []
 

@@ -1,4 +1,4 @@
-"""sandbox_wtoken.py — the basic safe box on Windows: commands can change only the
+"""sandbox_wtoken.py — the basic sandbox on Windows: commands can change only the
 project (and their own temp folder). No admin, nothing installed.
 
 DORMANT: nothing calls it. Tested on Windows 11: writes inside the project

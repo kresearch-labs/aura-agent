@@ -96,18 +96,18 @@ def box_failure_cause(stdout: str, stderr: str,
     text = f"{stderr}\n{stdout}"
     if _BOX_TMPFS.search(text):
         return {"kind": "tmpfs",
-                "hint": "the box's scratch space (/tmp) is full — clean it "
+                "hint": "the sandbox's scratch space (/tmp) is full — clean it "
                         "or raise its size"}
     if _BOX_WALL.search(text):
         m = _ERR_PATH.search(text)
         target = path or (m.group(1) or m.group(2) or m.group(3) if m else None)
         return {"kind": "wall",
-                "hint": (f"write to {target} is not in the box's writable "
+                "hint": (f"write to {target} is not in the sandbox's writable "
                          "list") if target else
-                        "a write outside the box's writable list was blocked"}
+                        "a write outside the sandbox's writable list was blocked"}
     if _BOX_DOOR.search(text):
         return {"kind": "door",
-                "hint": "the box's network door is shut — the site list "
+                "hint": "the sandbox blocks this network address — the site list "
                         "decides what gets through"}
     return None
 
@@ -434,16 +434,16 @@ def _net_word(network: bool, sites: bool) -> str:
 
 def run_outside(cmd: str, cwd: str | None, timeout: float,
                 extra_env: dict | None = None):
-    """Run on the user's computer, outside the safe box — only after they said
+    """Run on the user's computer, outside the sandbox — only after they said
     yes (or at L3 with 'Stop it' off). Credentials are still scrubbed from the
     environment; everything it starts still stops with it."""
     from . import sandbox_os as SO
     env = scrubbed_env()
     env.update(extra_env or {})
     if os.name == "nt":
-        return SO.run_in_job(cmd, timeout, cwd, env), "ran on your computer, outside the safe box"
+        return SO.run_in_job(cmd, timeout, cwd, env), "ran on your computer, outside the sandbox"
     return (SO.run_tree(cmd, shell=True, timeout=timeout, cwd=cwd, env=env),
-            "ran on your computer, outside the safe box")
+            "ran on your computer, outside the sandbox")
 
 
 def run_sandboxed(cmd: str, engagement_root: Path, cwd: str | None,

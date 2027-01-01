@@ -199,7 +199,6 @@ def secret_drop(conn: sqlite3.Connection, key: str) -> None:
 
 def bootstrap(conn: sqlite3.Connection, team_name: str, owner_name: str,
               owner_pubkey: bytes, device_name: str, cert_fp: str) -> dict:
-    """."""
     from . import log as logmod
     ts = now()
     with write(conn):

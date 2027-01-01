@@ -14,18 +14,18 @@ export const SWITCH_ROWS: SwitchRow[] = [
   {
     key: "mode", label: "mode",
     options: [
-      { value: "act", meaning: "does the work" },
+      { value: "act", name: "build", meaning: "does the work" },
       { value: "plan", meaning: "reads and plans, changes nothing" },
       { value: "discuss", meaning: "talks it through, starts nothing" },
     ],
     example: "/mode plan",
   },
   {
-    key: "assist", label: "asking",
+    key: "assist", label: "permissions",
     options: [
-      { value: "L1", name: "every change", meaning: "asks before every change" },
-      { value: "L2", name: "risky steps", meaning: "asks before risky steps" },
-      { value: "L3", name: "on its own", meaning: "still asks before sending something out" },
+      { value: "L1", name: "ask every time", meaning: "before each file change and command" },
+      { value: "L2", name: "ask for risky actions", meaning: "installs, git push, what can't be undone" },
+      { value: "L3", name: "autonomous", meaning: "still asks before sending something out" },
     ],
     example: "/assist L1",
   },
@@ -73,7 +73,7 @@ export const TOGGLE_ROWS: ToggleRow[] = [
   { key: "findaway", label: "find a way", onValue: "on", offValue: "off",
     options: [{ value: "on", meaning: "offer a way to what's missing — asks before effort" }, { value: "off", meaning: "say what's missing and what you can do" }],
     example: "/findaway off" },
-  { key: "helper", label: "helper", onValue: "on", offValue: "off",
+  { key: "helper", label: "subagents", onValue: "on", offValue: "off",
     options: [{ value: "auto", meaning: "used when a task needs them, or you ask" }, { value: "on", meaning: "always ready" }, { value: "off", meaning: "Aura works alone" }],
     example: "/tools auto helpers" },
   { key: "sandbox", label: "sandbox", onValue: "on", offValue: "auto",

@@ -732,11 +732,34 @@ def chat_settings_post(h, app, chat_id: str, body) -> None:
     _json(h, 200, {"ok": True})
 
 
+def _plan_names(app, chat_id: str) -> tuple[str, str]:
+    session = _session_of(app, chat_id)          # The plan is kept under the chat's file name
+    return (Path(session.path).stem if session is not None else "", chat_id)
+
+
+def _plan_root(app, chat_id: str):
+    rt = app.runtimes.get(chat_id) if app.runtimes is not None else None
+    return getattr(getattr(rt, "loop", None), "root", None) or _workspace_of(app, chat_id)
+
+
+def plan_change(h, app, chat_id: str, body) -> None:  # POST chats:id/plan
+    from .. import plan_file as PF
+    ws = _plan_root(app, chat_id)
+    chat = next((n for n in _plan_names(app, chat_id)
+                 if ws is not None and PF.entry_of(ws, n, ("open", "draft", "done"))), "")
+    try:
+        why = PF.user_change(ws, chat, body["action"], str(body.get("id") or ""), str(body.get("was") or ""),
+                             str(body.get("text") or ""), str(body.get("phase") or "")) if chat \
+            else "this chat has no plan any more"
+    except (OSError, UnicodeDecodeError) as e:
+        why = f"the plan file couldn't be saved ({type(e).__name__})"
+    _json(h, 409 if why else 200, {"ok": not why, **({"error": why} if why else {})})
+
+
 def _plan_of(ws, app, chat_id: str) -> dict | None:
     """The chat's plan file as the panel shows it (also when it is finished)."""
     from .. import plan_file as PF
-    session = _session_of(app, chat_id)
-    for chat in (Path(session.path).stem if session is not None else "", chat_id):
+    for chat in _plan_names(app, chat_id):
         e = PF.entry_of(ws, chat, ("open", "draft", "done"))
         p = PF.load(e)
         if p is not None:
@@ -744,8 +767,8 @@ def _plan_of(ws, app, chat_id: str) -> dict | None:
                     "state": e["state"], "progress": p.progress(), "decisions": p.decisions,
                     "saved": PF._dir(ws).resolve() not in p.path.resolve().parents,
                     "phase": p.now.phase if p.now else -1, "phases": p.phases,
-                    "items": [{"id": s.id, "text": s.text, "status": s.status, "note": s.note, "phase": s.phase}
-                              for s in p.steps]}
+                    "items": [{"id": s.id, "text": s.text, "status": s.status, "note": s.note, "phase": s.phase,
+                               "details": PF.details(p, s)} for s in p.steps]}
     return None
 
 
@@ -757,8 +780,7 @@ def plans_open(h, app, query) -> None:  # GET plans — started, not finished, f
 
 def chat_todo(h, app, chat_id: str, query) -> None:
     from .. import todo
-    rt = app.runtimes.get(chat_id) if app.runtimes is not None else None
-    ws = (getattr(getattr(rt, "loop", None), "root", None) or _workspace_of(app, chat_id))
+    ws = _plan_root(app, chat_id)
     items = []
     plan = _plan_of(ws, app, chat_id) if ws is not None else None
     if plan is not None:

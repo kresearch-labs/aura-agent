@@ -6,7 +6,7 @@ shell files, encoded text, the program text of a script — so it is judged by
 that, not by its name (action_risk.py has the few plain rules).
 
 What still can't be read ahead (a delete whose target is worked out while it
-runs, text made and run in one go) is harmless behind the safe box, which stops
+runs, text made and run in one go) is harmless behind the sandbox, which stops
 it at the project's edge. Without a box on this computer it asks, once per
 script in a chat.
 """
@@ -284,7 +284,7 @@ _HERE = re.compile(r"localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|^['\"]/", re.I)
 
 def judge(cmd: str, work, fenced: bool) -> tuple[str, str, str]:
     """(kind, what, where): the plain rules on the command and on every shell
-    text it starts; then, with no safe box here, what can't be read ahead
+    text it starts; then, with no sandbox here, what can't be read ahead
     ("dark"). `where` names the script it was found in."""
     all_ = layers(cmd, work)
     kind, what = R.classify(all_[0].text, all_[0].cwd)

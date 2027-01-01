@@ -176,7 +176,6 @@ class Hud:
 
 
 def phase(text: str, detail: str = "") -> None:
-    """."""
     mark = ui.paint("◇", ui.C["banner_accent"])
     line = f"  {mark} {ui.accent(text)}"
     if detail:

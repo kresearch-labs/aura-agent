@@ -136,7 +136,7 @@ TOOLSETS: tuple[Toolset, ...] = (
             ("run_code",),
             ("script", "for each file", "for every file", "batch", "bulk", "all the files",
              "in every file", "across the codebase", "count all", "aggregate")),
-    Toolset("helpers", "helper agents for separate sub-tasks",
+    Toolset("helpers", "subagents for separate sub-tasks",
             ("delegate", "helper_apply"),
             ("helper", "helpers", "subagent", "subagents", "sub-agent", "sub-agents",
              "sub agent", "sub agents", "sub-task", "subtask", "in parallel",

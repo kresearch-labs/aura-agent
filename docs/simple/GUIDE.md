@@ -177,17 +177,11 @@ Property-tested (executed ⟺ scope predicate, 200+ randomized combinations).
 
 Reads (**G0**) to irreversible/external (**G3**). Three levels:
 
-| 🟢 **L1** | 🟡 **L2** *(default)* | 🔴 **L3** |
+| 🟢 **Ask every time** | 🟡 **Ask for risky actions** *(default)* | 🔴 **Autonomous** |
 |---|---|---|
 | asks before every write or command | asks only before actions that can't be undone or reach outside (sending messages, `git push`, publishing, deploys, `ssh`, posting data to non-local servers) | works on its own; still asks before sending something out of this computer, like `git push` |
 
-**When it asks,** you see the real command or file and answer:
-
-| Key | |
-|---|---|
-| **y** | once |
-| **a** | always for this exact file or command |
-| **n** | no |
+**When it asks,** you see one card: the question, the real command or file, and choices that say what they do ("Just this once", "Allow for this chat", "Push"). Pick with ↑↓ and Enter or a number, press Tab to say what Aura should do instead, or Esc for no.
 
 The run waits, and what runs is checked to be exactly what you approved.
 
@@ -196,7 +190,7 @@ The run waits, and what runs is checked to be exactly what you approved.
 
 - `/approvals` lists saved permissions, offers ones you keep saying yes to, and removes them. **Irreversible actions can never be pre-approved by a saved permission.**
 - The agent can propose adding or removing one of your standing rules (`constraints.md`), but that **always** asks you — at every level, never pre-approvable — and a "no" isn't asked again that session.
-- **Memory** is your chats themselves, kept word for word and indexed as you go; before an answer Aura finds what you said that bears on it, next to anything you said later that changed it; every answer is checked against what you said before you see it, and changed only when the chat proves it wrong; say "forget …" or `/memory forget <words>` and Aura stops using it in that chat.
+- **Memory** is your chats themselves, kept word for word and indexed as you go; before an answer Aura finds what you said that bears on it, next to anything you said later that changed it; every answer is checked against what you said right after you see it, and replaced only when the chat proves it wrong; say "forget …" or `/memory forget <words>` and Aura stops using it in that chat.
 - Saving a **skill** always asks.
 - Runs with nobody to ask (scheduled, piped) refuse instead of waiting.
 - When the same kind of question has been answered three times in one session, Aura nudges the model to propose saving the permission instead of asking again next session — you still say yes or no.
@@ -210,7 +204,7 @@ The run waits, and what runs is checked to be exactly what you approved.
 |---|---|---|
 | 🧽 | **Agent self-defense** | tool outputs are secret-scrubbed before they enter context, and the scrub fails closed (if it crashes, the output is withheld rather than shown raw); output from web pages, files, commands and MCP servers is flagged when it contains instruction-like text; receipts store secret NAMES, never values |
 | 🩺 | **Reviewer** | after repeated failures, a separate model call that sees only the failed calls and the task graph (never the agent's reasoning) diagnoses the problem and recommends a next step (max 3 per run) |
-| ✅ | **Proof before the answer** | when a run changed something, Aura re-runs the read-only steps its answer rests on (never anything that changes state), checks each result still matches, and runs the project's tests (`.aura/checks.json` overrides the detected command). Failing tests get one turn to fix; the outcome is recorded in the run receipt either way |
+| ✅ | **Proof before the answer** | off until you turn it on with `/proof on` (it costs extra time and tokens). When a run changed something, Aura re-runs the read-only steps its answer rests on (never anything that changes state), checks each result still matches, and runs the project's tests (`.aura/checks.json` overrides the detected command). Failing tests get one turn to fix; the outcome is recorded in the run receipt either way |
 | 🚧 | **Report gate** | a finding can enter the report only with an attached proof (code-enforced) |
 | 🏅 | **Recorded results are proven** | when the agent records a result (`finding_add`), Aura re-runs the reads or tests behind it and answers "proven" or "not proven: why"; a result resting on a file that doesn't parse is never "proven". `aura report` writes `report.md` from proven results only |
 
@@ -220,7 +214,7 @@ The run waits, and what runs is checked to be exactly what you approved.
 
 | | |
 |---|---|
-| 👥 `aura fleet dispatch "task one" "task two"` | runs helpers in parallel on the project and stays until all finish, printing each result |
+| 👥 `aura fleet dispatch "task one" "task two"` | runs subagents in parallel on the project and stays until all finish, printing each result |
 | ⏰ `aura cron add "every morning at 9: …"` | saves a scheduled job |
 | 👀 **`aura cron watch`** | is what runs due jobs (every project of the profile, once a minute) — keep it running, or have your OS scheduler run `aura --dir <project> cron run` |
 

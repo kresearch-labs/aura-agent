@@ -44,7 +44,6 @@ _OK_MARKERS = ("ok\": true", "EXIT=0", "PASS", "fixed", "solved", "FIX",
 
 
 def _cached_orch(stores_root):
-    """."""
     from .ground import _orchestrator
     return _orchestrator(str(stores_root))
 
@@ -72,7 +71,6 @@ def _first_sentence(text: str, limit: int = 170) -> str:
 
 
 def _panel_seats(orch, known, task: str, top: int = 2) -> list[str]:
-    """."""
     try:
         import numpy as _np
         for k in known:
@@ -267,7 +265,8 @@ def _owner(orch, seats: list, text: str) -> list:
     """Each lesson goes to the pblock whose territory it belongs to (the
     closest one among the panel), and to the personal pblock, which learns
     from every task."""
-    panel = [x.strip() for x in os.environ.get("AURA_PBSEATS", "").split(",") if x.strip()]
+    from .ground import panel_now
+    panel = panel_now()
     pool = [s for s in seats if s != "personal" and (not panel or s in panel)]
     best = pool[:1]
     if len(pool) > 1:

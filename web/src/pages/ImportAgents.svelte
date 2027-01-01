@@ -50,7 +50,7 @@ async function bring() {
 }
 </script>
 
-<div class="lab">Bring over from another agent</div>
+<div class="lab">Import from another agent</div>
 <p>Aura copies only what you tick. The other agent keeps everything as it is.</p>
 {#each found as c (c.agent)}
   <div class="agent">
@@ -80,10 +80,10 @@ async function bring() {
           <label><input type="checkbox" bind:checked={ticked.keys} disabled={busy || !!done?.ok} />
             <span>Keys <small>{keys(look).join(", ")}. Copied into Aura's saved keys, never shown.</small></span></label>
         {/if}
-        {#if !any}<p>Nothing here that Aura can bring over.</p>{/if}
+        {#if !any}<p>Nothing here that Aura can import.</p>{/if}
         {#each look.not_brought ?? [] as n}<small>Stays there: {n.replace(/ or with aura [^)]*/, "")}</small>{/each}
         {#if any && !done?.ok}
-          <div><button class="main" disabled={busy || !(items.length || chosen.length)} onclick={() => void bring()}>{busy ? "Bringing over…" : "Bring over"}</button></div>
+          <div><button class="main" disabled={busy || !(items.length || chosen.length)} onclick={() => void bring()}>{busy ? "Importing…" : "Import"}</button></div>
         {/if}
         {#if done?.ok}
           <div role="status"><b>Done.</b>{#each done.done ?? [] as line}<small>{line}</small>{/each}</div>

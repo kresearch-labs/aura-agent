@@ -320,17 +320,17 @@ def _model_check(ctx) -> Proof:
 # ---------------------------------------------------------- 2 asking --
 def _asking_asks(ctx) -> list:
     sb = _sandbox_status()
-    lvl = Ask("assist.level", "How often should Aura ask before it acts?",
-              [("L1", "Before every change", "you see and approve each step"),
-               ("L2", "Only before risky things",
-                "deleting, pushing, anything outside your project"),
-               ("L3", "Hardly ever — it works on its own",
-                "" if sb["contained"] else "no safe box here: commands run with your rights")],
+    lvl = Ask("assist.level", "Permissions: when should Aura ask first?",
+              [("L1", "Ask every time", "before each file change and command"),
+               ("L2", "Ask for risky actions",
+                "deleting, installing, git push, anything outside your project"),
+               ("L3", "Autonomous",
+                "asks only before sending something out" if sb["contained"] else
+                "no sandbox on this computer: commands can change any file you can")],
               default=str(_opt("assist.level")), rec="L2")
-    start = Ask("assist.start", "When a new chat starts, Aura should…",
-                [("act", "Act · Do the work", "it starts on what you ask"),
-                 ("plan", "Plan · Plan first", "it looks and plans, and changes nothing until "
-                                               "you say /mode act")],
+    start = Ask("assist.start", "Default mode for new chats",
+                [("act", "Build", "starts working on your request"),
+                 ("plan", "Plan", "writes a plan first and changes nothing until you start it")],
                 default=str(_opt("assist.start")))
     return [lvl, start]
 
@@ -345,14 +345,17 @@ def _asking_save(ctx, ans) -> list:
     return out
 
 
+_MODE = {"act": "build", "plan": "plan"}
+
+
 def _asking_check(ctx) -> Proof:
     lvl, start = _opt("assist.level"), _opt("assist.start")
     if lvl == "L3" and not _sandbox_status()["contained"]:
-        return Proof(False, f"new chats work on their own, in {start} mode — but no sandbox "
-                     "works here, so nothing stands between a bad command and your files",
-                     "a working sandbox (or asking before risky steps)", "aura setup safety")
+        return Proof(False, f"new chats are autonomous, in {_MODE[start]} mode — but no sandbox "
+                     "works here, so a wrong command could change any of your files",
+                     "a working sandbox (or permissions set to ask)", "aura setup safety")
     from .autonomy import ASK_LEVELS
-    return Proof(True, f"new chats: {ASK_LEVELS[lvl][0].lower()}, in {start} mode (read back from "
+    return Proof(True, f"new chats: {ASK_LEVELS[lvl][0].lower()}, in {_MODE[start]} mode (read back from "
                  "your profile's settings — a project's own files can't change it)")
 
 
@@ -420,16 +423,15 @@ def _safety_look(ctx) -> list:
     sb = _sandbox_status()
     out = []
     if sb["contained"]:
-        out.append(Found("Commands run in a safe box — they can only change your "
-                         "project folder", "ok"))
-        out.append(Found("network for commands: off, except the sites you allow "
+        out.append(Found("Sandbox: on. Commands can only change your project folder", "ok"))
+        out.append(Found("Network access for commands: only the sites you allow "
                          "(aura scope add <site>)", "detail"))
     else:
-        out.append(Found("Commands run with your own rights — they can change files "
-                         "outside your project", "warn"))
-        out.append(Found("network for commands goes through Aura's filter, but "
-                         "without a safe box a program can ignore it", "detail"))
-    out.append(Found("on this machine: " + describe(), "detail"))
+        out.append(Found("Sandbox: none. Commands can change any file you can", "warn"))
+        out.append(Found("Network access is filtered, but without a sandbox a program "
+                         "can bypass the filter", "detail"))
+    if sb["contained"] or not ctx.get("nt"):
+        out.append(Found("on this computer: " + describe(), "detail"))
     if not sb["contained"] and not sb["escaped"]:
         out.append(Found(f"the sandbox test didn't work: {sb['method']}", "detail"))
     if _apparmor_blocks_bwrap():
@@ -438,10 +440,10 @@ def _safety_look(ctx) -> list:
     if ctx.get("nt") and not sb["contained"]:
         from . import sandbox_win as SW
         if SW.installed() and not SW.ready():
-            out.append(Found("Microsoft's safe box is downloaded, but this Windows needs "
+            out.append(Found("Microsoft's sandbox is downloaded, but this Windows needs "
                              "Windows 11 24H2 with the August 2026 update to run it", "warn"))
         elif not SW.offered():
-            out.append(Found("WSL2 or Docker Desktop can give commands a safe box here",
+            out.append(Found("WSL2 or Docker Desktop can give commands a sandbox here",
                              "info"))
     return out
 
@@ -459,9 +461,9 @@ def _safety_asks(ctx) -> list:
     if _mxc_offer(ctx):
         from . import sandbox_win as SW
         # downloads only on a yes
-        get = [Ask("sandbox.mxc", "Get a safe box for commands?",
-                   [("yes", "Yes, get it", "commands can only change your project folder"),
-                    ("no", "Not now", "get it later: aura setup safety")],
+        get = [Ask("sandbox.mxc", "Set up a sandbox for commands?",
+                   [("yes", "Set it up", "commands can only change your project folder"),
+                    ("no", "Not now", "you can do it later: aura setup safety")],
                    default="yes", rec="yes", then=_mxc_now, skip_to="no",
                    help=f"Free, from Microsoft · {SW.PACKAGE_SIZE / 1e6:.0f} MB · "
                         "nothing is installed into Windows")]
@@ -469,7 +471,7 @@ def _safety_asks(ctx) -> list:
         from . import sandbox_win as SW
         if SW.installed() and not SW.ready():
             get.append(Ask("sandbox.winupdate", "Open Windows Update for you?",
-                           [("open", "Yes, open it", "the safe box starts working after "
+                           [("open", "Yes, open it", "the sandbox starts working after "
                                                      "the update"),
                             ("no", "Not now", "")], default="open",
                            then=_windows_update_now, skip_to="no"))
@@ -478,18 +480,18 @@ def _safety_asks(ctx) -> list:
                        [("fix", "Yes, fix it", "lets bubblewrap only — asks for your password"),
                         ("no", "Not now", "")], default="fix", then=_bwrap_now, skip_to="no"))
     if not sb["contained"] and not get:
-        # no safe box here and none offered: "only inside it" would refuse
+        # no sandbox here and none offered: "only inside it" would refuse
         # every command — nothing to ask
         return []
-    req = Ask("sandbox.required", "If a command can't run inside the safe box…",
-              [("off", "Ask me, then run it on my computer",
-                "some installs and tools need more than the box allows"),
-               ("on", "Stop it", "nothing ever runs outside the box")],
+    req = Ask("sandbox.required", "When a command doesn't work in the sandbox",
+              [("off", "Ask me to run it without the sandbox",
+                "some installs and tools need more access"),
+               ("on", "Refuse it", "commands never run outside the sandbox")],
               default="off", rec="off",
               # Setup doesn't ask; an answers file or settings can set it.
               script_only=True)
     if not sb["contained"]:
-        req.when = "sandbox.mxc=yes"         # Only after a yes to the safe box
+        req.when = "sandbox.mxc=yes"         # Only after a yes to the sandbox
     return get + [req]
 
 
@@ -530,16 +532,16 @@ def _safety_check(ctx) -> Proof:
         if ctx.get("nt") else "install bubblewrap, "
         "or use a kernel with Landlock (Linux 5.13+)")
     if ctx.get("_mxc_not_ready") and not req:
-        return Proof(True, "Microsoft's safe box is downloaded; it starts working after the "
+        return Proof(True, "Microsoft's sandbox is downloaded; it starts working after the "
                      "Windows update (11 24H2, August 2026) — until then Aura says on "
-                     "each command that it isn't in a box")
+                     "each command that it isn't sandboxed")
     if req:
         return Proof(False, "commands must be sandboxed, but no sandbox works here — "
                      "every command would be refused", "a working sandbox", fix)
     if ctx.get("_sandbox_declined"):
-        return Proof(True, "commands run with your own rights — you chose no sandbox for now "
+        return Proof(True, "no sandbox, as you chose: commands can change any file you can "
                      "(Aura says so on each command · add one later: aura setup safety)")
-    return Proof(False, "commands run with your own rights (no sandbox works here; "
+    return Proof(False, "commands can change any file you can (no sandbox works here; "
                  "Aura says so on each one)", "a sandbox", fix)
 
 
@@ -571,7 +573,7 @@ def _tools_look(ctx) -> list:
     n = ctx.get("ctx_len")
     start = _start_tokens(ctx)
     big = bool(n) and start * 100 // n > 25
-    return [Found(f"a new chat sends about {start:,} tokens of tool descriptions"
+    return [Found(f"tool descriptions take about {start:,} tokens in each new chat"
                   + (f" — {start * 100 // n}% of this model's {n:,}-token window" if n
                      else ""), "warn" if big else "detail")]
 
@@ -606,12 +608,12 @@ def _tools_check(ctx) -> Proof:
 
 # ------------------------------------------------------------- 9 you --
 def _you_asks(ctx) -> list:
-    return [Ask("you.name", "What should Aura call you? (blank = skip)", [], default=""),
-            Ask("you.style", "How do you like answers?",
+    return [Ask("you.name", "Your name (optional)", [], default=""),
+            Ask("you.style", "Answer style",
                 [("short", "short and to the point"),
                  ("detailed", "with the reasoning and details"),
-                 ("skip", "don't say")], default="skip"),
-            Ask("history.auto_recall", "When you mention an earlier chat, look it up?",
+                 ("skip", "no preference")], default="skip"),
+            Ask("history.auto_recall", "Search your earlier chats when you mention one?",
                 [("on", "yes — searched on this computer, no model calls"),
                  ("off", "no")], default="on" if _opt("history.auto_recall") else "off",
                 why="'we decided last time…' then finds what was decided")]
@@ -743,22 +745,21 @@ def _crypto_ok() -> bool:
 
 
 def _team_asks(ctx) -> list:
-    return [Ask("teams.setup", "Team work — what does this machine do?",
-                [("setup", "Set up the team hub on this machine"),
-                 ("connect", "Connect to a team hub"),
+    return [Ask("teams.setup", "Aura Teams on this computer",
+                [("setup", "Host the team server here"),
+                 ("connect", "Join an existing team server"),
                  ("later", "Not now")],
                 default="later",
-                why="until one finishes, Aura only offers to set Teams up — no "
-                    "TEAM panel, nothing moves anywhere"),
-            Ask("teams.owner_name", "Your username — the owner of this team hub",
+                why="nothing is shared with anyone until you set this up"),
+            Ask("teams.owner_name", "Your username (the team owner)",
                 [], default=_team_default(), when="teams.setup=setup",
                 why="lowercase letters, digits and dashes (your branch name "
                     "and the board's owner)"),
-            Ask("teams.owner_password", "Your password for the hub (hidden, "
+            Ask("teams.owner_password", "Choose a team password (hidden, "
                 "8–64 characters)", [], secret=True, when="teams.setup=setup"),
             Ask("teams.owner_password2", "The same password again (hidden)",
                 [], secret=True, when="teams.setup=setup"),
-            Ask("teams.autostart", "Start the team hub when this computer starts? "
+            Ask("teams.autostart", "Start the team server when this computer starts? "
                 "(so your team can reach it after a restart)",
                 [("on", "Yes"), ("off", "No — I'll start it myself")],
                 default="on", when="teams.setup=setup"),
@@ -768,13 +769,12 @@ def _team_asks(ctx) -> list:
                    [("install", "Install it"), ("no", "Not now")],
                    default="install", when="teams.setup=setup")]
               if not _crypto_ok() else []),
-            Ask("teams.hub_address", "The hub's network address, in your "
-                "words (https://…:7443)", [], when="teams.setup=connect",
-                why="the address comes from you (your admin gives it), never from a "
-                    "message Aura saw"),
-            Ask("teams.hub_name", "Your name on the team (the admin's spelling)",
+            Ask("teams.hub_address", "Team server address "
+                "(https://…:7443)", [], when="teams.setup=connect",
+                why="your team admin gives you this address"),
+            Ask("teams.hub_name", "Your team username",
                 [], default=_team_default(), when="teams.setup=connect"),
-            Ask("teams.hub_password", "Your password for the hub (hidden, "
+            Ask("teams.hub_password", "Your team password (hidden, "
                 "never stored)", [], secret=True, when="teams.setup=connect")]
 
 
@@ -1002,7 +1002,7 @@ def _web_asks(ctx) -> list:
     own = _own_engines()
     have = [e.label for e in own if e.available()]
     asks = [Ask("web.open_sources", "Search the web without an account?",
-                [("on", "Yes", "your search words go to those sites"),
+                [("on", "Yes", "your searches are sent to those sites"),
                  ("off", "No", "only services you connect")],
                 default=W.consent() or "on",
                 help="DuckDuckGo, Wikipedia, arXiv, PubMed, Stack Overflow, GitHub")]
@@ -1142,14 +1142,14 @@ def _away_keep_label() -> str:
 
 def _away_asks(ctx) -> list:
     return [
-        Ask("away.channel", "Get Aura's messages on your phone?",
+        Ask("away.channel", "Send notifications to your phone?",
             [("keep", _away_keep_label(), ""),
              ("telegram", "Telegram", "approve with a tap"),
              ("discord", "Discord", "messages only"),
              ("slack", "Slack", "messages only"),
              ("webhook", "Other (a webhook address)", "")],
             default="keep", then=_away_now, skip_to="keep",
-            help="results of scheduled work, and Aura's questions while you're away"),
+            help="results of scheduled tasks, and questions that need your answer"),
         Ask("away.token", "Paste the bot token from @BotFather (hidden):", [],
             secret=True, when="away.channel=telegram", script_only=True),
         Ask("away.ready", "Now send any message to your bot in Telegram, then press "
@@ -1281,10 +1281,10 @@ def _code_look(ctx) -> list:
 
 
 def _code_asks(ctx) -> list:
-    return [Ask("code.extras", "Extras for code work",
-                [("code.lsp", "Show code errors right after each edit",
-                  "a broken edit is caught before the next step"),
-                 ("assist.suggest_checks", "Suggest tests when the work needs them", "")],
+    return [Ask("code.extras", "Code checks",
+                [("code.lsp", "Check for errors after each edit",
+                  "Aura sees and fixes them before it goes on"),
+                 ("assist.suggest_checks", "Suggest tests", "")],
                 default=" ".join(k for k in ("code.lsp", "assist.suggest_checks") if _opt(k)),
                 multi="flags")]
 
@@ -1327,6 +1327,10 @@ def _conn_look(ctx) -> list:
     return out
 
 
+def _account_words(need: str) -> str:
+    return {"none": "no account needed", "optional sign-in": "sign-in is optional"}.get(need, f"needs {need}")
+
+
 def _conn_asks(ctx) -> list:
     from .mcp_registry import POPULAR, listing
     have = listing(_mcp_path())
@@ -1335,7 +1339,7 @@ def _conn_asks(ctx) -> list:
     if not left:
         return []
     return [Ask("mcp.add", "Connect any of these apps?",
-                [(short, short, f"{p['what']} · needs {p['account']}") for short, p in left],
+                [(short, short, f"{p['what']} · {_account_words(p['account'])}") for short, p in left],
                 default="", multi="list", then=_apps_now,
                 help="Space ticks · Enter with none ticked skips")]
 
@@ -1866,7 +1870,7 @@ def _import_asks(ctx) -> list:
             pick = Ask(f"import.{agent}.rules", "Which of these should Aura follow?", [],
                        multi="list", when=f"import.{agent}.found=yes",
                        help="Ticked ones go into your personal Persona, for all work.")
-            asks += [Ask(f"import.{agent}.text", f"{agent}: bring over the rules you wrote for it?",
+            asks += [Ask(f"import.{agent}.text", f"{agent}: import your rules?",
                          [("on", "Yes", f"your AI model reads them (about {tokens(files):,} tokens), "
                                         "then you tick what to keep"),
                           ("off", "No", "")], default="on", skip_to="off",
@@ -2124,9 +2128,9 @@ def _mxc_now(ctx, ans):
         import urllib.error
         if isinstance(e, (urllib.error.URLError, OSError, TimeoutError)) \
                 and not isinstance(e, RuntimeError):
-            return ("couldn't download Microsoft's safe box — nuget.org (Microsoft's "
+            return ("couldn't download Microsoft's sandbox — nuget.org (Microsoft's "
                     "package site) may be down, or this computer is offline")
-        return f"couldn't get Microsoft's safe box — {SU.plain_error(e)}"
+        return f"couldn't get Microsoft's sandbox — {SU.plain_error(e)}"
     ctx["_mxc_done"] = True
     _SANDBOX.clear()
     if not SW.ready():
@@ -2136,7 +2140,7 @@ def _mxc_now(ctx, ans):
         ans["sandbox.mxc"] = "no"
         ans["sandbox.required"] = "off"              # Else every command is refused
         return None
-    SU.line("Microsoft's safe box is ready", "ok")
+    SU.line("Microsoft's sandbox is ready", "ok")
     return None
 
 
@@ -2349,26 +2353,26 @@ STEPS: list[Step] = [
     Step("model", 1, "Your AI model", True, "aura setup model", look=_model_look,
          run=_model_run, check=_model_check),
     # After the model: it reads the rules
-    Step("import", 0, "Bring over from another agent", False, "aura setup import",
+    Step("import", 0, "Import settings", False, "aura setup import",
          show=lambda ctx: bool(_import_asks(ctx)),
          look=_import_look, asks=_import_asks, save=_import_save, check=_import_check),
-    Step("asking", 2, "How much Aura asks", True, "aura setup asking  ·  /mode in a chat",
+    Step("asking", 2, "Permissions", True, "aura setup asking  ·  /mode in a chat",
          asks=_asking_asks, save=_asking_save, check=_asking_check),
-    Step("safety", 3, "Safety", False, "aura setup safety",
+    Step("safety", 3, "Sandbox", False, "aura setup safety",
          look=_safety_look, asks=_safety_asks, save=_safety_save, check=_safety_check),
-    _merged("tools", 4, "Code", "aura setup tools  ·  /tools in a chat",
+    _merged("tools", 4, "Code checks", "aura setup tools  ·  /tools in a chat",
             (_tools_look, _tools_asks, _tools_save, _tools_check),
             (_code_look, _code_asks, _code_save, _code_check)),
     Step("web", 5, "Web and browser", False, "aura setup web",
          look=_web_look, asks=_web_asks, save=_web_save, check=_web_check),
-    Step("connect", 6, "Apps and connections", False, "aura setup connect  ·  aura mcp",
+    Step("connect", 6, "Integrations", False, "aura setup connect  ·  aura mcp",
          look=_conn_look, asks=_conn_asks, save=_conn_save, check=_conn_check),
-    Step("away", 7, "Messages when you're away", False, "aura setup away  ·  aura gateway",
+    Step("away", 7, "Notifications", False, "aura setup away  ·  aura gateway",
          look=_away_look, asks=_away_asks, save=_away_save, check=_away_check),
-    _merged("you", 8, "You and the look", "aura setup you  ·  /theme in a chat",
+    _merged("you", 8, "Profile and appearance", "aura setup you  ·  /theme in a chat",
             (lambda ctx: [], _you_asks, _you_save, _you_check),
             (_look_look, _look_asks, _look_save, _look_check)),
-    Step("team", 9, "Team work", True, "aura setup team  ·  aura teams",
+    Step("team", 9, "Teams", True, "aura setup team  ·  aura teams",
          asks=_team_asks, save=_team_save, check=_team_check),
 ]
 

@@ -135,6 +135,11 @@ def private(path: Path, names_only: bool = False) -> bool:
     return p.parts[1:2] == ("proc",) and p.name in ("environ", "cmdline", "mem", "maps")
 
 
+def no_drive(p: Path) -> bool:
+    """A Windows path on a drive this computer doesn't have: a guess."""
+    return os.name == "nt" and re.match(r"[A-Za-z]:", p.anchor) is not None and not os.path.exists(p.anchor)
+
+
 def folder_of(path: Path) -> Path:
     """The folder to allow for a path: itself when it is a folder, else its
     parent (a file that doesn't exist yet counts as a file)."""
@@ -321,6 +326,73 @@ def paths_in_command(cmd: str, work: Path, start: Path | None = None) -> list[Pa
             found.append(here)
         out += [p for p in found if p not in out]
     return out
+
+
+def looked_at(cmd: str, work: Path, start: Path | None = None) -> set[Path]:
+    """The paths of `paths_in_command` that the command only looks at, in places
+    whose content is nobody's secret: no question for those, whatever the rest of
+    the line does. Commands joined by | count as one: `cat x | sh` runs x."""
+    from .action_risk import LISTS, joined, only_reads, program, words
+    top, here = Path(work).resolve(), Path(start or work).resolve()
+    lines: list[list[str]] = []
+    for by, part in joined(str(cmd or "")):
+        if by == "|" and lines:
+            lines[-1].append(part)
+        else:
+            lines.append([part])
+    ok: set[Path] = set()
+    no: set[Path] = set()
+    for line in lines:
+        reads = all(only_reads(p) or not p.strip() for p in line)
+        # PowerShell hands the files themselves on: a list piped there is read
+        opens = any(program(words(p)) in ("get-content", "gc", "select-string") for p in line)
+        for part in line:
+            w = words(part)
+            lists = program(w) in LISTS and not opens
+            named = set(_paths_named(part, here, top, skip_first=False))
+            moves = program(w) in ("cd", "pushd", "set-location", "chdir")
+            may = reads and all(may_look(p, lists) for p in named | _wild(w, here))
+            if not moves and _counts(here, top):      # Plain names mean a place outside too
+                # git starts programs a folder's own settings name
+                may = may and may_look(here, lists) and program(w) != "git"
+                named.add(here)
+            (ok if may else no).update(named)
+            if moves:
+                to = [x for x in w[1:] if x.lower() not in ("/d", "--", "-path")]
+                try:
+                    here = (here / os.path.expanduser(_expand_vars(to[0] if to else "~"))).resolve()
+                except (OSError, ValueError):
+                    return set()
+    return ok - no
+
+
+_WILD = re.compile(r"[*?\[]")
+
+
+def _wild(w: list[str], here: Path) -> set[Path]:
+    """Words with a wildcard in a path: the folder in front of it, which is what
+    can turn up. A variable Aura can't read counts as the whole drive."""
+    out = set()
+    for x in w[1:]:
+        x = _expand_vars(x)
+        if _WILD.search(x) and re.search(r"[\\/]", x):
+            head = re.split(r"[\\/](?=[^\\/]*[*?\[])", x, maxsplit=1)[0]
+            out.add((here / os.path.expanduser(head + "/")).resolve())
+        elif re.search(r"[$%]\w+.*[\\/]", x):
+            out.add(Path(here.anchor))
+    return out
+
+
+def may_look(p: Path, lists: bool = False) -> bool:
+    """Reading here needs no question. A wildcard or a whole folder counts for
+    everything it can reach, so a folder that holds Aura's own data is private too."""
+    from .paths import aura_home
+    p = Path(p)
+    while any(_WILD.search(x) for x in p.parts):
+        p = p.parent
+    if private(p, names_only=lists):
+        return False
+    return lists or p not in aura_home().resolve().parents
 
 
 def _counts(p: Path, work_r: Path) -> bool:

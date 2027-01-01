@@ -27,7 +27,7 @@ DEFAULT_BANNED = ("rm -rf /", "shutdown", "reboot", "mkfs", "dd if=",
 MAX_STORED = 5_000_000     # Per stream: what the saved copy holds
 # BUILD 1: commands whose effect must be verified from disk afterwards
 # what a blocked network looks like from curl, wget, pip, npm, git, Python, Node
-# what a safe box blocking a command looks like (a file, a library, the
+# what a sandbox blocking a command looks like (a file, a library, the
 # network or a folder the box keeps out)
 _BOX_FAIL = re.compile(
     r"access is denied|permission denied|operation not permitted|read-only file system|"
@@ -101,14 +101,14 @@ def _site_ok_for(mediator: Mediator):
 def _outside_why(mediator) -> str:
     from ..sandbox_os import required
     if required():
-        return ("the user's setting says to stop commands that can't run in the box "
+        return ("the user's setting says to stop commands that can't run in the sandbox "
                 "(/settings sandbox.required) — say so, never tell them to run it themselves")
     if getattr(mediator, "approver", None) is None:
         return "nobody is here to say yes — say what was blocked and stop"
     return "the user said no — continue another way, never tell them to run it themselves"
 
 
-BLOCKED_ONCE = " — the safe box blocked it. Look for a way"
+BLOCKED_ONCE = " — the sandbox blocked it. Look for a way"
 
 
 def _another_way_first(mediator, cmd: str) -> bool:
@@ -152,10 +152,10 @@ def _outside_ok(mediator, args: dict, cmd: str, proc) -> str:
             mediator.remember_chat_state({"outside_box_ok": True})
     ok, _note = ask_operator(
         mediator.root, approver, "run_command", dict(args or {}, outside_box=True), "G2",
-        "outside the safe box",
-        f"it was blocked inside the safe box: {reason}",
-        heading="Run this on your computer, outside the safe box?",
-        hint="the box keeps commands to your project; some installs and tools need more",
+        "outside the sandbox",
+        f"it was blocked inside the sandbox: {reason}",
+        heading="Run this on your computer, outside the sandbox?",
+        hint="the sandbox limits commands to your project; some installs and tools need more",
         allow_always=False, card=C.leave_box(reason))
     if ok and _note.picked == "chat":
         _always()
@@ -320,14 +320,14 @@ def register(mediator: Mediator, dispatch: dict,
                         sandbox_note = (str(sandbox_note) + BLOCKED_ONCE +
                                         " that stays inside the project first (another folder, "
                                         "another option). If there is none, run exactly this command "
-                                        "again: Aura then asks the user to run it outside the box")
+                                        "again: Aura then asks the user to run it outside the sandbox")
                     elif proc.returncode != 0:
                         _again = _outside_ok(mediator, args, cmd, proc)
                         if _again:
                             proc, sandbox_note = run_outside(cmd, _cwd, timeout, _extra_env)
                             sandbox_note += f" ({_again})"
                         else:
-                            sandbox_note = (str(sandbox_note) + " — the safe box blocked it and it "
+                            sandbox_note = (str(sandbox_note) + " — the sandbox blocked it and it "
                                             "can't run outside: " + _outside_why(mediator))
                     if _cause:               # The truth survives the escape
                         sandbox_note += (f" — blocked by box ({_cause['kind']}): "

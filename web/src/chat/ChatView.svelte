@@ -17,6 +17,7 @@ import ErrorFix from "./cards/ErrorFix.svelte";
 import type { Msg } from "./Message.svelte";
 import type { Live } from "./Working.svelte";
 import { stepName, stepOn, type Step as StepT } from "./Step.svelte";
+import PlanCard from "./PlanCard.svelte";
 import RunEnd from "./RunEnd.svelte";
 import Onboard from "./Onboard.svelte";
 import SideAnswer from "./SideAnswer.svelte";
@@ -30,7 +31,7 @@ export type TurnDoneWire = {
   ok?: boolean; stopped?: boolean; error?: string | null;
   tools?: number; steps?: number; secs?: number;
   tokens?: number[]; cost?: number; proof?: unknown; missing?: string[];
-  receipt?: string; content?: string; streamed?: boolean;
+  receipt?: string; report?: string[]; content?: string; streamed?: boolean;
   plan_ready?: { title: string; steps: number; phases: number } | null; mode?: string;
   plan_done?: { title: string; steps: number; unchecked: string[] } | null;
 };
@@ -93,16 +94,6 @@ let looking = $state(false);       // the automatic review works beside the chat
 let notices = $state<{ id: string; text: string; habit?: string }[]>([]);
 let lastRunEnd = $state<TurnDoneWire | null>(null);
 let planHidden = $state<TurnDoneWire | null>(null);
-let planFault = $state("");
-async function planCommand(line: string) {
-  planFault = "";
-  try {
-    const r = await fetchApi(`/api/v1/chats/${chatId}/command`, {
-      method: "POST", headers: { "X-Aura-App": "1", "Content-Type": "application/json" },
-      body: JSON.stringify({ line }) });
-    if (!r.ok) throw new Error();
-  } catch { planFault = "That didn't work. Try again."; }
-}
 let outputTab = $state<{ title: string; text: string } | null>(null);
 const outputIdPrefix = `step-output-${++nextOutputId}`;
 let outputCloseButton = $state<HTMLButtonElement>();
@@ -1129,31 +1120,13 @@ onMount(() => {
       <RunEnd ev={lastRunEnd} />
     {/if}
 
-    {#if lastRunEnd?.plan_ready && mode === "plan" && !running && planHidden !== lastRunEnd}
-      {@const p = lastRunEnd.plan_ready}
-      <div class="planbar" role="group" aria-label="the plan is ready">
-        <div class="qt">Start this plan?</div>
-        <div class="qa">{p.title}: {p.steps} step{p.steps === 1 ? "" : "s"}{p.phases > 1 ? ` in ${p.phases} phases` : ""}. It's a checklist file you can change yourself first.</div>
-        <div class="qb">
-          <button class="main" onclick={() => { mode = "act"; void onSend("Start building"); }}>Start</button>
-          <button onclick={() => void planCommand("/plan open")}>Open the file</button>
-          <button onclick={() => { planHidden = lastRunEnd; document.querySelector<HTMLTextAreaElement>(".field")?.focus(); }}>Change something</button>
-          <button onclick={() => { planHidden = lastRunEnd; }}>Keep planning</button>
-        </div>
-        {#if planFault}<div class="qa" role="alert">{planFault}</div>{/if}
-      </div>
-    {:else if lastRunEnd?.plan_done && !running && planHidden !== lastRunEnd}
-      {@const p = lastRunEnd.plan_done}
-      <div class="planbar" role="status" aria-label="the plan is complete">
-        <div class="qt">Plan complete ✓</div>
-        <div class="qa">{p.title}: all {p.steps} steps are done.{p.unchecked.length ? ` ${p.unchecked.length} of them ${p.unchecked.length === 1 ? "was" : "were"} not checked:` : ""}</div>
-        {#if p.unchecked.length}<ul class="qa unchecked">{#each p.unchecked.slice(0, 6) as t}<li>{t}</li>{/each}</ul>{/if}
-        <div class="qb">
-          {#if p.unchecked.length}<button class="main" onclick={() => void onSend("/plan check")}>Check them</button>{/if}
-          <button onclick={() => void planCommand("/plan open")}>Open the file</button>
-          <button onclick={() => { planHidden = lastRunEnd; }}>Close</button>
-        </div>
-      </div>
+    {#if chatId}
+      <PlanCard {chatId} {running} ready={!!lastRunEnd?.plan_ready && mode === "plan"}
+                finished={planHidden !== lastRunEnd ? lastRunEnd?.plan_done ?? null : null}
+                onStart={() => { mode = "act"; void onSend("Start building"); }}
+                onAsk={() => document.querySelector<HTMLTextAreaElement>(".field")?.focus()}
+                onCheck={() => void onSend("/plan check")}
+                onHide={() => { planHidden = lastRunEnd; }} />
     {/if}
 
     {#if lastErrorCard}
@@ -1235,9 +1208,6 @@ onMount(() => {
 .undo:hover { text-decoration: underline; }
 .notice { border: 1px solid var(--line-2); border-radius: var(--r-card); background: var(--raised);
   color: var(--text-2); padding: 8px 12px; font-size: 13px; }
-.planbar { margin: 4px 28px 10px 58px; display: grid; gap: 10px; padding: 14px 16px; background: var(--raised);
-  border: 1px solid var(--line-strong); border-radius: 12px; }
-.unchecked { margin: 0; padding-left: 18px; }
 .errcard { margin: 6px 24px; border: 1px solid var(--err); border-radius: 6px;
   padding: 10px 12px; background: var(--err-bg, rgba(220,80,80,.08)); }
 .ewht { color: var(--err); font-weight: 600; }

@@ -286,8 +286,8 @@ def _options() -> list[Option]:
                       words=("lsp", "language", "server", "diagnostics", "errors", "pyright",
                              "typescript", "gopls")))
     g, s = _plain("helpers.max_running")
-    out.append(Option("helpers.max_running", "Models", "helpers at once",
-                      "the most helper agents running in the background at the same time",
+    out.append(Option("helpers.max_running", "Models", "subagents at once",
+                      "the most subagents running in the background at the same time",
                       "int", 3, lo=1, hi=10, getter=g, setter=s,
                       words=("helpers", "parallel", "background", "agents", "subagents")))
     g, s = _plain("model.api")
@@ -312,7 +312,7 @@ def _options() -> list[Option]:
                       "int", 30, lo=1, hi=240, getter=g, setter=s,
                       words=("stall", "stuck", "timeout", "total", "minutes", "long")))
     g, s = _plain("helper.model")
-    out.append(Option("helper.model", "Models", "helper model",
+    out.append(Option("helper.model", "Models", "background model",
                       "a cheaper model for side jobs (chat titles, summaries): the name "
                       "of a model setup (aura model list) or a model on the same server; "
                       "used only after Aura checks it keeps names and numbers exact "
@@ -345,8 +345,8 @@ def _options() -> list[Option]:
                       "bool", False, getter=g, setter=s,
                       words=("goal", "task", "drift", "remind", "anchor", "intent", "recite")))
     g, s = _plain("sandbox.required")
-    out.append(Option("sandbox.required", "Safety", "strict safe box (for servers and teams)",
-                      "on = a command the safe box can't run is refused — installs, dev "
+    out.append(Option("sandbox.required", "Safety", "require the sandbox (for servers and teams)",
+                      "on = a command the sandbox can't run is refused — installs, dev "
                       "servers and running what you build can stop working; for locked-down "
                       "machines. off (normal) = Aura asks you, then runs it on your computer",
                       "bool", False, getter=g, setter=s, user_only=True,
@@ -355,7 +355,7 @@ def _options() -> list[Option]:
     # own once changed (/assist). Stored in the profile, never read from a
     # project's files.
     g, s = _plain("assist.level")
-    out.append(Option("assist.level", "Safety", "how much Aura asks",
+    out.append(Option("assist.level", "Safety", "permissions",
                       "L1 = ask before every change · L2 = ask before risky steps (can't be "
                       "undone, or reaches outside the project) · L3 = work on its own (still "
                       "asks before sending something out) — new chats start here; /mode "
@@ -467,7 +467,7 @@ def _options() -> list[Option]:
                       words=("storage", "sweep", "disk", "space", "cleanup", "cache", "temp")))
     g, s = _plain("chat.allow_ttl_days")
     out.append(Option("chat.allow_ttl_days", "Chats", "days a chat's allowances stay good",
-                      "the always-this-chat grants (allowed files, folders, sites, the box) "
+                      "the always-this-chat grants (allowed files, folders, sites, the sandbox) "
                       "last as long as the chat (0, the default); a number = they expire "
                       "that many days after they were last set",
                       "int", 0, lo=0, hi=3650, getter=g, setter=s,
@@ -481,7 +481,7 @@ def _options() -> list[Option]:
                       words=("sidebar", "side panel", "panel", "info")))
     g, s = _plain("review.auto")
     out.append(Option("review.auto", "Code", "review after a task",
-                      "big = after a task that changed 3+ files or 100+ lines, a helper reviews "
+                      "big = after a task that changed 3+ files or 100+ lines, a subagent reviews "
                       "it (finds bugs, checks each against the code) and shows what it found — "
                       "fixing is your yes · always = after every task that changed code · off = "
                       "only when you type /review",
@@ -776,7 +776,7 @@ def _undo_saved(last: dict) -> str:
     _save(d)
     if last["key"].startswith("features"):
         from . import features as F
-        if F._SESSION is not None:             # A chat with its own switches follows too
+        if F.session_set() is not None:             # A chat with its own switches follows too
             F.set_session(None)
             F.set_session(F.active())
     return f"undone: {last['key']} back to what it was"

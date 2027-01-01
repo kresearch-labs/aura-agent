@@ -7,6 +7,8 @@
 function shortCommand(command: string): string {
   return command.replace(/(?<=^|\s)(?:[A-Za-z]:)?(?:[\\/][^\s"'\\/]+)+[\\/]([^\s"'\\/]+?)(?:\.exe)?(?=\s|$)/gi, "$1");
 }
+import PlanSteps from "../chat/PlanSteps.svelte";
+import { NO_PLAN, type Plan } from "../lib/plan";
 import { fetchApi } from "../lib/api";
 import { checkBad, checkDetail, checkWords, programFailed, programWords, runWords } from "../lib/words";
 import { onMount } from "svelte";
@@ -30,9 +32,7 @@ let {
              rows?: { kind: string; status: string; detail?: string; command?: string }[] };
 } = $props();
 
-type PlanItem = { id: string; text: string; status: string; note?: string; phase?: number };
-let plan = $state<{ done: number; total: number; items: PlanItem[]; title?: string; progress?: string; file?: string;
-  saved?: boolean; state?: string; phase?: number; phases?: string[] }>({ done: 0, total: 0, items: [] });
+let plan = $state<Plan>(NO_PLAN);
 let planSaid = $state("");
 async function planDo(line: string) {
   planSaid = "";
@@ -44,8 +44,6 @@ async function planDo(line: string) {
   if (line === "/plan save") planSaid = `Saved in your project: ${plan.file?.split(/[\\/]/).pop() ?? "PLAN.md"}`;
 }
 let showAllPlan = $state(false);
-const shownPlan = $derived(showAllPlan ? plan.items : plan.items.filter((item) =>
-  (plan.phases?.length ?? 0) > 1 ? item.phase === plan.phase : item.status !== "done"));
 let helpers = $state<{ id: string; name: string; task: string; status: string; started: number;
   finished?: number; finished_ts?: number; steps?: number; summary?: string }[]>([]);
 let helperFinished = $state<Record<string, number>>({});
@@ -109,7 +107,7 @@ async function refresh() {
     jget("/api/v1/memory"),
   ]);
   if (generation !== refreshGeneration || cid !== chatId) return;
-  plan = td ?? { done: 0, total: 0, items: [] };
+  plan = td ?? NO_PLAN;
   changed = ch?.files ?? [];
   persona = ps?.blocks ? ps : null;
   if (ag) applyHelpers(ag.list ?? []);
@@ -205,7 +203,7 @@ $effect(() => {
   const cid = chatId;
   if (renderedChat !== cid) {
     renderedChat = cid;
-    plan = { done: 0, total: 0, items: [] };
+    plan = NO_PLAN;
     changed = [];
     persona = null;
   }
@@ -290,7 +288,7 @@ function allCheckRows() {
 
 {#snippet helpersAndProcesses()}
 <div class="sec">
-  <div class="lab">Helpers</div>
+  <div class="lab">Subagents</div>
   {#if shownHelpers.length}
     {#each shownHelpers as hd (hd.id)}
       <div class="helper" data-agent-id={hd.id}>
@@ -301,7 +299,7 @@ function allCheckRows() {
         {/if}
         <div class="helper-controls">
           <input class="guidance" bind:value={helperDrafts[hd.id]}
-                 aria-label={`guidance for ${hd.name}`} placeholder="guide this helper…"
+                 aria-label={`guidance for ${hd.name}`} placeholder="guide this subagent…"
                  disabled={helperPending[hd.id] || hd.status !== "running"}
                  onkeydown={(e) => { if (e.key === "Enter") void helperAction(hd.id, "steer"); }} />
           <button class="mini" disabled={helperPending[hd.id] || hd.status !== "running" || !(helperDrafts[hd.id] ?? "").trim()}
@@ -316,12 +314,12 @@ function allCheckRows() {
       </div>
     {/each}
   {:else if helpers.length}
-    <div class="row muted">no active helpers</div>
+    <div class="row muted">no active subagents</div>
   {:else}
     <div class="row muted">none running</div>
   {/if}
   {#if foldedHelpers > 0}
-    <div class="row sm muted">{foldedHelpers} finished helper{foldedHelpers === 1 ? "" : "s"} folded</div>
+    <div class="row sm muted">{foldedHelpers} finished subagent{foldedHelpers === 1 ? "" : "s"} folded</div>
   {/if}
 </div>
 
@@ -353,30 +351,16 @@ function allCheckRows() {
 {#if plan.total > 0}
 <div class="sec">
   <div class="lab">Plan</div>
-  {#if plan.total > 0}
     {#if plan.title}<div class="row pt">{plan.title}</div>{/if}
-    <div class="row">{plan.state === "draft" ? "not started yet" : plan.title ? plan.progress : `plan ${plan.done}/${plan.total} done`} · {showAllPlan ? "all steps" : "open steps · Ctrl+T for all"}</div>
-    {#each shownPlan as it, k (it.id)}
-      {#if plan.phases?.[it.phase ?? 0] && (k === 0 || shownPlan[k - 1].phase !== it.phase)}
-        <div class="row sm ph">{plan.phases[it.phase ?? 0]}</div>
-      {/if}
-      <div class="row sm" title={it.note || undefined}>
-        <span class="mk">{it.status === "done" ? "✓" : it.status === "in_progress" ? "◐" : "○"}</span>
-        {it.text}{#if it.note === "not checked"} <span class="muted">not checked</span>{/if}
-      </div>
-    {:else}
-      <div class="row sm muted">all steps done · Ctrl+T to show them</div>
-    {/each}
+    <div class="row sm muted">{plan.state === "draft" ? "Not started" : `${plan.done} of ${plan.total} done`} · {showAllPlan ? "all steps" : "Ctrl+T shows all steps"}</div>
+    <PlanSteps {plan} all={showAllPlan} hideDone />
     {#if plan.file}
       <div class="row pbtns">
-        <button class="lk" title={plan.file} onclick={() => planDo("/plan open")}>Open the file</button>
-        {#if !plan.saved}<button class="lk" onclick={() => planDo("/plan save")}>Save in my project</button>{/if}
+        <button class="lk" title={plan.file} onclick={() => planDo("/plan open")}>Open file</button>
+        {#if !plan.saved}<button class="lk" onclick={() => planDo("/plan save")}>Save to project</button>{/if}
       </div>
     {/if}
     {#if planSaid}<div class="row sm muted" role="status">{planSaid}</div>{/if}
-  {:else}
-    <div class="row muted">no plan open</div>
-  {/if}
 </div>
 {/if}
 
@@ -481,7 +465,7 @@ function allCheckRows() {
   {#if switches}{@render switches()}{/if}
 {#if !working}
 <details class="folds">
-  <summary>Helpers &amp; processes</summary>
+  <summary>Subagents &amp; processes</summary>
 {@render helpersAndProcesses()}
 </details>
 {/if}
@@ -527,7 +511,6 @@ function allCheckRows() {
 
 <style>
 .pt { font-weight: 600; color: var(--text); }
-.ph { color: var(--text); margin-top: 4px; }
 .pbtns { display: flex; gap: 12px; }
 .lk { padding: 2px 0; font: inherit; font-size: 12.5px; color: var(--accent); background: none; border: 0; cursor: pointer; }
 .lk:hover { text-decoration: underline; }

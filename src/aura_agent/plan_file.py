@@ -207,7 +207,6 @@ def unfinished(root) -> list[dict]:
 
 
 def is_plan(root, path) -> bool:
-    """."""
     p = Path(path)
     return p.suffix.lower() == ".md" and any(
         Path(str(e["path"])) == p and e.get("state") in ("open", "draft") for e in entries(root))
@@ -296,7 +295,6 @@ def take(root, chat: str, name: str) -> Plan | None:
 
 
 def save_in(root, chat: str, folder) -> Path | None:
-    """."""
     from .save_file import write_text
     e = entry_of(root, chat, ("open", "draft", "done"))
     if e is None:
@@ -361,7 +359,6 @@ def find(root, chat: str, id: str) -> Step | None:
 
 
 def seen(root, chat: str) -> None:
-    """."""
     e, p = entry_of(root, chat), of(root, chat)
     if p is None:
         return
@@ -389,8 +386,8 @@ def _line(old: str, text: str, status: str, note: str) -> str:
     return f"{m.group(1)}{_CHAR[status]}{m.group(3)}{text}" + (f" ({note})" if note else "")
 
 
-def add_step(root, chat: str, text: str, phase: str = "") -> Plan | None:
-    text = " ".join(text.split())[:300]
+def _adding(text: str, phase: str = ""):
+    text = " ".join(text.split())[:1000]
 
     def change(p: Plan) -> None:
         want = _MARKS.sub("", phase).strip().lower()
@@ -406,23 +403,73 @@ def add_step(root, chat: str, text: str, phase: str = "") -> Plan | None:
         while at < len(p.lines) and re.match(r"\s+\S", p.lines[at]):
             at += 1                              # After the last step's own notes
         p.lines.insert(at, f"- [ ] {text}")
-    return _edit(root, chat, change)
+    return change
 
 
-def change_step(root, chat: str, step: Step, text: str | None) -> Plan | None:
-    """New words for a step, or None to take it out."""
+def add_step(root, chat: str, text: str, phase: str = "") -> Plan | None:
+    return _edit(root, chat, _adding(text, phase))
+
+
+def _changing(step: Step, text: str | None):
     def change(p: Plan) -> None:
-        s = next((x for x in p.steps if x.text == step.text), None)
+        s = next((x for x in p.steps if x.text == step.text and x.line == step.line),
+                 next((x for x in p.steps if x.text == step.text), None))
         if s is None:
             return
         if text:
-            p.lines[s.line] = _line(p.lines[s.line], " ".join(text.split())[:300], s.status, s.note)
+            p.lines[s.line] = _line(p.lines[s.line], " ".join(text.split())[:1000], s.status, s.note)
             return
         end = s.line + 1
         while end < len(p.lines) and re.match(r"\s+\S", p.lines[end]):
             end += 1
         del p.lines[s.line:end]
-    return _edit(root, chat, change)
+    return change
+
+
+def change_step(root, chat: str, step: Step, text: str | None) -> Plan | None:
+    """New words for a step, or None to take it out."""
+    return _edit(root, chat, _changing(step, text))
+
+
+def user_change(root, chat: str, action: str, id: str = "", was: str = "", text: str = "",
+                phase: str = "") -> str:
+    """The user changed a step in the app: the same as changing the file by
+    hand, so the model is told and keeps the step numbers it was shown.
+    Returns what stopped it, "" when it is done."""
+    from .save_file import lock, read_text, write_text
+    e = entry_of(root, chat, ("open", "draft", "done"))
+    if e is None:
+        return "this chat has no plan any more"
+    words, path = " ".join(text.split()), Path(e["path"])
+    if action in ("add", "change") and not words:
+        return "write the step first"
+    with lock(_dir(root) / f"{e['name']}.md"):
+        p = parse(read_text(path), path)
+        if action == "add":
+            _adding(words, phase)(p)
+        else:
+            step = next((s for s in p.steps if s.id == id and s.text == was), None)
+            if step is None:
+                return "the plan changed meanwhile, so nothing was saved"
+            if step.status == "done":
+                return "this step is already done"
+            if action == "remove" and len(p.steps) == 1:
+                return "a plan needs at least one step"
+            _changing(step, words if action == "change" else None)(p)
+        p = parse("\n".join(p.lines), path)
+        write_text(path, "\n".join(_refresh(p)))
+        if e["state"] != "draft":
+            _change_index(root, e["name"], state="done" if p.now is None else "open")
+    return ""
+
+
+def details(p: Plan, step: Step) -> list[str]:
+    """The notes written under a step."""
+    out, k = [], step.line + 1
+    while k < len(p.lines) and re.match(r"\s+\S", p.lines[k]):
+        out.append(re.sub(r"^\s*(?:[-*+]\s+)?", "", p.lines[k]).strip())
+        k += 1
+    return out
 
 
 def add_decision(root, chat: str, text: str) -> Plan | None:

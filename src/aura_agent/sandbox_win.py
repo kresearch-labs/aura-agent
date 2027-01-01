@@ -205,7 +205,7 @@ def limits() -> str:
         proc, _note = run(probe, root, str(root), 60, scrubbed_env(), False)
         if proc is not None and proc.returncode != 0:
             err = ((proc.stderr or "") + (proc.stdout or "")).strip().splitlines()
-            out = ("the safe box on this Windows can't load Python's SSL and system "
+            out = ("the sandbox on this Windows can't load Python's SSL and system "
                    "libraries, so installs and downloads (pip, npm and similar) can't run "
                    "in it — Aura asks before running those on your computer"
                    + (f" ({err[-1][:120]})" if err else ""))

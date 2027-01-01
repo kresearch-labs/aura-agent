@@ -51,7 +51,6 @@ def _cost_needs(o) -> tuple[str, str]:
 # --- Options (generated from the registry, B.23.3) --------------------------
 
 def _status_line_state() -> dict:
-    """."""
     from types import SimpleNamespace
     from ..tui.app import ChatApp
     return {
@@ -215,7 +214,7 @@ def _assist_state() -> dict:
 
 
 def _safe_box() -> dict:
-    """Does a safe box hold commands here, and can Aura get one? Plain words."""
+    """Does a sandbox hold commands here, and can Aura get one? Plain words."""
     from .. import sandbox_os
     detail = sandbox_os.describe()
     works = not detail.startswith(("a Windows job object only", "none on"))
@@ -226,10 +225,10 @@ def _safe_box() -> dict:
     if SW.offered() and SW.installed() is None:
         box.update(can_get=True, size_mb=round(SW.PACKAGE_SIZE / 1e6))
     elif SW.installed():
-        box["note"] = ("Microsoft's safe box is saved, but this Windows can't run it yet: it "
+        box["note"] = ("Microsoft's sandbox is saved, but this Windows can't run it yet: it "
                        "needs Windows 11 24H2 with the August 2026 update.")
     else:
-        box["note"] = "Docker Desktop or WSL2 can give commands a safe box on this computer."
+        box["note"] = "Docker Desktop or WSL2 can give commands a sandbox on this computer."
     return box
 
 
@@ -438,7 +437,7 @@ _CHECKS = {
     "settings file": ("Your settings", ""),
     "config home writable": ("Aura's own folder", ""),
     "ctx cache": ("Saved model sizes", ""),
-    "command sandbox": ("Safe box for commands", "safety"),
+    "command sandbox": ("Command sandbox", "safety"),
     "required parts": ("Parts Aura needs", ""),
     "persona on Windows": ("A Windows part Persona needs", ""),
     "persona matching": ("How Persona finds lessons", ""),
@@ -474,7 +473,7 @@ def _doctor_rows(checks=None) -> list[dict]:
             say = detail.split(" — ")[0][:1].upper() + detail.split(" — ")[0][1:] + ". Installing Aura again adds them."
         elif name == "command sandbox" and c.get("note"):
             say = ("Commands Aura runs can reach your files and the internet. "
-                   "A safe box puts a wall around them.")
+                   "A sandbox limits them to your project folder.")
         elif ok and name in ("profiles file", "settings file", "config home writable"):
             say = ""                           # A folder path says nothing here
         rows.append({"name": name, "ok": ok, "note": bool(c.get("note")), "detail": detail,
@@ -635,7 +634,6 @@ def site_logins_remove(h, app, body) -> None:  # POST safety/site-logins/remove
 
 
 def safety_auth(h, app, query) -> None:  # GET safety/auth
-    """."""
     from .. import auth
     try:
         info = auth.collect()
@@ -808,7 +806,7 @@ def sites_all(h, app, body) -> None:  # POST safety/sites/all {on} — web all o
 
 
 def safe_box_get(h, app, body) -> None:  # POST safety/safe-box {confirm}
-    """Setup's own download of Microsoft's safe box, after a yes on the card."""
+    """Setup's own download of Microsoft's sandbox, after a yes on the card."""
     if body.get("confirm") is not True:
         _json(h, 422, {"ok": False, "error": "say yes first"})
         return
@@ -1042,7 +1040,6 @@ def _attach_governor_history(app, eng: Path, governor: dict, live: dict) -> None
 
 
 def _live_context_projection(app) -> dict:
-    """."""
     for chat_id, runtime in (getattr(app.runtimes, "by_id", {}) or {}).items():
         loop = getattr(runtime, "loop", None)
         governor = getattr(loop, "governor", None)
@@ -1538,7 +1535,7 @@ def models_test(h, app, body) -> None:  # POST models/test {id|name}
         hp = H.profile(p)
         if hp is None:
             _json(h, 400, {"ok": False, "preview": False,
-                           "error": "choose a helper model first"})
+                           "error": "choose a background model first"})
             return
         out["helper"] = {"model": hp.model, "name": hp.name}
         if str(getattr(h, "headers", {}).get("X-Aura-Preview", "")) == "1":
@@ -1670,7 +1667,7 @@ def models_proxy(h, app, query) -> None:  # GET models/proxy
     if px is None:
         _json(h, 200, {"running": False, "refused": [],
                        "note": "It starts by itself with the first command that runs "
-                               "in the safe box."})
+                               "in the sandbox."})
         return
     _json(h, 200, {"running": True, "port": px.port,
                    "refused": list(px.refused),
@@ -1860,7 +1857,6 @@ def updates_release(h, app, query) -> None:  # GET updates/check — explicit ch
 
 
 def updates_apply(h, app, body) -> None:  # POST updates/apply — confirmed only
-    """."""
     from .. import updater as U
     if body.get("confirm") is not True:
         _json(h, 422, {"ok": False, "error": "Confirm this change to your Aura installation first."})
@@ -1990,7 +1986,6 @@ _SELFCAP_BYTES = 200_000     # The selftest reply is size-capped
 
 
 def _maintenance_action(h, app, body) -> None:
-    """."""
     from ..doctor_checks import run_checks
     operation = str(body.get("operation") or "selftest")
     preview = str(getattr(h, "headers", {}).get("X-Aura-Preview", "")) == "1"
@@ -2306,7 +2301,6 @@ def channels_register(h, app, body) -> None:  # POST channels — native gateway
 
 
 def channels_delete(h, app, body) -> None:
-    """."""
     kind = str(body.get("kind") or "").strip()
     if body.get("confirm") is not True:
         _json(h, 422, {"ok": False, "error": "Confirm the channel removal first."})
@@ -2416,7 +2410,6 @@ def phone_approval_answer(h, app, body) -> None:
 
 
 def dev_regress_list(h, app, query) -> None:  # GET dev/regress
-    """."""
     from .. import regress as RG
     rows = RG.names()
     _json(h, 200, {"names": rows, "recordings": [{"name": name} for name in rows]})

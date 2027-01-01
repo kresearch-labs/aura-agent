@@ -285,7 +285,6 @@ def _python_name() -> str:
 
 
 def environment_line(root: Path) -> str:
-    """."""
     import platform
     system = platform.system()
     if system == "Darwin":

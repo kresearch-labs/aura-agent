@@ -17,7 +17,7 @@ from pathlib import Path
 
 PROTOCOL_VERSION = 1
 MODES = [
-    {"id": "act", "name": "Act", "description": "does the work — asks before risky steps"},
+    {"id": "act", "name": "Build", "description": "does the work — asks for risky actions"},
     {"id": "plan", "name": "Plan", "description": "reads and plans, changes nothing"},
     {"id": "discuss", "name": "Discuss", "description": "talks it through, starts nothing"},
 ]
@@ -50,7 +50,7 @@ def _title(tool: str, args: dict) -> str:
              "todo_write": "Update the plan", "notes_write": "Write a note", "notes": "Read the notes",
              "memory_write": "Remember", "memory_forget": "Forget", "clarify": "Ask you",
              "state": "Read the task state", "state_write": "Save the task state",
-             "run_checks": "Run the project's checks", "delegate": "Start a helper",
+             "run_checks": "Run the project's checks", "delegate": "Start a subagent",
              "tools_find": "Look for a tool", "skill_load": "Load a skill"}
     return plain.get(tool) or tool.replace("_", " ")
 

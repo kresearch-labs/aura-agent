@@ -125,6 +125,8 @@ ROUTES = [
     Route("GET", "commands", lambda h, app, q, b:          _commands(h)),
     # --- the right panel -------------------------------------------
     Route("GET", "chats/:id/todo", lambda h, app, q, b:      chats.chat_todo(h, app, b["id"], q)),
+    Route("POST", "chats/:id/plan", lambda h, app, q, b:     chats.plan_change(h, app, b["id"], b),
+          "plan.request"),
     Route("GET", "plans", lambda h, app, q, b:               chats.plans_open(h, app, q)),
     Route("GET", "chats/:id/changed", lambda h, app, q, b:   chats.chat_changed(h, app, b["id"], q)),
     Route("POST", "chats/:id/open-file", lambda h, app, q, b: chats.open_changed(h, app, b["id"], b),

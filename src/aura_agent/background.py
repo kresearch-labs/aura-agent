@@ -82,8 +82,12 @@ def spawn_background(parent_root: Path, profile, scope,
             handle["_closed"] = not late       # From here on steer says no
             return late
 
+    from .features import CHAT
+    switches = CHAT.get()                  # The helper works for the chat that started it
+
     def _run():
         from .sandbox_os import detach_from_user_stop
+        CHAT.set(switches)
         detach_from_user_stop()           # Its own stop; the user's stop leaves it be
         try:
             out = run_delegate(parent_root, lane_profile, scope,

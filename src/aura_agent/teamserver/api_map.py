@@ -25,7 +25,6 @@ MAX_PATH = 300
 
 
 def _project_member(conn, actor, pid) -> bool:
-    """."""
     from .perms import is_owner_admin
     if is_owner_admin(actor):
         return conn.execute(

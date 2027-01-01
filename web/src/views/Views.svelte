@@ -959,14 +959,14 @@ function openChildChat(id: string) {
 {:else if view === "agents"}
   <div class="views">
     <h1>Agents</h1>
-    <div class="lead">Helpers are copies of Aura that work on a job of their own while you carry on.</div>
+    <div class="lead">Subagents are separate copies of Aura that work on a task in the background.</div>
     <form class="jnew" onsubmit={(e) => { e.preventDefault(); dispatch(); }}>
       <textarea rows={3} bind:value={dispatchText}
-                placeholder="Give a helper a job. One job per line."
-                aria-label="jobs for helpers"></textarea>
+                placeholder="Give a subagent a task. One task per line."
+                aria-label="tasks for subagents"></textarea>
       <button class="accb" disabled={!dispatchText.trim() || dispatchPending}>Start</button>
     </form>
-    {#if dispatchPreview}<AskBox label="confirm helper start" title={`Start ${dispatchPreview.tasks.length} helper${dispatchPreview.tasks.length === 1 ? "" : "s"}?`} exact={dispatchPreview.tasks.map((t: any) => t.task).join("\n")} about="Each one uses your model on its own." yes="Start" no="Not now" busy={dispatchPending}
+    {#if dispatchPreview}<AskBox label="confirm subagent start" title={`Start ${dispatchPreview.tasks.length} subagent${dispatchPreview.tasks.length === 1 ? "" : "s"}?`} exact={dispatchPreview.tasks.map((t: any) => t.task).join("\n")} about="Each one uses your model on its own." yes="Start" no="Not now" busy={dispatchPending}
       onyes={confirmDispatch} onno={() => dispatchPreview = null} />{/if}
     {#if agents.some((a) => a.status !== "running")}
       <button class="mx" onclick={clearAgents}>Clear finished</button>
@@ -988,7 +988,7 @@ function openChildChat(id: string) {
         <form class="jnew steer" onsubmit={(e) => { e.preventDefault(); void agentSteer(a); }}>
           <textarea class="mono" rows={2} bind:value={steerDrafts[a.id]}
                     aria-label={`guidance for ${a.name || a.id}`}
-                    placeholder="tell this helper something"></textarea>
+                    placeholder="message this subagent"></textarea>
           <button class="accb" disabled={steerPending[a.id]}>Send</button>
         </form>
         {#if steerResults[a.id]}
@@ -998,7 +998,7 @@ function openChildChat(id: string) {
         {/if}
       {/if}
     {:else}
-      {#if confirmed.agents}<div class="empty">No helpers working right now.</div>{/if}
+      {#if confirmed.agents}<div class="empty">No subagents running.</div>{/if}
     {/each}
     {#if collected?.ok}
       <div class="card" role="status" aria-label="collected result">

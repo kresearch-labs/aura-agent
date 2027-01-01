@@ -13,11 +13,11 @@ OPTIONS: dict[str, list[tuple[str, str]]] = {
     "/research": [("basic", "only the listed sources"),
                   ("normal", "anything on the web, kept small"),
                   ("deep", "plan first, two sources each")],
-    "/assist": [("L1", "asks before every change"), ("L2", "asks before risky steps"),
-                ("L3", "works on its own")],
-    "/mode": [("act", "does the work"), ("plan", "reads and plans, changes nothing"),
-              ("discuss", "talks it through, starts nothing"), ("L1", "asks before every change"),
-              ("L2", "asks before risky steps"), ("L3", "works on its own")],
+    "/assist": [("L1", "asks every time"), ("L2", "asks for risky actions"),
+                ("L3", "autonomous")],
+    "/mode": [("build", "does the work"), ("plan", "reads and plans, changes nothing"),
+              ("discuss", "talks it through, starts nothing"), ("L1", "asks every time"),
+              ("L2", "asks for risky actions"), ("L3", "autonomous")],
     "/todos": [("on", "keep a step-by-step plan for this chat"), ("off", "no plan list")],
     "/rewind": [("<step>", "the chat back to that step"), ("files [id]", "the files back to a saved point"),
                 ("save", "save the files now")],
@@ -96,11 +96,11 @@ def _state(app, name: str) -> str | None:
             return getattr(loop, "research_mode", None) or get("research.mode")
         if name == "/assist":
             return {"L1": "asks every change", "L2": "asks before risky",
-                    "L3": "works on its own"}.get(getattr(m, "assist", "L2"))
+                    "L3": "autonomous"}.get(getattr(m, "assist", "L2"))
         if name == "/mode":
             return getattr(m, "mode", "act") + " · " + {
                 "L1": "asks every change", "L2": "asks before risky",
-                "L3": "works on its own"}.get(getattr(m, "assist", "L2"), "")
+                "L3": "autonomous"}.get(getattr(m, "assist", "L2"), "")
         if name == "/team":
             from ..editions import teams_present
             if not teams_present():

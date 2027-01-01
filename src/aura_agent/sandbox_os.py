@@ -564,10 +564,10 @@ def weaker_box() -> str:
            else "Installing bubblewrap gives you the stronger one.")
     abi = landlock_abi()
     if abi:
-        return ("Commands run in Linux's simpler safe box here: they can change only this project and "
+        return ("Commands run in Linux's simpler sandbox here: they can change only this project and "
                 "the temp folder, but can read your other files"
                 + ("" if abi >= 4 else " and use the internet") + ". " + fix)
-    return "" if docker_available() else "Commands run without a safe box on this computer. " + fix
+    return "" if docker_available() else "Commands run without a sandbox on this computer. " + fix
 
 
 def weaker_box_once() -> str:

@@ -27,7 +27,7 @@ const TOOLS: Record<string, string> = {
   search_files: "Searched files", locate: "Looked for a file", run_command: "Ran a command", run_checks: "Ran the project's checks",
   web_search: "Searched the web", web_crawl: "Read a web page", browser_run: "Used the browser", finding_add: "Noted a result",
   todo_write: "Updated the plan", notes_write: "Wrote a note", memory_write: "Remembered something", memory_forget: "Forgot something",
-  clarify: "Asked you", delegate: "Started a helper", skill_load: "Loaded a skill", team_status: "Looked at the team",
+  clarify: "Asked you", delegate: "Started a subagent", skill_load: "Loaded a skill", team_status: "Looked at the team",
 };
 /** A tool in plain words; a connected app's tool by its own name. */
 function toolName(call: string): string {
@@ -421,7 +421,7 @@ async function confirmHelper() {
 async function reviewHelperTest(model: any) {
   const result = await jpost("/api/v1/models/test", { helper: true }, true);
   if (result?.preview) helperTestPreview = result;
-  else helperTestResult = result ?? { ok: false, error: "helper test could not be estimated" };
+  else helperTestResult = result ?? { ok: false, error: "background model test could not be estimated" };
 }
 async function confirmHelperTest() {
   const pending = helperTestPreview;
@@ -707,7 +707,7 @@ async function getSafeBox() {
   boxFault = "";
   try {
     const result = await jpost("/api/v1/safety/safe-box", { confirm: true });
-    if (!result?.ok) boxFault = result?.error || "The safe box could not be fetched.";
+    if (!result?.ok) boxFault = result?.error || "The sandbox could not be downloaded.";
     await load();
   } catch {
     boxFault = "Couldn't reach Aura. Try again.";
@@ -1253,10 +1253,10 @@ function fmtNum(value: unknown): string {
           <div class="nk">
             <button class="sk" aria-label={`Maker's settings — maker settings ${m.id || m.name}`}
                     onclick={() => void reviewMaker(m)}>Maker's settings</button>
-            <button class="sk" aria-label={`Use as helper — use helper ${m.id || m.name}`}
-                    onclick={() => { helperConfirm = { id: m.id || m.name, name: m.name }; void confirmHelper(); }}>Use as helper</button>
-            <button class="sk" aria-label={`check helper ${m.id || m.name}`}
-                    onclick={() => void reviewHelperTest(m)}>Check helper</button>
+            <button class="sk" aria-label={`Use as background model — use background model ${m.id || m.name}`}
+                    onclick={() => { helperConfirm = { id: m.id || m.name, name: m.name }; void confirmHelper(); }}>Use as background model</button>
+            <button class="sk" aria-label={`check background model ${m.id || m.name}`}
+                    onclick={() => void reviewHelperTest(m)}>Check as background model</button>
           </div>
           </details>
           {/if}
@@ -1395,7 +1395,7 @@ function fmtNum(value: unknown): string {
   <div class="pg">
     {#if shows("safety")}
     <div class="sec">
-      <div class="lab">How much Aura asks</div>
+      <div class="lab">Permissions</div>
       <div class="sm">For new chats. Change one chat with <code>/mode</code> or Shift+Tab.</div>
       <div class="levels" role="radiogroup" aria-label="how much Aura asks">
         {#each safety?.assist?.levels ?? [] as level (level.id)}
@@ -1676,18 +1676,18 @@ function fmtNum(value: unknown): string {
         : "Your keys move to this computer's own keychain if it has one, otherwise to a file only you can open."} yes={vaultOp === "lock" ? "Lock my keys" : "Remove the password"} busy={vaultBusy} onyes={confirmKeystoreChange} onno={() => vaultOp = null} />{/if}
     {#if keyRem}<AskBox label="remove key confirmation" title={`Remove ${keyRem.label || keyRem.name}?`} about="Aura forgets this key. What uses it stops working until you add it again." yes="Remove" danger={true} busy={keyBusy} onyes={doKeyRemove} onno={() => keyRem = null} />{/if}
     {#if keyReplace}<AskBox label="replace key confirmation" title={`Replace ${keyReplace}?`} about="A key with this name is already saved. The new one takes its place." yes="Replace" no="Keep the old one" onyes={() => { const n = keyReplace; keyReplace = ""; void setKey(n, true); }} onno={() => keyReplace = ""} />{/if}
-    {#if boxAsk}<AskBox label="get the safe box" title="Get a safe box for commands?" about={`Free, from Microsoft, ${safety?.safe_box?.size_mb ?? "…"} MB. It is saved in Aura's own folder; nothing is installed into Windows. Commands can then change only your project folder.`} yes="Get it" no="Not now" onyes={getSafeBox} onno={() => boxAsk = false} />{/if}
+    {#if boxAsk}<AskBox label="set up the sandbox" title="Set up a sandbox for commands?" about={`Free, from Microsoft, ${safety?.safe_box?.size_mb ?? "…"} MB. It is saved in Aura's own folder; nothing is installed into Windows. Commands can then change only your project folder.`} yes="Get it" no="Not now" onyes={getSafeBox} onno={() => boxAsk = false} />{/if}
     {#if shows("safety")}
     <div class="sec">
-      <div class="lab">Safe box for commands</div>
+      <div class="lab">Command sandbox</div>
       {#if safety?.safe_box?.works}
-        <div class="orow"><span class="sm">Commands run in a safe box: they can change only this project and temporary files.</span></div>
+        <div class="orow"><span class="sm">On. Commands can change only this project and temporary files.</span></div>
       {:else if safety?.safe_box}
         <div class="orow">
-          <span class="sm">There is no safe box here: commands run with your own rights and could change files outside this project.
+          <span class="sm">None on this computer. Commands can change any file you can, also outside this project.
             {safety.safe_box.note}</span>
           {#if safety.safe_box.can_get}
-            <div class="nk"><button class="accb" onclick={() => boxAsk = true} disabled={boxBusy}>{boxBusy ? "Getting it…" : "Get the safe box"}</button></div>
+            <div class="nk"><button class="accb" onclick={() => boxAsk = true} disabled={boxBusy}>{boxBusy ? "Setting up…" : "Set up sandbox"}</button></div>
           {/if}
         </div>
       {:else}<div class="sm">…</div>{/if}
@@ -2082,17 +2082,17 @@ function fmtNum(value: unknown): string {
       {/if}
       {#if helperUseResult}
         <div class="ecard" role={helperUseResult.ok ? "status" : "alert"}>
-          <div class="etitle">{helperUseResult.ok ? "Helper model saved" : "Helper model wasn't changed"}</div>
-          <div class="efix">{helperUseResult.error || helperUseResult.state || "the shared helper setting was not changed"}</div>
+          <div class="etitle">{helperUseResult.ok ? "Background model saved" : "Background model wasn't changed"}</div>
+          <div class="efix">{helperUseResult.error || helperUseResult.state || "the background model setting was not changed"}</div>
           <div class="ebtns"><button class="dis" onclick={() => helperUseResult = null}>Close</button></div>
         </div>
       {/if}
-      {#if helperTestPreview}<AskBox label="confirm helper test" title="Check the helper model?" about="It sends one small request to the model." exact={`${helperTestPreview.helper?.name || helperTestPreview.helper?.model}\n${`estimate: ${helperTestPreview.est?.tokens ?? "?"} tokens${helperTestPreview.est?.cost_usd != null ? ` · $${helperTestPreview.est.cost_usd}` : " · cost not recorded"}`}`} yes="Check it" onyes={confirmHelperTest} onno={() => helperTestPreview = null} />{/if}
+      {#if helperTestPreview}<AskBox label="confirm background model test" title="Check the background model?" about="It sends one small request to the model." exact={`${helperTestPreview.helper?.name || helperTestPreview.helper?.model}\n${`estimate: ${helperTestPreview.est?.tokens ?? "?"} tokens${helperTestPreview.est?.cost_usd != null ? ` · $${helperTestPreview.est.cost_usd}` : " · cost not recorded"}`}`} yes="Check it" onyes={confirmHelperTest} onno={() => helperTestPreview = null} />{/if}
       {#if helperTestResult}
         <div class="ecard" role={helperTestResult.ok ? "status" : "alert"}>
-          <div class="etitle">helper check: {helperTestResult.helper?.value === "yes" ? "passed" : "failed"}
+          <div class="etitle">background model check: {helperTestResult.helper?.value === "yes" ? "passed" : "failed"}
             {#if helperTestResult.helper?.of != null} · {helperTestResult.helper?.kept}/{helperTestResult.helper?.of} identifiers{/if}</div>
-          <div class="efix">{helperTestResult.error || `${helperTestResult.ms ?? "?"} ms · helper answered`}</div>
+          <div class="efix">{helperTestResult.error || `${helperTestResult.ms ?? "?"} ms · it answered`}</div>
           <div class="ebtns"><button class="dis" onclick={() => helperTestResult = null}>Close</button></div>
         </div>
       {/if}

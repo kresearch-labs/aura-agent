@@ -150,7 +150,6 @@ class Editor:
         return re.sub(CHIP, sub, self.text)
 
     def attach(self, path: str, label: str) -> None:
-        """."""
         self._paste_n += 1
         self.files[self._paste_n] = str(path)
         self.insert(f"[File #{self._paste_n} · {label}] ")

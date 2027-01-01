@@ -19,6 +19,7 @@ box's.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 from pathlib import Path
@@ -212,14 +213,20 @@ _READS = {"ls", "dir", "cat", "head", "tail", "grep", "egrep", "fgrep", "printf"
           "readlink", "basename", "dirname", "cut", "tr", "nl", "true", "false", "test", "cd",
           "id", "nproc", "lscpu", "lsblk", "lspci", "lsusb", "free", "uptime", "ps", "cmp", "diff",
           "sha256sum", "md5sum", "get-childitem", "gci", "get-content", "gc", "select-string",
-          "get-item", "test-path", "get-location", "resolve-path", "findstr", "type", "ver"}
+          "get-item", "test-path", "get-location", "resolve-path", "findstr", "type", "ver", "more"}
+# … the ones that show names, not what is inside
+LISTS = {"ls", "dir", "find", "fd", "tree", "stat", "du", "df", "where", "which", "cd", "pwd",
+         "get-childitem", "gci", "get-item", "test-path", "resolve-path"}
 # … and commands that only read unless one of these arguments is there
 _READS_BUT = {
     "find": r"-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)\b",
     "fd": r"(^|\s)(-x|-X|--exec|--exec-batch)\b", "rg": r"--(pre|hostname-bin)\b",
-    "sort": r"(^|\s)(-[a-zA-Z]*o|--output|--compress-program)", "tree": r"(^|\s)-[a-zA-Z]*o\b",
+    "sort": r"(^|\s)(/[oO]|-[a-zA-Z]*o|--output|--compress-program)", "tree": r"(^|\s)-[a-zA-Z]*o\b",
     "date": r"(^|\s)(-s|--set)|(^|\s)\d", "hostname": r"\S"}
 _GIT_READS = {"status", "log", "diff", "show", "ls-files", "blame", "rev-parse", "describe", "fsck"}
+_TAR_LIST = re.compile(r"""^tar\s+(-?t[zjJvaf]*|--list)(\s+("[^"]*"|'[^']*'|-f|[^\s-]\S*))*$""")
+# Throwing output away, or joining errors to it, writes no file
+NO_FILE = re.compile(r"(\d|&)?>\s*(/dev/null|\$null|nul)(?=$|[\s;&|)])|\d>&\d", re.I)
 _VERSION = re.compile(r"^[\w.+-]+\s+(--version|-version|-V|version)$")
 _SED_PRINT = re.compile(r"""^sed\s+-n\s+(['"]?)[\d,$ ;p]+\1(\s+[^\s-]\S*)*$""")
 
@@ -229,8 +236,14 @@ def only_reads(cmd: str) -> bool:
     program: every part is a known reading command. Anything not understood
     (a substitution, a redirect to a file, a script) is False."""
     c = str(cmd or "").strip()
-    c = re.sub(r"(\d|&)?>\s*(/dev/null|\$null|nul)\b|\d>&\d", " ", c, flags=re.I)
-    if not c or len(c) > 4000 or re.search(r"[`<>]|\$\(|\(|\)|(?<!&)&(?!&)|\{|\}", _plain(c)):
+    c = NO_FILE.sub(" ", c)
+    if not c or len(c) > 4000 or re.search(r"[`<>]|\$\(|\(|\)|[\\^]&|\{|\}", _plain(c)):
+        return False
+    # An escaped quote opens nothing: what looks quoted after it is a command
+    if "^" in re.sub(r'"[^"\n]*"', "", c) if os.name == "nt" else re.search(r"\\[\"']", c):
+        return False
+    # Windows' own shell reads on inside single quotes: 'a & del b' deletes b
+    if os.name == "nt" and any(re.search(r"[&|<>]", q) for q in re.findall(r"'[^'\n]*'", re.sub(r'"[^"\n]*"', "", c))):
         return False
     for part in _parts(c):
         part = part.strip()
@@ -240,7 +253,7 @@ def only_reads(cmd: str) -> bool:
         if "=" in w0 or "/" in w0 or "\\" in w0:      # A setting, or a program by its path
             return False
         name, rest = w0.lower(), part[len(w0):].strip()
-        if _VERSION.match(part) or _SED_PRINT.match(part):
+        if _VERSION.match(part) or _SED_PRINT.match(part) or _TAR_LIST.match(part):
             continue
         if name in _READS_BUT:
             if re.search(_READS_BUT[name], rest):
@@ -265,18 +278,24 @@ def _plain(c: str) -> str:
 
 
 def _parts(c: str) -> list[str]:
-    """The commands joined by ; && || | or a new line, quotes kept whole."""
-    out, cur, q, i = [], "", "", 0
+    """The commands joined by ; && || | & or a new line, quotes kept whole."""
+    return [p for _, p in joined(c)]
+
+
+def joined(c: str) -> list[tuple[str, str]]:
+    """(what stands before it, the command) for each command of a line."""
+    out, cur, q, i, by = [], "", "", 0, ""
     while i < len(c):
         ch = c[i]
         if q:
             q = "" if ch == q else q
         elif ch in "'\"":
             q = ch
-        elif ch in ";|\n" or c[i:i + 2] == "&&":
-            out.append(cur)
-            cur, i = "", i + (2 if c[i:i + 2] in ("&&", "||") else 1)
+        elif ch in ";|\n" or (ch == "&" and c[i - 1:i] not in ("<", ">") and c[i + 1:i + 2] != ">"):
+            out.append((by, cur))                     # Not the & of 2>&1 or &>file
+            by = c[i:i + 2] if c[i:i + 2] in ("&&", "||") else ch
+            cur, i = "", i + len(by)
             continue
         cur += ch
         i += 1
-    return out + [cur]
+    return out + [(by, cur)]

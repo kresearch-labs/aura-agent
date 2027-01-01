@@ -164,9 +164,11 @@ class ChatRuntime:
                 and getattr(self.loop, "research_mode", None) is None:
             from ..options import get as _rget
             self.loop.research_mode = _rget("research.mode")
-        self.settings_notes = _sset.apply(
-            self.loop, saved, self.eng, self.state,
-            apply_features=not defer_features)
+        from ..features import for_chat
+        with for_chat(self.switches):
+            self.settings_notes = _sset.apply(
+                self.loop, saved, self.eng, self.state,
+                apply_features=not defer_features)
         self._restore_panel_tool_groups(saved)
         _sset.remember(self.loop, self.session, self.state,
                        self._feature_set if defer_features else None)
@@ -784,7 +786,6 @@ class ChatRuntime:
         self.turn_tools = 0
         self.turn_steps = 0
         self.turn_tokens = [0, 0]
-        self._apply_per_turn()
         previous_thread = self._thread
         self._thread = threading.Thread(target=self._turn_loop, args=(text, work),
                                         daemon=True, name=f"aura-turn-{self.chat_id}")
@@ -805,15 +806,19 @@ class ChatRuntime:
             raise
         return True
 
-    def _apply_per_turn(self) -> None:
-        """The one process-global that must follow the chat: the feature set.
-        """
-        try:
-            from .. import features
-            if self._feature_set is not None:
-                features.set_session(set(self._feature_set))
-        except Exception:  # noqa: BLE001
-            pass
+    @property
+    def switches(self):
+        """This chat's own switches (features.Switches), made on first use."""
+        from ..features import Switches
+        return self.__dict__.setdefault("_switches", Switches())
+
+    @property
+    def _feature_set(self) -> set[str] | None:
+        return self.switches.on
+
+    @_feature_set.setter
+    def _feature_set(self, on: set[str] | None) -> None:
+        self.switches.on = on
 
     def _take_next_turn(self) -> tuple[str | None, bool]:
         """Select the next turn and finish under the same lock used by send()."""
@@ -851,6 +856,8 @@ class ChatRuntime:
     def _turn_loop(self, first_text: str, work=None) -> None:
         from ..sandbox_os import CHAT_STOP
         CHAT_STOP.set(self.cancel)               # A running command ends when THIS chat is stopped
+        from ..features import CHAT
+        CHAT.set(self.switches)
         try:
             self._one_turn(first_text, work)
             if not work:
@@ -968,6 +975,7 @@ class ChatRuntime:
             "proof": proof_status,
             "missing": missing,
             "receipt": getattr(rec, "receipt_summary", None) if rec is not None else None,
+            "report": list((getattr(rec, "receipt", None) or {}).get("report") or []),
             # App faces need this flag: a held answer has content but was never
             # streamed, so it must be appended at turn_done instead of dropped.
             "streamed": bool(getattr(rec, "streamed", True)) if rec is not None else False,
@@ -1034,6 +1042,8 @@ class ChatRuntime:
         from ..sandbox_os import CHAT_STOP
         stop, changed = look["stop"], look["changed"]
         CHAT_STOP.set(stop)
+        from ..features import CHAT
+        CHAT.set(self.switches)
         self.bus.publish(self.chat_id, "review", {"state": "start"})
         report = ""
         try:
@@ -1307,7 +1317,9 @@ class ChatRuntime:
         requested_chat_id = self.chat_id
         source, title = self.session, getattr(self.session, "title", "")
         try:
-            res, lines = _cap.run_captured(dispatch, ctx, line)
+            from ..features import for_chat
+            with for_chat(self.switches):
+                res, lines = _cap.run_captured(dispatch, ctx, line)
         except Exception as e:  # noqa: BLE001 - match the terminal: say the failure
             from ..problem_report import note_error
             note_error(e, cmd)
@@ -1553,6 +1565,11 @@ class ChatRuntime:
         return out
 
     def set(self, values: dict, permanent: bool = False) -> dict:
+        from ..features import for_chat
+        with for_chat(self.switches):
+            return self._set(values, permanent)
+
+    def _set(self, values: dict, permanent: bool = False) -> dict:
         changing_model = any(k in values for k in ("model", "provider"))
         if not changing_model:
             return self._set_settings(values, permanent=permanent)
@@ -1681,25 +1698,22 @@ class ChatRuntime:
                 if permanent:
                     _oset("model.thinking", v)
             elif k == "features":
-                self._feature_set = set(v)
                 if permanent:
                     # An array is the native exact per-session set.
                     features.apply_preset("off", permanent=True)
-                    for name in sorted(self._feature_set):
+                    for name in sorted(set(v)):
                         features.set_feature(name, True, permanent=True)
-                features.set_session(set(self._feature_set))
+                self._feature_set = set(v)
                 applied.append(k)
             elif k == "preset" and v in features.PRESETS:
                 features.apply_preset(v, permanent=permanent)
                 self._feature_set = set(features.PRESETS[v])
-                features.set_session(set(self._feature_set))
                 applied.append(k)
             elif k == "proof":
                 selected = set(self._feature_set) if self._feature_set is not None else features.active()
                 (selected.add if v == "on" else selected.discard)("proof")
                 features.set_feature("proof", v == "on", permanent=permanent)
                 self._feature_set = selected
-                features.set_session(set(selected))
                 applied.append(k)
             elif k in ("helper", "web", "findaway"):
                 from ..toolsets import tools_command

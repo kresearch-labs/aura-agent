@@ -50,7 +50,7 @@ export const guardWords = (name: string, note: string): [string, string] =>
   GUARD_WORDS[name] ?? [name, note];
 
 const ASSIST_WORDS: Record<string, string> = {
-  L1: "Asks before every change", L2: "Asks before risky steps", L3: "Works on its own",
+  L1: "Asks every time", L2: "Asks for risky actions", L3: "Autonomous",
 };
 const MODE_WORDS: Record<string, string> = {
   plan: "Plans only, changes nothing", discuss: "Talks only, starts nothing",
@@ -70,6 +70,23 @@ export function runWords(receipt: string): string {
   const [, status, passed, all] = hit;
   const checks = !all ? "" : passed === all ? " All checks passed." : ` ${passed} of ${all} checks passed.`;
   return `${RUN_WORDS[status!]}${checks}`;
+}
+
+/** One line of a task's receipt, as a person would say it. */
+export type ReceiptLine = { text: string; good: boolean };
+export function receiptLines(report: string[], receipt = ""): ReceiptLine[] {
+  if (!report.length) {
+    const text = runWords(receipt);
+    return text ? [{ text, good: /^(?:\[OK\]\s*)?completed/.test(receipt) }] : [];
+  }
+  return report.map((line) => {
+    const good = /^(changed: |checked: (?!tests FAILED)|proven: )/.test(line);
+    const results = /^(not )?proven: (\d+) result/.exec(line);
+    const text = results
+      ? `${results[2]} result${results[2] === "1" ? "" : "s"} ${results[1] ?? ""}proven`
+      : line.replace(/^changed: /, "Changed ").replace(/^(checked|Aura check): /, "").replace("FAILED", "failed");
+    return { text: text.charAt(0).toUpperCase() + text.slice(1), good };
+  });
 }
 
 /** How a program Aura started is doing. */

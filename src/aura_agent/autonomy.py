@@ -56,12 +56,12 @@ _SENDS_DATA = re.compile(
 # How much Aura asks, in the words people see everywhere. L1/L2/L3 stay the
 # saved values, and still work when typed (/mode l1).
 ASK_LEVELS: dict[str, tuple[str, str]] = {
-    "L1": ("Ask before every change",
+    "L1": ("Ask every time",
            "asks before every file change and command, except the ones you saved"),
-    "L2": ("Ask before risky steps",
+    "L2": ("Ask for risky actions",
            "edits files here and runs ordinary commands itself; asks before installs, "
            "git push, folders outside the project, and what it can't undo"),
-    "L3": ("Work on its own",
+    "L3": ("Autonomous",
            "does almost everything itself; still asks before sending something out of "
            "this computer, like git push"),
 }

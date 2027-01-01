@@ -3,6 +3,7 @@
 
 <script lang="ts">
 import type { TurnDoneWire as TurnDoneEvent } from "./ChatView.svelte";
+import { receiptLines } from "../lib/words";
 
 let { ev }: { ev: TurnDoneEvent } = $props();
 
@@ -26,7 +27,7 @@ const chips = $derived.by(() => {
 
 const tokenWords = $derived(ev.tokens?.length === 2
   ? `sent to the model ${ev.tokens[0].toLocaleString()}, written by it ${ev.tokens[1].toLocaleString()}` : undefined);
-const receipt = $derived(ev.receipt ?? "");
+const receipt = $derived(receiptLines(ev.report ?? [], ev.receipt ?? ""));
 const proofLabel = $derived.by(() => {
   if (!ev.proof) return "";
   if (typeof ev.proof === "string") return ev.proof;
@@ -42,10 +43,14 @@ const proofLabel = $derived.by(() => {
   <span class="flags" title={tokenWords}>{chips.join(" · ")}</span>
   {#if proofLabel}<span class="check">checked: {proofLabel}</span>{/if}
   {#if ev.missing?.length}<span class="miss">not written (missing: {ev.missing.join(", ")})</span>{/if}
-  {#if receipt}
+  {#if receipt.length}
     <details class="rec">
       <summary>receipt</summary>
-      <pre class="mono">{receipt}</pre>
+      <ul>
+        {#each receipt as line, i (i)}
+          <li class:good={line.good}><span aria-hidden="true">{line.good ? "✓" : "!"}</span>{line.text}</li>
+        {/each}
+      </ul>
     </details>
   {/if}
 </div>
@@ -63,9 +68,11 @@ const proofLabel = $derived.by(() => {
 .rec summary { cursor: pointer; color: var(--acc); font-size: 12.5px; font-weight: 500; list-style: none; text-transform: capitalize; }
 .rec summary::-webkit-details-marker { display: none; }
 .rec[open] { flex-basis: 100%; margin-left: 0; }
-.rec pre { margin: 8px 0 2px; padding: 10px 12px; background: var(--raised-2);
-  border: 1px solid var(--line); border-radius: var(--r-ctl); white-space: pre-wrap;
-  font: 12px/1.5 var(--mono); }
+.rec ul { margin: 8px 0 2px; padding: 10px 12px; list-style: none; background: var(--raised-2);
+  border: 1px solid var(--line); border-radius: var(--r-ctl); color: var(--text); font-size: 13px; line-height: 1.7; }
+.rec li { display: flex; gap: 8px; overflow-wrap: anywhere; }
+.rec li span { color: var(--warn); }
+.rec li.good span { color: var(--ok); }
 .check { color: var(--ok); }
 .miss { color: var(--warn); }
 </style>

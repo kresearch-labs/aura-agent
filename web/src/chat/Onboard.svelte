@@ -42,7 +42,7 @@ function useExample(text: string) {
 <section class="onboard" aria-label="new chat">
   <div class="ot">
     <h2>New chat.</h2>
-    <p>Say what you need — Aura asks before anything risky, and proves what it claims.</p>
+    <p>Describe a task or ask a question. Aura asks before risky actions.</p>
   </div>
   {#each plans as p (p.name)}
     <div class="goon" role="group" aria-label={`unfinished plan ${p.title}`}>

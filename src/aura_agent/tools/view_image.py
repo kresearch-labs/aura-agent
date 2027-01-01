@@ -73,13 +73,13 @@ def view_image(mediator: Mediator, root: Path, store: Path, args: dict) -> str:
             res = LLMClient(hp).chat([{"role": "user", "content": [
                 {"type": "text", "text": question},
                 {"type": "image_url", "image_url": {"url": url}}]}], temperature=0)
-            return f"[the helper model {hp.model} looked at {path}]\n{(res.content or '').strip()[:4000]}"
+            return f"[the background model {hp.model} looked at {path}]\n{(res.content or '').strip()[:4000]}"
         except Exception as e:                           # noqa: BLE001
-            return f"error: the helper model couldn't look at it: {str(e)[:120]}"
+            return f"error: the background model couldn't look at it: {str(e)[:120]}"
     why = ("this model can't see images (checked)" if v == "no"
            else "the check of whether this model sees images failed")
     return (f"can't look at {path}: {why} — a limit, not something to work around. Tell the "
-            "user: a model that sees images (/model), or a helper model that does "
+            "user: a model that sees images (/model), or a background model that does "
             "(helper.model) — they choose.")
 
 

@@ -5,6 +5,14 @@
 export function stepName(s: Step): string {
   return s.words ? s.words[s.status === "running" || s.status === "failed" ? 0 : 1] : s.verb;
 }
+/** "Running: npm test", for the line under the reply while a step runs. */
+export function stepNow(s: Step): string {
+  const on = stepOn(s).split("\n")[0];
+  if (!s.words) return on ? `Working: ${on}` : "Working";
+  const ing = s.words[0].replace(/^\w+/, (v) =>
+    (/^[^aeiou]*[aeiou][bdgmnpt]$/i.test(v) ? v + v.at(-1) : v.replace(/([^e])e$/, "$1")) + "ing");
+  return on ? `${ing}: ${on}` : ing;
+}
 export const stepOn = (s: Step): string => s.words ? s.words[2] : s.object;
 
 export type Step = {

@@ -52,11 +52,11 @@ COMMANDS: list[CommandSpec] = [
     CommandSpec("/btw", "a quick question beside the work: one answer, not added to the chat",
                 "usage: /btw <question>  ·  works while Aura works  ·  /btw stop",
                 group="basics"),
-    CommandSpec("/assist", "how much Aura asks before it acts",
+    CommandSpec("/assist", "permissions: when Aura asks before it acts",
                 "usage: /assist  ·  bare = menu  ·  /assist L1|L2|L3",
                 group="basics"),
     CommandSpec("/mode", "switch BUILD (full tools) / PLAN (read-only)",
-                "usage: /mode  ·  bare = menu  ·  /mode act|plan",
+                "usage: /mode  ·  bare = menu  ·  /mode build|plan",
                 group="basics"),
     CommandSpec("/kill", "stop a running task (Esc does the same)",
                 "usage: /kill", group="basics", shortcut="Esc"),
@@ -237,9 +237,9 @@ HIDDEN = {"/assist", "/discuss", "/checkpoint", "/restore", "/machine", "/insigh
           "/features", "/findaway", "/budget", "/debug", "/profile", "/blueprint",
           "/reindex", "/delete", "/steer", "/prune"}
 _MERGED = {
-    "/mode": ("how Aura works: act, plan or discuss — and how often it asks "
+    "/mode": ("the mode (build, plan or discuss) and the permissions "
               "(L1 every change · L2 risky steps · L3 works on its own)",
-              "usage: /mode · /mode act|plan|discuss · /mode L1|L2|L3"),
+              "usage: /mode · /mode build|plan|discuss · /mode L1|L2|L3"),
     "/plan": ("plan mode: Aura reads and plans, changes nothing, and writes a checklist file with "
               "phases — /plan off goes back to work",
               "usage: /plan · /plan off · /plan show · open (edit it yourself) · save (in your project) · "

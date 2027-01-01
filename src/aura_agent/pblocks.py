@@ -19,6 +19,8 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import threading
+from contextvars import ContextVar
 from pathlib import Path
 
 PACKAGES = ("numpy", "onnxruntime", "tokenizers")
@@ -668,12 +670,12 @@ def store_seats() -> list[str]:
 
 
 # Aura's own refusals and notes: faults of Aura, never lessons about the work —
-# its safe box, permission cards, folder guard, plan / discuss mode, loop
+# its sandbox, permission cards, folder guard, plan / discuss mode, loop
 # guard, stop flag and its own notes to the model
 AURA_FAULTS = (
     r"can't be used —", r"isn't available", r"\bplan mode\b", r"discuss mode",
     r"not allowed in plan mode", r"wasn't allowed", r"sandbox\.required",
-    r"blocked by the loop guard", r"the safe box blocked it", r"awaiting_approval",
+    r"blocked by the loop guard", r"the (?:safe box|sandbox) blocked it", r"awaiting_approval",
     r"operator (declined|expired)", r"banned command token", r"kill switch",
     r"\[AURA NOTE\]", r"\[LOOP GUARD\]", r"Violation", r"refused: the user",
     r"user said no", r"nobody is here to", r"needs operator approval", r"RECOMMEND: OPTION",
@@ -690,10 +692,34 @@ def _point_env() -> None:
         pass
 
 
+# One set of loaded pblocks serves every chat of this program: one at a time
+# compiles a briefing or writes lessons, so a chat never swaps the panel under
+# another's hands.
+_ONE_AT_A_TIME = threading.RLock()
+_CHAT: ContextVar[str] = ContextVar("aura_persona_chat", default="")
+
+
+def work_for(chat: str) -> None:
+    """From here on this work uses and teaches THIS chat's panel."""
+    _CHAT.set(chat or "")
+    if missing_packages():
+        return
+    from .pblock_engine.ground import PANEL
+    try:
+        use = None if os.environ.get("AURA_PBSEATS_FIXED") else panel(chat or "")
+    except Exception:                                   # noqa: BLE001 - its list can't be read now
+        use = [PERSONAL]
+    PANEL.set(use)
+
+
+def working_chat() -> str:
+    return _CHAT.get()
+
+
 def ground(task: str, root: str, instance_id: str = "", chat: str = "") -> str:
     """The cited precedents of THIS chat's panel for this task, or "" (never
     raises). The panel (personal + the chat's chosen pblocks) is what the
-    organs may use and learn into, through AURA_PBSEATS."""
+    organs may use and learn into (work_for)."""
     from .pblock_engine._log import dbg
     if not available() or not (task or "").strip():
         dbg("[pblocks] ground skipped: available=%s, task=%d chars"
@@ -703,17 +729,17 @@ def ground(task: str, root: str, instance_id: str = "", chat: str = "") -> str:
     try:
         _point_env()
         ensure_personal()
-        use = panel(chat) if not os.environ.get("AURA_PBSEATS_FIXED") else \
-            [x for x in os.environ.get("AURA_PBSEATS", "").split(",") if x]
+        from .pblock_engine import ground as G
+        work_for(chat)
+        use = G.panel_now()
         if not use:
             return ""
-        os.environ["AURA_PBSEATS"] = ",".join(use)
-        from .pblock_engine import ground as G
-        orch = G._orchestrator(str(stores_dir()))
-        for n in list(orch.personas):              # Only this chat's panel
-            if n not in use:
-                del orch.personas[n]
-        text = G.compile_run_ground(task, root, instance_id=instance_id) or ""
+        with _ONE_AT_A_TIME:
+            orch = G._orchestrator(str(stores_dir()))
+            for n in list(orch.personas):          # Only this chat's panel
+                if n not in use:
+                    del orch.personas[n]
+            text = G.compile_run_ground(task, root, instance_id=instance_id) or ""
         # a briefing with no lessons in it is noise in front of every task
         text = text if ground_seats(text) else ""
         # the person's habits that fit this task, on their own (habits.py)
@@ -734,17 +760,24 @@ def learn_step(session, work_dir, step: int, task: str) -> int:
         if not stores_dir().is_dir():
             return 0
         from .engine.pblock_learn import learn_step_pairs
-        return int(learn_step_pairs(session, str(work_dir), step, task or "") or 0)
+        with _ONE_AT_A_TIME:
+            return int(learn_step_pairs(session, str(work_dir), step, task or "") or 0)
     except Exception:                                   # noqa: BLE001
         return 0
 
 
 def close_run(answer: str, task: str, ok: bool | None, instance_id: str,
               on_event) -> None:
+    with _ONE_AT_A_TIME:
+        _close_run(answer, task, ok, instance_id, on_event)
+
+
+def _close_run(answer: str, task: str, ok: bool | None, instance_id: str,
+               on_event) -> None:
     """Run-end loop closure: the
     output audit on the answer, then verdict linking (diary joins, weights,
     scars on failure). ok: True when a check showed the work is right, False
-    when the run failed, None when nothing checked it (no trust changes). Loads only the scoped seats (AURA_PBSEATS) — loading
+    when the run failed, None when nothing checked it (no trust changes). Loads only this chat's panel — loading
     every store at every exit costs minutes + GB (measured)."""
     if not available():
         return
@@ -757,8 +790,10 @@ def close_run(answer: str, task: str, ok: bool | None, instance_id: str,
         # same store objects, so it is never stale
         from .pblock_engine.ground import _orchestrator
         orch = _orchestrator(root)
-        scope = [x.strip() for x in os.environ.get("AURA_PBSEATS", "").split(",")
-                 if x.strip()]
+        from .pblock_engine.ground import panel_now
+        scope = panel_now()
+        for n in [x for x in orch.personas if scope and x not in scope]:
+            del orch.personas[n]                   # Another chat's: this run says nothing about it
         for f in os.listdir(root):
             if not f.endswith("_store.jsonl"):
                 continue
@@ -831,7 +866,8 @@ def learn(session, work_dir, rec, task: str) -> int:
         _point_env()
         stores_dir().mkdir(parents=True, exist_ok=True)
         from .engine.pblock_learn import learn_from_session
-        return int(learn_from_session(session, str(work_dir), rec, task or "") or 0)
+        with _ONE_AT_A_TIME:
+            return int(learn_from_session(session, str(work_dir), rec, task or "") or 0)
     except Exception:                                   # noqa: BLE001
         return 0
 

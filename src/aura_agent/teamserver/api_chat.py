@@ -791,7 +791,6 @@ def presence(handler, match, body) -> None:
 
 
 def upload(handler, match, body) -> None:
-    """."""
     conn = _db()
     if not _chat_on(conn):
         handler._error(404, "chat is off on this team")

@@ -421,7 +421,6 @@ def like_query(p: dict) -> tuple[str, list] | None:
 
 
 def parse_when(s: str | None, now: float | None = None) -> float | None:
-    """."""
     if not s:
         return None
     s = str(s).strip().lower()

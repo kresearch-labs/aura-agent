@@ -168,10 +168,10 @@ stop it with Esc, and shows approvals as cards with the change previewed.
   one short call reads what was found and works out what is true now (what
   it was, what it is now, and what that means for your message). `/memory`
   explains this and lists what you asked to forget in this chat.
-- **Every answer is checked before you see it** (in a chat with earlier
-  messages): one more call reads the answer against the same chat it was
+- **Every answer is checked against what you said** (in a chat with earlier
+  messages). You see it at once; then one more call reads the answer against the same chat it was
   written from and what changed what — newest wins, no false premise,
-  nothing you asked to forget. It changes the answer only when the chat
+  nothing you asked to forget. It replaces the answer only when the chat
   proves it wrong. While it runs you see "checking the answer against what
   you said…". The same on every model.
 - **Forget**: say "forget …" in a chat, or `/memory forget <words>`.
@@ -249,10 +249,10 @@ Wikimedia asks of API clients.
   Aura's last edit in this chat and leaves your own changes alone.
 - **Artifact store** — sha256-addressed, tamper-evident.
 - **Graded autonomy** — reads (G0) to irreversible/external (G3). Three
-  levels: **L1** asks before every write or command; **L2** (default) asks
+  levels: **Ask every time** asks before every write or command; **Ask for risky actions** (default) asks
   only before actions that can't be undone or reach outside (sending
   messages, `git push`, publishing, deploys, `ssh`, posting data to
-  non-local servers); **L3** works on its own and still asks
+  non-local servers); **Autonomous** works on its own and still asks
   before sending something out of this computer, like `git push`. When it asks, you get one
   card, the same in the app, the terminal, an editor and on your phone: the
   question, what will happen, the real command or file, and choices that say
@@ -288,7 +288,7 @@ Wikimedia asks of API clients.
   your programs). Aura also follows a command into what it starts, such as
   package scripts, Makefile targets, shell files and encoded text, so
   `npm run release` asks when the script pushes. What can't be read ahead
-  runs in the safe box, which stops it at your project's edge. On a computer
+  runs in the sandbox, which stops it at your project's edge. On a computer
   without a box it asks, once per script in a chat.
 - **Keys stay hidden from commands**: variables that hold a key, a token or
   a password are taken out, whatever their name. When a command uses one by
@@ -305,7 +305,7 @@ Wikimedia asks of API clients.
   edits it, `/plan save` moves it into your project, and `/plan continue`
   goes on with an unfinished one in a new chat, only when you say so. Small
   work gets no plan.
-- **The box (sandbox)** — `/sandbox`: two switches, **box on/off**
+- **The sandbox** — `/sandbox`: two switches, **box on/off**
   (commands run inside an OS sandbox that can only touch your project and
   says what it can reach) and **auto-allow** (boxed commands run without
   asking — the box IS the permission; where the computer has no box strong
@@ -331,7 +331,8 @@ Wikimedia asks of API clients.
 - **Reviewer** — after repeated failures, a separate model call that sees
   only the failed calls and the task graph (never the agent's reasoning)
   diagnoses the problem and recommends a next step (max 3 per run).
-- **Proof before the answer** — when a run changed something, Aura
+- **Proof before the answer** — off until you turn it on with `/proof on`,
+  because it costs extra time and tokens. When a run changed something, Aura
   re-runs the read-only steps its answer rests on (never anything that
   changes state), checks each result still matches, and runs the
   project's tests (`.aura/checks.json` overrides the detected command).
@@ -347,7 +348,7 @@ Wikimedia asks of API clients.
 
 ## Running on its own
 
-- `aura fleet dispatch "task one" "task two"` runs helpers in parallel on
+- `aura fleet dispatch "task one" "task two"` runs subagents in parallel on
   the project and stays until all finish, printing each result.
 - `aura cron add "every morning at 9: …"` saves a scheduled job;
   **`aura cron watch`** is what runs due jobs (every project of the

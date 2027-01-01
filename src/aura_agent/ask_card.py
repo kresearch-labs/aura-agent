@@ -10,7 +10,7 @@ here, so the words and the choices can't differ between them:
 
 A choice has an id the engine acts on: `once`, `chat`, `always` allow (for that
 long), `other` names another folder, `copy` saves a copy first, `box` gets the
-safe box; `deny` and any choice with `say` don't allow anything — `say` is what
+sandbox; `deny` and any choice with `say` don't allow anything — `say` is what
 Aura is told to do instead.
 """
 from __future__ import annotations
@@ -90,7 +90,7 @@ def unseen(why: str, where: str, box: bool) -> dict:
     it = where or "this command"
     return card(f"Run {it}?", f"Aura can't tell beforehand what it changes: {why}.",
                 [choice("chat", "Run it, for this chat", "main"), choice("once", "Just this once"),
-                 *([choice("box", "Get the safe box, then run it there")] if box else []),
+                 *([choice("box", "Set up the sandbox, then run it there")] if box else []),
                  choice("deny", "Don't run it")])
 
 
@@ -147,7 +147,7 @@ def key(name: str) -> dict:
 
 
 def leave_box(reason: str) -> dict:
-    return card("Run this outside the safe box?", f"The safe box blocked it: {reason}",
+    return card("Run this outside the sandbox?", f"The sandbox blocked it: {reason}",
                 [choice("once", "Run it outside, just this once", "main"),
                  choice("chat", "Run everything outside, for this chat"),
                  choice("deny", "Don't run it")])
@@ -159,7 +159,7 @@ def plain(title: str, about: str, yes: str, no: str, always: str = "") -> dict:
 
 
 _NAMED = {"cronjob": ("Save this schedule?", "Save it", "Don't save it"),
-          "delegate": ("Start this helper?", "Start it", "Don't start it"),
+          "delegate": ("Start this subagent?", "Start it", "Don't start it"),
           "browser_run": ("Do this on the website?", "Do it", "Don't do it"),
           "settings_set": ("Change this setting?", "Change it", "Keep it as it is"),
           "skill_write": ("Save this skill?", "Save it", "Don't save it"),

@@ -924,7 +924,6 @@ def _offer_model_prompt(model: str, base_url: str = "") -> None:
 
 @command("/prompt")
 def _prompt(ctx, parts, line):
-    """."""
     from . import prompt_profiles as PP
     from .cli import apply_model
     from .engine.loop import DEFAULT_SYSTEM
@@ -1094,7 +1093,6 @@ def _proof(ctx, parts, line):
 
 @command("/plan")
 def _plan_mode(ctx, parts, line):
-    """."""
     from . import plan_file as PF
     arg = parts[1].lower() if len(parts) > 1 else ""
     chat = getattr(ctx.m, "plan_chat", "") or ctx.session.path.stem
@@ -1184,12 +1182,12 @@ def _assist(ctx, parts, line):
         ctx.m.assist = parts[1].upper()
         ctx.m.remember_chat_state({"assist": ctx.m.assist})
     elif len(parts) > 1:
-        ui.warn("choose L1 (every change), L2 (risky steps) or L3 (on its own) — bare /assist shows a menu")
+        ui.warn("choose L1 (ask every time), L2 (ask for risky actions) or L3 (autonomous) — bare /assist shows a menu")
         return Result()
     else:
         cur = getattr(ctx.m, "assist", "L2")
         from .autonomy import ASK_LEVELS
-        pick = ctx.choose("when should Aura ask you first?", [
+        pick = ctx.choose("Permissions", [
             (name, lvl, about, cur == lvl) for lvl, (name, about) in ASK_LEVELS.items()])
         if pick is None:
             return Result()
@@ -1226,15 +1224,16 @@ def _discuss(ctx, parts, line):
 @command("/mode")
 def _mode(ctx, parts, line):
     new = (parts[1] if len(parts) > 1 else "").lower()
+    new = "act" if new == "build" else new
     if new not in ("act", "plan"):
         if len(parts) > 1:
-            ui.warn("mode is act, plan or discuss (L1, L2, L3 = how much Aura asks) — "
+            ui.warn("mode is build, plan or discuss (L1, L2, L3 = permissions) — "
                     "bare /mode shows a menu")
             return Result()
         cur = getattr(ctx.m, "mode", "act")
         lvl = getattr(ctx.m, "assist", "L2")
         from .autonomy import ASK_LEVELS
-        new = ctx.choose("how Aura works", [
+        new = ctx.choose("Mode and permissions", [
             *[(ASK_LEVELS[a][0], a, ASK_LEVELS[a][1], cur == "act" and lvl == a)
               for a in ("L2", "L1", "L3")],
             ("plan", "plan", "reads and plans, changes nothing", cur == "plan"),
@@ -1249,7 +1248,7 @@ def _mode(ctx, parts, line):
             return _discuss(ctx, ["/discuss", "on"], line)
     ctx.m.mode = new
     ctx.m.remember_chat_state({"mode": new})
-    ui.success("mode → " + ("act (full tools)" if new == "act" else
+    ui.success("mode → " + ("build (full tools)" if new == "act" else
                             "plan (read and research only)"))
 
 

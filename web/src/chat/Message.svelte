@@ -9,7 +9,7 @@ import { blocksOf } from "../lib/stream";
 import Markdown from "./Markdown.svelte";
 import { clockTime } from "../lib/clock";
 import CodeBlock from "./Code.svelte";
-import Step, { stepName, stepOn } from "./Step.svelte";
+import Step, { stepName, stepNow, stepOn } from "./Step.svelte";
 import type { Step as StepType } from "./Step.svelte";
 import Working from "./Working.svelte";
 import type { Live } from "./Working.svelte";
@@ -168,7 +168,9 @@ function readGroupSize(index: number): number {
           <Working label={live.writing.words} since={live.writing.since} code={live.writing.tail} />
         {:else if thinking}
           <Working label="Thinking" since={msg.reasoningStartedAt} base={msg.reasoningSecs ?? 0} words={msg.reasoning} bind:open={thoughtOpen} />
-        {:else if !activeStep}
+        {:else if activeStep}
+          <Working label={stepNow(activeStep)} since={activeStep.started} />
+        {:else}
           <Working label="Working" since={live.since} />
         {/if}
       {/if}

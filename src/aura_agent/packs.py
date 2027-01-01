@@ -17,7 +17,6 @@ def _registry(global_: bool, eng: Path | None = None) -> Path:
 
 
 def import_plugin(src: Path, global_: bool = True, eng: Path | None = None) -> dict:
-    """."""
     src = Path(src)
     pj = src / ".claude-plugin" / "plugin.json"
     if not pj.is_file():
@@ -70,7 +69,6 @@ def import_plugin(src: Path, global_: bool = True, eng: Path | None = None) -> d
 
 
 def _own_key() -> bytes:
-    """."""
     from .paths import aura_home
     from .tools.packsign import generate_keypair, trust_publisher
     p = aura_home() / "keys" / "own_ed25519.key"
@@ -89,7 +87,6 @@ def _own_key() -> bytes:
 
 
 def adopt(name: str, global_: bool = True, eng: Path | None = None) -> dict:
-    """."""
     from .skills_registry import trust
     from .tools.packsign import sign_pack
     reg = _registry(global_, eng)

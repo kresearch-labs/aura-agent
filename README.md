@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="assets/aura-logo.png" alt="Aura" width="140">
+<img src="assets/aura-logo.png" alt="Aura" width="96">
 
 # Aura
 
 ## The AI agent that shows its receipts.
 
-**Every action through one audited gate. Every edit verified on disk. Every claim checked before you see it.<br>Any model, on your own machine — and it remembers what it learns.**
+**Every action goes through one gate. Every edit is checked on disk. Every task ends with a receipt of what really happened.<br>Any model, on your own machine — and it remembers what it learns.**
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-2a6f97?style=for-the-badge)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-2a6f97?style=for-the-badge)](pyproject.toml)
@@ -19,17 +19,17 @@
 
 <br>
 
-<img src="assets/demo.svg" alt="Aura fixes a failing test: edits are verified on disk, tests run, the answer's claims are re-checked, git push waits for your approval, and the run ends in a hash-chained receipt" width="840">
+<img src="assets/demo.gif" alt="Aura's desktop app finds two bugs in a small shop project, fixes them, runs the tests, shows the changed lines and opens the receipt" width="860">
 
-<sub>Illustrative session.</sub>
+<sub>A real run at real speed, with a low-cost model (GLM-5.3 Flash).</sub>
 
 </div>
 
 <br>
 
-AI agents are powerful and hard to trust. They say "done" when nothing changed, run commands you never saw, wander outside the folder you gave them, and forget yesterday's correction by tomorrow.
+AI agents say "done" when nothing changed, run commands you never saw, and forget yesterday's correction by tomorrow.
 
-**Aura is built so you don't have to take its word for anything.** Safety lives in code, not in the prompt: a mediator outside the model checks every tool call against your scope and rules. Every file write is re-read from disk. Before Aura answers, it re-runs the checks its answer rests on. Every run ends in a tamper-evident receipt. And it runs on the model you choose — a cloud API, or fully local on your own hardware.
+**Aura is built so you don't have to take its word for anything.** Safety lives in code, not in the prompt: a gate outside the model checks every action against what you allow. Every file it writes is read back from disk. When the work ends, Aura compares its answer with what the run really did, and the receipt says where they differ. It runs on the model you choose: a cloud API, or fully local.
 
 ## ⚡ Quick start
 
@@ -45,8 +45,6 @@ curl -fsSL https://github.com/kresearch-labs/aura-agent/releases/latest/download
 irm https://github.com/kresearch-labs/aura-agent/releases/latest/download/install.ps1 | iex
 ```
 
-Want new things first? The [beta path](docs/GUIDE.md) has its own command, and `aura update --beta` or `--stable` switches at any time.
-
 **Then open Aura** — the desktop app, or the terminal. Both are the same Aura, with the same chats.
 
 ```bash
@@ -54,7 +52,7 @@ aura app     # the desktop app
 aura chat    # in the terminal
 ```
 
-One command, every platform. The installer brings its own Python, refuses any package that doesn't match the release's checksums, and changes nothing outside `~/.aura` except the `aura` command in `~/.local/bin` (and, if that folder isn't on PATH yet, adds it: your user PATH on Windows, your shell's start-up file elsewhere). It ends in `aura setup` — point Aura at Ollama, vLLM, LM Studio, llama.cpp or any OpenAI-compatible API and you're working. From a clone, Docker, `pip`, updates and uninstall: [Guide → Install](docs/simple/GUIDE.md#-install-in-detail).
+The installer brings its own Python, checks every package, and stays inside `~/.aura`, except for the `aura` command, which it adds to your PATH if needed. Setup takes about a minute: point Aura at Ollama, vLLM, LM Studio, llama.cpp or any OpenAI-compatible API. Docker, `pip`, beta versions, updates and uninstall: [Guide → Install](docs/simple/GUIDE.md#-install-in-detail).
 
 ## 🖥️ Desktop app
 
@@ -68,12 +66,12 @@ To start in one project, open it from that folder: `cd my-project && aura app`. 
 
 | | A typical AI agent | **Aura** |
 |---|---|---|
-| Says "done" | You hope it's true | Every write re-read from disk; tests and the answer's own reads re-run before it replies |
+| Says "done" | You hope it's true | Every write is read back from disk; an answer that says "tests pass" when they didn't is called out. `/proof on` also re-runs the tests before it replies |
 | Where safety lives | In the prompt, where the model can talk its way past it | In code: one mediator gates every tool call, property-tested |
 | What it ran | Scroll back and guess | A hash-chained receipt for every run; `aura receipts-verify` finds any edited or missing link |
 | Risky actions | Runs them, or asks about everything | Asks only for what can't be undone or leaves your machine — and runs exactly what you approved |
-| Your folder | Its playground | Its boundary: files, commands and network reach are limited to what you allow |
-| Its claims | Unchecked | Each claim graded supported / unverified / contradicted; results need proof to enter a report |
+| Your folder | Its playground | Its boundary: it changes files only here and in folders you allow. Looking at other files needs no question, except places that hold keys or private data, where it asks first |
+| Its results | Unchecked | A recorded result is marked proven only after Aura has checked it again |
 | Secrets | Pasted into context | OS keychain or AES-256 vault; tool output scrubbed before the model sees it; receipts keep names, never values |
 | Your model | Theirs | Yours — any OpenAI-compatible endpoint, swap any day |
 | Yesterday's lesson | Gone | Kept — Persona remembers what you confirm |
@@ -100,7 +98,7 @@ Searches the web, papers, code and Q&A sites with no setup, or with your own sea
 <td valign="top">
 
 ### ✋ You decide how much it may do
-Three autonomy levels, from "ask before every write" to "never ask". Approvals appear as cards with the real change previewed. Irreversible actions can never be pre-approved.
+Three levels: "Ask every time", "Ask for risky actions" (the default) and "Autonomous", which still asks before sending something out of your computer. Approvals appear as cards with the real change previewed. Irreversible actions can never be pre-approved.
 
 </td>
 <td valign="top">
@@ -114,7 +112,7 @@ With [Persona](https://github.com/kresearch-labs/Persona) inside, Aura briefs ea
 <td valign="top">
 
 ### ⚙️ Works while you're away
-Parallel helpers with `aura fleet`, scheduled jobs with `aura cron`, background servers and watchers it starts, waits for, and always cleans up — even after a crash.
+Parallel subagents with `aura fleet`, scheduled jobs with `aura cron`, background servers and watchers it starts, waits for, and always cleans up — even after a crash.
 
 </td>
 <td valign="top">
@@ -178,7 +176,8 @@ Measured on one consumer PC with a low-cost flash model (GLM-5.3 Flash), with ev
 - **1,000 paired runs**, 24 official grade reports, every receipt and session tape: [persona-evidence](https://github.com/kresearch-labs/persona-evidence). `python recompute_swe_totals.py` reproduces the headline. The paper: [https://doi.org/10.5281/zenodo.24145734](https://doi.org/10.5281/zenodo.24145734).
 - **Long-term memory (Logbook):** STALE **70.75%** (1,200 questions), MEME **78.85%** (100 episodes), LongMemEval-S **90.40%** (500 questions) — one configuration, graded by Kimi-K3 (not the graders the benchmark papers used). Every answer, every step of every question and scripts that recompute every number: [aura-memory-evidence](https://github.com/kresearch-labs/aura-memory-evidence). The paper: [https://doi.org/10.5281/zenodo.25215222](https://doi.org/10.5281/zenodo.25215222).
 
-## ⌨️ Daily commands
+<details>
+<summary><b>⌨️ Daily commands</b></summary>
 
 | Command | What it does |
 |---|---|
@@ -196,13 +195,15 @@ Measured on one consumer PC with a low-cost flash model (GLM-5.3 Flash), with ev
 
 Type `/` for the menu; TAB completes. Something failed? `aura doctor`.
 
+</details>
+
 ## ❓ FAQ
 
 **Does my code leave my machine?** Only what goes to the model server you chose. With a local model, the only traffic is web research — search words to open sources like DuckDuckGo and Wikipedia — and `/web open off` stops that too.
 
 **Which models work?** Any OpenAI-compatible endpoint: Ollama, vLLM, LM Studio, llama.cpp, or a cloud API. Switch mid-chat with `/model`.
 
-**Can it break things?** Every write is snapshotted for `/undo`, its file tools can't reach outside your project, and anything irreversible waits for your yes. Shell commands run in a sandbox: on macOS and Linux they can write only to your project and temp folders, with the network off unless you allow it (on Linux this uses bubblewrap or the kernel's Landlock, whichever the system has); on Windows the boundary is weaker unless you add Microsoft's process container or Docker. `aura doctor` says what you have.
+**Can it break things?** Every write is snapshotted for `/undo`, its file tools change files only in your project and folders you allow, and, unless you choose "Autonomous", what can't be undone waits for your yes. Shell commands run in a sandbox: on macOS and Linux they can write only to your project, folders you allow and temp folders, with the network off unless you allow it (on Linux this uses bubblewrap or the kernel's Landlock, whichever the system has); on Windows the boundary is weaker unless you add Microsoft's process container or Docker. `aura doctor` says what you have.
 
 **Where are the details?** In the [Guide](docs/simple/GUIDE.md) (or [the full text](docs/GUIDE.md)): profiles, keys, network scope, research sources, the trust architecture, scheduling, skills and measuring.
 
@@ -219,7 +220,8 @@ Aura gets better from what people tell it. Every idea is read.
 
 Bug reports, fixes and ideas are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Found a security problem? Please report it privately: [SECURITY.md](SECURITY.md).
 
-## 📝 Cite
+<details>
+<summary><b>📝 Cite the papers</b></summary>
 
 The papers: *Persona: A Growable Personality Layer That Turns Any Agent Into a Companion That Learns You* — [https://doi.org/10.5281/zenodo.24145734](https://doi.org/10.5281/zenodo.24145734) · *Logbook: Long-Term Agent Memory Built on the Conversation Itself* — [https://doi.org/10.5281/zenodo.25215222](https://doi.org/10.5281/zenodo.25215222)
 
@@ -242,6 +244,8 @@ The papers: *Persona: A Growable Personality Layer That Turns Any Agent Into a C
   url       = {https://doi.org/10.5281/zenodo.25215222}
 }
 ```
+
+</details>
 
 ## 📄 License
 

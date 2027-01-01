@@ -13,7 +13,6 @@ CONTENT_POLICY = ("default-src 'self'; script-src 'self'; style-src 'self'; "
 
 
 def security_headers() -> dict[str, str]:
-    """."""
     return {
         "Content-Security-Policy": CONTENT_POLICY,
         "X-Content-Type-Options": "nosniff",

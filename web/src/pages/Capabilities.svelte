@@ -76,7 +76,7 @@ onMount(async () => {
                 ({ text: j.task, detail: j.next ? `next: ${j.next}` : "" })) ],
     },
     {
-      name: "Background agents", to: "agents", note: "start helpers, talk to them, stop them, read their results",
+      name: "Background agents", to: "agents", note: "start subagents, message them, stop them, read their results",
       rows: [ { text: "agents running or waiting", detail: String(count(agents?.list)) },
               ...(agents?.list ?? []).slice(0, 3).map((a: any) =>
                 ({ text: a.name, detail: a.status })) ],

@@ -91,11 +91,11 @@ def command_items(prefix: str, eng=None) -> list[Item]:
 
 
 _ARGS = {
-    "/assist": [("L1", "asks before every change"), ("L2", "asks before risky steps"),
-                ("L3", "works on its own")],
-    "/mode": [("act", "build — full tools"), ("plan", "read and research only"),
-              ("discuss", "talk only — no changes"), ("L1", "asks before every change"),
-              ("L2", "asks before risky steps"), ("L3", "works on its own")],
+    "/assist": [("L1", "asks every time"), ("L2", "asks for risky actions"),
+                ("L3", "autonomous")],
+    "/mode": [("build", "full tools"), ("plan", "read and research only"),
+              ("discuss", "talk only — no changes"), ("L1", "asks every time"),
+              ("L2", "asks for risky actions"), ("L3", "autonomous")],
     "/todos": [("on", "keep a plan list for this chat"), ("off", "no plan list")],
     "/rewind": [("files", "the files back to a saved point"), ("save", "save the files now")],
     "/status": [("machine", "watch memory while working on/off")],

@@ -148,7 +148,7 @@ def check(lim: PackLimits, tool: str, blast: str, args: dict) -> str | None:
             return None
         return f"calling MCP server '{server}' — not in its network_targets"
     if tool == DELEGATE:
-        return ("starting a helper agent — helpers can't be held to a "
+        return ("starting a subagent — subagents can't be held to a "
                 "pack's limits yet")
     if blast == "read" or tool in _INTERNAL:
         return None

@@ -45,7 +45,7 @@ def make_copy(src: Path, dest: Path) -> dict:
             n += 1
             size += st.st_size
             if n > MAX_FILES or size > MAX_BYTES:
-                raise ValueError(f"the project is too big to copy for a writing helper "
+                raise ValueError(f"the project is too big to copy for a writing subagent "
                                  f"(over {MAX_FILES:,} files or {MAX_BYTES // 1_000_000} MB)")
             rel = p.relative_to(src).as_posix()
             out = dest / rel
@@ -96,7 +96,7 @@ def apply(helper_root: Path, workspace: Path, write) -> str:
     helper_root, workspace = Path(helper_root), Path(workspace)
     f = helper_root / "changes.json"
     if not f.is_file():
-        return "this helper has no changes to apply"
+        return "this subagent has no changes to apply"
     chs = json.loads(f.read_text(encoding="utf-8"))
     copy = helper_root / "copy"
     done, conflicts, skipped = [], [], []
@@ -104,7 +104,7 @@ def apply(helper_root: Path, workspace: Path, write) -> str:
         rel = c["path"]
         target = workspace / rel
         if c["kind"] == "deleted":
-            skipped.append(f"{rel} (the helper deleted it — delete it yourself if you agree)")
+            skipped.append(f"{rel} (the subagent deleted it — delete it yourself if you agree)")
             continue
         now = _sha(target) if target.is_file() else None
         if c["kind"] == "changed" and now != c["base"]:

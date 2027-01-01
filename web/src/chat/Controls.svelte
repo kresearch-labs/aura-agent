@@ -18,9 +18,9 @@ type Row = { id: string; name: string; about: string };
 const THINK: Row[] = SWITCH_ROWS.find((row) => row.key === "think")!.options
   .map((o) => ({ id: o.value, name: o.value, about: o.meaning }));
 const ASK: Row[] = [
-  { id: "L1:act", name: "Ask before every change", about: "every file change and command" },
-  { id: "L2:act", name: "Ask before risky steps", about: "installs, git push, what can't be undone" },
-  { id: "L3:act", name: "Work on its own", about: "still asks before sending something out" },
+  { id: "L1:act", name: "Ask every time", about: "every file change and command" },
+  { id: "L2:act", name: "Ask for risky actions", about: "installs, git push, what can't be undone" },
+  { id: "L3:act", name: "Autonomous", about: "still asks before sending something out" },
   { id: ":plan", name: "Plan only", about: "reads and plans, changes nothing" },
   { id: ":discuss", name: "Talk only", about: "starts nothing" },
 ];
@@ -108,7 +108,7 @@ async function pick(id: string) {
           title="How hard the model thinks" onclick={(e) => void show("think", e)}>
     thinking: {think}<span aria-hidden="true">▾</span></button>
   <button class="pick assist" aria-haspopup="menu" aria-expanded={open === "ask"}
-          data-assist={assist} data-mode={mode} title="How much Aura asks (Shift+Tab)"
+          data-assist={assist} data-mode={mode} title="Permissions (Shift+Tab)"
           onclick={(e) => void show("ask", e)}>
     {askWords(mode, assist).toLowerCase()}<span aria-hidden="true">▾</span></button>
 </span>

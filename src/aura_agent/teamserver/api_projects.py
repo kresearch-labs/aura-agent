@@ -39,7 +39,6 @@ def _require(handler, conn, actor, action, pid):
 
 
 def _visible(conn, actor, pid) -> bool:
-    """."""
     from .perms import is_owner_admin
     if is_owner_admin(actor):
         return conn.execute(

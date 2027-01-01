@@ -1669,7 +1669,7 @@ def cmd_fleet(args) -> int:
                              eng / "audit.jsonl", names=args.name)
         for h in handles:
             ui.info(f"dispatched {h['handle']}  {h['name']}: {h['task'][:60]}")
-        print(ui.dim("  working — results print as each helper finishes "
+        print(ui.dim("  working — results print as each subagent finishes "
                      "(Ctrl+C asks them to wrap up)"))
 
         def _landed(d):
@@ -1909,7 +1909,7 @@ def _eval_helper(args) -> int:
     from . import helper as H
     p = H.profile(resolve(getattr(args, "profile", None)))
     if p is None:
-        print("no helper model set — aura settings set helper.model <setup or model>")
+        print("no background model set — aura settings set helper.model <setup or model>")
         return 1
     out = H.check(p)
     print(H.state())
@@ -3097,7 +3097,7 @@ def build_parser() -> argparse.ArgumentParser:
                           "candidate")
     evr.add_argument("--keep", action="store_true",
                      help="keep each task's workspace for inspection")
-    evh = ev_sub.add_parser("helper", help="check the helper model (one short call)")
+    evh = ev_sub.add_parser("helper", help="check the background model (one short call)")
     evh.add_argument("--profile", default=argparse.SUPPRESS)
     evm = ev_sub.add_parser("model", help="measure per-model choices on the model "
                                           "in use (edit form, ask-first check)")

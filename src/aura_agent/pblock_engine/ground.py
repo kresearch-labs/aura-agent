@@ -11,12 +11,25 @@ from .quality import lesson_text as _lesson_text
 
 import os
 import sys as _sys
+from contextvars import ContextVar
 # self-wiring: this file's own dir (for standalone use, the sibling imports below)
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in _sys.path:
     _sys.path.insert(0, _HERE)
 
 _CACHE = {"root": None, "orch": None}
+# The pblocks in use for the work running now. Two chats can work at the same
+# moment in one program, so each one's work carries its own.
+PANEL: ContextVar = ContextVar("pblock_panel", default=None)
+
+
+def panel_now() -> list[str]:
+    """The pblocks the running work may use and learn into; empty = every one.
+    AURA_PBSEATS (comma-separated) is used when the host set no panel."""
+    on = PANEL.get()
+    if on is not None:
+        return list(on)
+    return [x.strip() for x in os.environ.get("AURA_PBSEATS", "").split(",") if x.strip()]
 
 
 def _aura_stores() -> str:
@@ -57,9 +70,9 @@ def compile_run_ground(task: str, root: str, instance_id: str = "") -> str:
         return ""
     orch = _orchestrator(stores)   # Orchestrator root == the stores dir
     import sys as _s
-    # AURA_PBSEATS: comma-separated seat allow-list (per-test scoping). Empty
+    # the panel in use (panel_now). Empty
     # or unset = every seat with a lived store (the engine's default breadth).
-    seats_filter = [x.strip() for x in os.environ.get("AURA_PBSEATS", "").split(",") if x.strip()]
+    seats_filter = panel_now()
     print("[ground] scanning stores:", stores, "->", [x for x in sorted(os.listdir(stores)) if x.endswith("_store.jsonl")], "seats:", seats_filter or "ALL", file=_s.stderr)
     # register the scoped seats (only these can be summoned by select_panel)
     for f in sorted(os.listdir(stores)):
